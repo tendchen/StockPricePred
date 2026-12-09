@@ -17,4 +17,8 @@ actual fun createHttpClient(): HttpClient {
     }
 }
 
-actual fun wrapUrl(url: String): String = url
+private external fun encodeURIComponent(uri: String): String
+
+actual fun wrapUrl(url: String): String {
+    return "https://corsproxy.org/?" + encodeURIComponent(url)
+}
