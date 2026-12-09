@@ -26,19 +26,42 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.abs
+import stockpricepred.app.generated.resources.Res
+import stockpricepred.app.generated.resources.noto_sans_tc
+import org.jetbrains.compose.resources.Font
+
+@Composable
+fun StockAppTheme(content: @Composable () -> Unit) {
+    val fontFamily = FontFamily(Font(Res.font.noto_sans_tc))
+    val defaultTypography = Typography()
+    val typography = Typography(
+        bodyLarge = defaultTypography.bodyLarge.copy(fontFamily = fontFamily),
+        bodyMedium = defaultTypography.bodyMedium.copy(fontFamily = fontFamily),
+        bodySmall = defaultTypography.bodySmall.copy(fontFamily = fontFamily),
+        titleLarge = defaultTypography.titleLarge.copy(fontFamily = fontFamily),
+        titleMedium = defaultTypography.titleMedium.copy(fontFamily = fontFamily),
+        titleSmall = defaultTypography.titleSmall.copy(fontFamily = fontFamily),
+        labelLarge = defaultTypography.labelLarge.copy(fontFamily = fontFamily),
+        labelMedium = defaultTypography.labelMedium.copy(fontFamily = fontFamily),
+        labelSmall = defaultTypography.labelSmall.copy(fontFamily = fontFamily)
+    )
+    MaterialTheme(typography = typography, content = content)
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun StockScreen(modifier: Modifier = Modifier, viewModel: StockViewModel = remember { StockViewModel() }) {
-    DisposableEffect(viewModel) {
-        onDispose {
-            viewModel.onCleared()
+    StockAppTheme {
+        DisposableEffect(viewModel) {
+            onDispose {
+                viewModel.onCleared()
+            }
         }
-    }
 
     val uiState by viewModel.uiState.collectAsState()
     val symbols by viewModel.symbols.collectAsState()
@@ -286,6 +309,7 @@ fun StockScreen(modifier: Modifier = Modifier, viewModel: StockViewModel = remem
             }
         }
     }
+}
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
