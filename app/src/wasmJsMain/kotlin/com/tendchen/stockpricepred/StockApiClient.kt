@@ -16,3 +16,7 @@ actual fun createHttpClient(): HttpClient {
         }
     }
 }
+
+actual fun wrapUrl(url: String): String {
+    return "https://corsproxy.io/?" + url
+}

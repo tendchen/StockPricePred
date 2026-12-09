@@ -16,3 +16,5 @@ actual fun createHttpClient(): HttpClient {
         }
     }
 }
+
+actual fun wrapUrl(url: String): String = url

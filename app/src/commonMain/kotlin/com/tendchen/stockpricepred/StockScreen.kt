@@ -582,8 +582,9 @@ fun StockItem(
                         )
                         val subName = quote?.companyName
                         if (!subName.isNullOrBlank() && subName.uppercase().trim() != symbol.uppercase().trim()) {
+                            val truncatedName = if (subName.length > 25) subName.take(25) else subName
                             Text(
-                                text = subName,
+                                text = truncatedName,
                                 fontSize = 11.sp,
                                 color = Color.Gray
                             )
