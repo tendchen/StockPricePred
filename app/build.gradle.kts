@@ -53,8 +53,11 @@ kotlin {
         }
         getByName("wasmJsMain") {
             dependencies {
+                implementation(compose.ui)
+                implementation(compose.foundation)
+                implementation(compose.material3)
+                implementation(compose.runtime)
                 implementation(libs.ktor.client.js)
-                implementation("org.jetbrains.kotlinx:kotlinx-browser:0.6.1")
             }
         }
     }
