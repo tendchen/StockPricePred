@@ -22,8 +22,12 @@ class StockViewModel {
 
     private fun loadStoredSymbols(key: String, defaultList: List<String>): MutableList<String> {
         val saved = storage.getString(key, "")
-        return if (saved.isNotBlank()) {
-            saved.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        val parsed = if (saved.isNotBlank()) {
+            saved.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        } else emptyList()
+
+        return if (parsed.size >= 2) {
+            parsed.toMutableList()
         } else {
             defaultList.toMutableList()
         }

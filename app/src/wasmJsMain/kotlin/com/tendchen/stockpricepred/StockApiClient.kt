@@ -17,6 +17,8 @@ actual fun createHttpClient(): HttpClient {
     }
 }
 
+private external fun encodeURIComponent(uri: String): String
+
 actual fun wrapUrl(url: String): String {
-    return "https://corsproxy.io/?" + url
+    return "https://api.allorigins.win/raw?url=" + encodeURIComponent(url)
 }

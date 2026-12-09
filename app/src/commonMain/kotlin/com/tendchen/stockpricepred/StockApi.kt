@@ -3,7 +3,6 @@ package com.tendchen.stockpricepred
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
-import io.ktor.client.request.parameter
 
 expect fun createHttpClient(): HttpClient
 expect fun wrapUrl(url: String): String
@@ -11,20 +10,13 @@ expect fun wrapUrl(url: String): String
 class StockApi(private val client: HttpClient = createHttpClient()) {
 
     suspend fun getChart(symbol: String, range: String = "3mo", interval: String = "1d"): String {
-        val targetUrl = wrapUrl("https://query1.finance.yahoo.com/v8/finance/chart/$symbol")
-        return client.get(targetUrl) {
-            parameter("range", range)
-            parameter("interval", interval)
-        }.body()
+        val fullUrl = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?range=$range&interval=$interval"
+        return client.get(wrapUrl(fullUrl)).body()
     }
 
     suspend fun searchSymbolJson(query: String, quotesCount: Int = 10, newsCount: Int = 0): String {
-        val targetUrl = wrapUrl("https://query1.finance.yahoo.com/v1/finance/search")
-        return client.get(targetUrl) {
-            parameter("q", query)
-            parameter("quotesCount", quotesCount)
-            parameter("newsCount", newsCount)
-        }.body()
+        val fullUrl = "https://query1.finance.yahoo.com/v1/finance/search?q=$query&quotesCount=$quotesCount&newsCount=$newsCount"
+        return client.get(wrapUrl(fullUrl)).body()
     }
 
     suspend fun getTwseStocks(): String {
@@ -36,11 +28,9 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
     }
 
     suspend fun getTwseRealtime(exCh: String): String {
-        val targetUrl = wrapUrl("https://mis.twse.com.tw/stock/api/getStockInfo.jsp")
-        return client.get(targetUrl) {
-            parameter("ex_ch", exCh)
-            parameter("_", kotlin.random.Random.nextLong())
-        }.body()
+        val nonce = kotlin.random.Random.nextLong()
+        val fullUrl = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$exCh&_=$nonce"
+        return client.get(wrapUrl(fullUrl)).body()
     }
 }
 
