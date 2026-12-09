@@ -104,6 +104,8 @@ dependencies {
     debugImplementation(libs.androidx.ui.test.manifest)
 }
 
-tasks.matching { it.name.contains("WasmJsOptimize") }.configureEach {
-    enabled = false
+if (System.getProperty("os.name").lowercase().contains("win")) {
+    tasks.matching { it.name.contains("WasmJsOptimize") }.configureEach {
+        enabled = false
+    }
 }
