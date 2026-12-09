@@ -26,42 +26,19 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.abs
-import stockpricepred.app.generated.resources.Res
-import stockpricepred.app.generated.resources.noto_sans_tc
-import org.jetbrains.compose.resources.Font
-
-@Composable
-fun StockAppTheme(content: @Composable () -> Unit) {
-    val fontFamily = FontFamily(Font(Res.font.noto_sans_tc))
-    val defaultTypography = Typography()
-    val typography = Typography(
-        bodyLarge = defaultTypography.bodyLarge.copy(fontFamily = fontFamily),
-        bodyMedium = defaultTypography.bodyMedium.copy(fontFamily = fontFamily),
-        bodySmall = defaultTypography.bodySmall.copy(fontFamily = fontFamily),
-        titleLarge = defaultTypography.titleLarge.copy(fontFamily = fontFamily),
-        titleMedium = defaultTypography.titleMedium.copy(fontFamily = fontFamily),
-        titleSmall = defaultTypography.titleSmall.copy(fontFamily = fontFamily),
-        labelLarge = defaultTypography.labelLarge.copy(fontFamily = fontFamily),
-        labelMedium = defaultTypography.labelMedium.copy(fontFamily = fontFamily),
-        labelSmall = defaultTypography.labelSmall.copy(fontFamily = fontFamily)
-    )
-    MaterialTheme(typography = typography, content = content)
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun StockScreen(modifier: Modifier = Modifier, viewModel: StockViewModel = remember { StockViewModel() }) {
-    StockAppTheme {
-        DisposableEffect(viewModel) {
-            onDispose {
-                viewModel.onCleared()
-            }
+    DisposableEffect(viewModel) {
+        onDispose {
+            viewModel.onCleared()
         }
+    }
 
     val uiState by viewModel.uiState.collectAsState()
     val symbols by viewModel.symbols.collectAsState()
@@ -117,12 +94,15 @@ fun StockScreen(modifier: Modifier = Modifier, viewModel: StockViewModel = remem
         val isLandscape = maxWidth > 600.dp
         val maxChineseChars = if (isLandscape) 16 else 6
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 850.dp)
-                .align(Alignment.TopCenter)
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 850.dp)
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -407,134 +387,99 @@ fun SettingsDialog(
 }
 
 @Composable
-fun StockSparkline(
+fun StockSparklineWithVolume(
     points: List<Float>,
     timestamps: List<Long>,
-    previousClose: Float,
-    isPositive: Boolean,
-    isTwMarket: Boolean,
-    modifier: Modifier = Modifier
-) {
-    if (points.size < 2 || points.size != timestamps.size) {
-        StockSparklineEqual(points, previousClose, isPositive, isTwMarket, modifier)
-        return
-    }
-
-    val lineColor = if (isTwMarket) {
-        if (isPositive) Color(0xFFE53935) else Color(0xFF43A047)
-    } else {
-        if (isPositive) Color(0xFF4CAF50) else Color(0xFFF44336)
-    }
-
-    Canvas(modifier = modifier) {
-        val allValues = points + previousClose
-        val min = allValues.minOrNull() ?: 0f
-        val max = allValues.maxOrNull() ?: 1f
-        val range = (max - min).coerceAtLeast(0.001f)
-
-        val width = size.width
-        val height = size.height
-
-        val flatY = height - ((previousClose - min) / range) * height
-        drawDashedLine(y = flatY, width = width, color = Color.Gray.copy(alpha = 0.7f))
-
-        val startTime = timestamps.first().toDouble()
-        val sessionSeconds = if (isTwMarket) 16200.0 else 23400.0
-        val endTime = maxOf(timestamps.last().toDouble(), startTime + sessionSeconds)
-        val timeSpan = (endTime - startTime).coerceAtLeast(1.0)
-
-        val path = Path()
-        points.forEachIndexed { index, value ->
-            val t = timestamps[index].toDouble()
-            val x = ((t - startTime) / timeSpan * width).toFloat().coerceIn(0f, width)
-            val y = height - ((value - min) / range) * height
-            if (index == 0) {
-                path.moveTo(x, y)
-            } else {
-                path.lineTo(x, y)
-            }
-        }
-
-        drawPath(
-            path = path,
-            color = lineColor,
-            style = Stroke(width = 2.dp.toPx())
-        )
-    }
-}
-
-@Composable
-fun StockSparklineEqual(
-    points: List<Float>,
-    previousClose: Float,
-    isPositive: Boolean,
-    isTwMarket: Boolean,
-    modifier: Modifier = Modifier
-) {
-    if (points.size < 2) return
-    val lineColor = if (isTwMarket) {
-        if (isPositive) Color(0xFFE53935) else Color(0xFF43A047)
-    } else {
-        if (isPositive) Color(0xFF4CAF50) else Color(0xFFF44336)
-    }
-
-    Canvas(modifier = modifier) {
-        val allValues = points + previousClose
-        val min = allValues.minOrNull() ?: 0f
-        val max = allValues.maxOrNull() ?: 1f
-        val range = (max - min).coerceAtLeast(0.001f)
-
-        val width = size.width
-        val height = size.height
-
-        val flatY = height - ((previousClose - min) / range) * height
-        drawDashedLine(y = flatY, width = width, color = Color.Gray.copy(alpha = 0.7f))
-
-        val path = Path()
-        points.forEachIndexed { index, value ->
-            val x = index * (width / (points.size - 1))
-            val y = height - ((value - min) / range) * height
-            if (index == 0) {
-                path.moveTo(x, y)
-            } else {
-                path.lineTo(x, y)
-            }
-        }
-
-        drawPath(
-            path = path,
-            color = lineColor,
-            style = Stroke(width = 2.dp.toPx())
-        )
-    }
-}
-
-@Composable
-fun StockVolumeChart(
     volumes: List<Float>,
+    previousClose: Float,
+    isPositive: Boolean,
     isTwMarket: Boolean,
     modifier: Modifier = Modifier
 ) {
-    if (volumes.isEmpty()) return
-    val maxVol = volumes.maxOrNull() ?: 1f
+    val validIndices = points.indices.filter { i ->
+        i < timestamps.size && i < volumes.size && points[i].isFinite() && points[i] > 0f
+    }
+
+    if (validIndices.size < 2) return
+
+    val validPoints = validIndices.map { points[it] }
+    val validTimestamps = validIndices.map { timestamps[it] }
+    val validVolumes = validIndices.map { volumes[it] }
+
+    val lineColor = if (isTwMarket) {
+        if (isPositive) Color(0xFFE53935) else Color(0xFF43A047)
+    } else {
+        if (isPositive) Color(0xFF4CAF50) else Color(0xFFF44336)
+    }
+    val volumeColor = if (isTwMarket) Color(0xFFE53935).copy(alpha = 0.4f) else Color(0xFF4CAF50).copy(alpha = 0.4f)
 
     Canvas(modifier = modifier) {
-        val width = size.width
-        val height = size.height
-        val barWidth = if (volumes.isNotEmpty()) width / volumes.size else 1f
+        try {
+            val safeClose = if (previousClose.isFinite()) previousClose else validPoints.first()
+            val allValues = validPoints + safeClose
+            val minPrice = allValues.minOrNull() ?: 0f
+            val maxPrice = allValues.maxOrNull() ?: 1f
+            val priceRange = (maxPrice - minPrice).coerceAtLeast(0.001f)
 
-        volumes.forEachIndexed { index, vol ->
-            val barHeight = if (maxVol > 0f) (vol / maxVol) * height else 0f
-            val x = index * barWidth
-            val y = height - barHeight
+            val maxVol = validVolumes.maxOrNull() ?: 1f
 
-            val color = if (isTwMarket) Color(0xFFE53935).copy(alpha = 0.5f) else Color(0xFF4CAF50).copy(alpha = 0.5f)
+            val width = size.width
+            val totalHeight = size.height
+            val priceHeight = totalHeight * 0.7f
+            val volumeHeight = totalHeight * 0.28f
+            val volumeBottom = totalHeight
 
-            drawRect(
-                color = color,
-                topLeft = Offset(x, y),
-                size = androidx.compose.ui.geometry.Size(width = (barWidth - 1f).coerceAtLeast(1f), height = barHeight)
+            val startTime = validTimestamps.first().toDouble()
+            val sessionSeconds = if (isTwMarket) 16200.0 else 23400.0
+            val endTime = maxOf(validTimestamps.last().toDouble(), startTime + sessionSeconds)
+            val timeSpan = (endTime - startTime).coerceAtLeast(1.0)
+
+            val currentTradingX = (((validTimestamps.last().toDouble() - startTime) / timeSpan) * width)
+                .toFloat().coerceIn(0f, width)
+
+            val flatY = priceHeight - ((safeClose - minPrice) / priceRange) * priceHeight
+            drawDashedLine(y = flatY, width = currentTradingX, color = Color.Gray.copy(alpha = 0.7f))
+
+            val barWidth = ((width / timeSpan) * 300.0).toFloat().coerceIn(1.5f, 6f)
+
+            // 1. Draw Volume Bars
+            validIndices.forEachIndexed { idx, _ ->
+                val t = validTimestamps[idx].toDouble()
+                val vol = validVolumes[idx]
+                val x = (((t - startTime) / timeSpan) * width).toFloat().coerceIn(0f, width)
+
+                val barH = if (maxVol > 0f) (vol / maxVol) * volumeHeight else 0f
+                val y = volumeBottom - barH
+
+                drawRect(
+                    color = volumeColor,
+                    topLeft = Offset(x, y),
+                    size = androidx.compose.ui.geometry.Size(width = barWidth, height = barH)
+                )
+            }
+
+            // 2. Draw Price Path
+            val path = Path()
+            validIndices.forEachIndexed { idx, _ ->
+                val t = validTimestamps[idx].toDouble()
+                val price = validPoints[idx]
+                val x = (((t - startTime) / timeSpan) * width).toFloat().coerceIn(0f, width)
+                val y = priceHeight - ((price - minPrice) / priceRange) * priceHeight
+
+                if (idx == 0) {
+                    path.moveTo(x, y)
+                } else {
+                    path.lineTo(x, y)
+                }
+            }
+
+            drawPath(
+                path = path,
+                color = lineColor,
+                style = Stroke(width = 2.dp.toPx())
             )
+        } catch (e: Throwable) {
+            // Ignore render error safely
         }
     }
 }
@@ -612,7 +557,7 @@ fun StockItem(
                         )
                         val subName = quote?.companyName
                         if (!subName.isNullOrBlank() && subName.uppercase().trim() != symbol.uppercase().trim()) {
-                            val truncatedName = if (subName.length > 25) subName.take(25) else subName
+                            val truncatedName = if (subName.length > 20) subName.take(20) else subName
                             Text(
                                 text = truncatedName,
                                 fontSize = 11.sp,
@@ -622,22 +567,15 @@ fun StockItem(
                     }
                     if (quote != null && quote.chartPoints.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(4.dp))
-                        StockSparkline(
+                        StockSparklineWithVolume(
                             points = quote.chartPoints,
                             timestamps = quote.chartTimestamps,
+                            volumes = quote.chartVolumes,
                             previousClose = quote.previousClose,
                             isPositive = quote.change >= 0,
                             isTwMarket = isTwMarket,
-                            modifier = Modifier.width(if (isLandscape) 340.dp else 80.dp).height(if (isLandscape) 28.dp else 24.dp)
+                            modifier = Modifier.width(if (isLandscape) 340.dp else 80.dp).height(if (isLandscape) 44.dp else 36.dp)
                         )
-                        if (quote.chartVolumes.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            StockVolumeChart(
-                                volumes = quote.chartVolumes,
-                                isTwMarket = isTwMarket,
-                                modifier = Modifier.width(if (isLandscape) 340.dp else 80.dp).height(if (isLandscape) 16.dp else 12.dp)
-                            )
-                        }
                     }
                 }
             }

@@ -7,7 +7,7 @@ import androidx.compose.ui.window.CanvasBasedWindow
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
-    CanvasBasedWindow(title = "StockPricePred") {
+    CanvasBasedWindow(title = "StockPricePred", canvasElementId = "ComposeTarget") {
         StockScreen(modifier = Modifier.fillMaxSize())
     }
 }

@@ -95,7 +95,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                     }
                 } else emptyList()
             } else emptyList()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             emptyList()
         }
     }
@@ -112,7 +112,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                 }
             }
             storage.putString("tw_stocks_json_cache", jsonArray.toString())
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             e.printStackTrace()
         }
     }
@@ -164,7 +164,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                             }
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     e.printStackTrace()
                 }
 
@@ -184,7 +184,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                             }
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     e.printStackTrace()
                 }
 
@@ -192,7 +192,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                     cachedTwStocks = defaultTwStockEntries + dynamicList
                     saveDiskCachedTwStocks(dynamicList)
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 e.printStackTrace()
             }
         }
@@ -281,7 +281,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                     }
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             e.printStackTrace()
         }
 
@@ -790,7 +790,7 @@ private data class TwRealtimeQuote(
                 prevClose = prevClose,
                 time = formattedTime
             )
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             null
         }
     }
@@ -898,7 +898,7 @@ private data class TwRealtimeQuote(
                     val useIntraday = intradayCloses.size >= 2
                     val chartTimestamps = if (useIntraday) intradayTimestamps else filteredHistoryTimestamps.takeLast(20)
                     val chartPoints = if (useIntraday) intradayCloses.map { it.toFloat() } else filteredHistoryCloses.takeLast(20).map { it.toFloat() }
-                    val chartVolumes = if (useIntraday) intradayVolumes.takeLast(20) else filteredHistoryVolumes.takeLast(20)
+                    val chartVolumes = if (useIntraday) intradayVolumes else filteredHistoryVolumes.takeLast(20)
 
                     val regPrice: Double = realtimeTw?.price ?: regularMarketPrice ?: filteredHistoryCloses.lastOrNull() ?: 0.0
                     val prevClose = realtimeTw?.prevClose ?: (if (filteredHistoryCloses.size >= 2) filteredHistoryCloses[filteredHistoryCloses.size - 2] else (chartPreviousClose ?: regPrice))
@@ -957,7 +957,7 @@ private data class TwRealtimeQuote(
                 } else {
                     emit(StockQuote(-1.0, 0.0, 0.0, null, null, null, null, null, null, currentTime, emptyList(), emptyList(), emptyList(), 0f, 0.5f, 0f, false))
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 e.printStackTrace()
                 emit(StockQuote(-1.0, 0.0, 0.0, null, null, null, null, null, null, "", emptyList(), emptyList(), emptyList(), 0f, 0.5f, 0f, false))
             }
