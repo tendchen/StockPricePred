@@ -26,7 +26,7 @@ class StockViewModel {
             saved.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         } else emptyList()
 
-        return if (parsed.size >= 2) {
+        return if (parsed.size >= 4) {
             parsed.toMutableList()
         } else {
             defaultList.toMutableList()
