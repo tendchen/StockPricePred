@@ -1,0 +1,967 @@
+package com.tendchen.stockpricepred
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+import kotlin.math.sqrt
+
+class StockRepository(private val api: StockApi = StockApi()) {
+
+    data class TwStockEntry(
+        val name: String,
+        val symbol: String,
+        val description: String
+    )
+
+    private val defaultTwStockEntries = listOf(
+        TwStockEntry("久元電子", "6223.TWO", "久元"),
+        TwStockEntry("久元電子", "6223.TW", "久元"),
+        TwStockEntry("台積電", "2330.TW", "台灣積體電路製造"),
+        TwStockEntry("鴻海", "2317.TW", "鴻海精密工業"),
+        TwStockEntry("聯發科", "2454.TW", "聯發科技"),
+        TwStockEntry("長榮", "2603.TW", "長榮海運"),
+        TwStockEntry("聯電", "2303.TW", "聯華電子"),
+        TwStockEntry("富邦金", "2881.TW", "富邦金融控股"),
+        TwStockEntry("國泰金", "2882.TW", "國泰金融控股"),
+        TwStockEntry("台達電", "2308.TW", "台達電子"),
+        TwStockEntry("廣達", "2382.TW", "廣達電腦"),
+        TwStockEntry("緯創", "3231.TW", "緯創資通"),
+        TwStockEntry("英業達", "2356.TW", "英業達"),
+        TwStockEntry("大立光", "3008.TW", "大立光電"),
+        TwStockEntry("華碩", "2357.TW", "華碩電腦"),
+        TwStockEntry("技嘉", "2376.TW", "技嘉科技"),
+        TwStockEntry("微星", "2377.TW", "微星科技"),
+        TwStockEntry("奇鋐", "3017.TW", "奇鋐科技"),
+        TwStockEntry("雙鴻", "3324.TWO", "雙鴻科技"),
+        TwStockEntry("世芯-KY", "3661.TW", "世芯電子"),
+        TwStockEntry("創意", "3443.TW", "創意電子"),
+        TwStockEntry("智原", "3035.TW", "智原科技"),
+        TwStockEntry("祥碩", "5269.TW", "祥碩科技"),
+        TwStockEntry("譜瑞-KY", "4966.TWO", "譜瑞科技"),
+        TwStockEntry("群創", "3481.TW", "群創光電"),
+        TwStockEntry("友達", "2409.TW", "友達光電"),
+        TwStockEntry("陽明", "2609.TW", "陽明海運"),
+        TwStockEntry("萬海", "2615.TW", "萬海航運"),
+        TwStockEntry("中鋼", "2002.TW", "中國鋼鐵"),
+        TwStockEntry("台塑", "1301.TW", "台灣塑膠工業"),
+        TwStockEntry("南亞", "1303.TW", "南亞塑膠工業"),
+        TwStockEntry("台肥", "1722.TW", "台灣肥料"),
+        TwStockEntry("元大台灣50", "0050.TW", "元大台灣卓越50"),
+        TwStockEntry("元大高股息", "0056.TW", "元大台灣高股息"),
+        TwStockEntry("國泰永續高股息", "00878.TW", "國泰台灣ESG永續高股息"),
+        TwStockEntry("復華台灣科技優息", "00929.TW", "復華台灣科技優息"),
+        TwStockEntry("群益台灣精選高息", "00919.TW", "群益台灣精選高息"),
+        TwStockEntry("力積電", "6770.TW", "力晶積成電子製造"),
+        TwStockEntry("精成科", "6261.TWO", "精成科技"),
+        TwStockEntry("尚立", "6261.TW", "尚立")
+    )
+
+    private val usCompanyNameMap = mapOf(
+        "NVDA" to "NVIDIA Corporation",
+        "QCOM" to "Qualcomm Incorporated",
+        "VIR" to "Vir Biotechnology, Inc.",
+        "GOOG" to "Alphabet Inc.",
+        "MU" to "Micron Technology, Inc.",
+        "ANT" to "Anthem, Inc.",
+        "SPCX" to "SPOK Holdings, Inc.",
+        "AAPL" to "Apple Inc.",
+        "MSFT" to "Microsoft Corporation",
+        "AMZN" to "Amazon.com, Inc.",
+        "TSLA" to "Tesla, Inc.",
+        "META" to "Meta Platforms, Inc.",
+        "AMD" to "Advanced Micro Devices, Inc."
+    )
+
+    private val storage = SettingsStorage()
+
+    private fun loadDiskCachedTwStocks(): List<TwStockEntry> {
+        return try {
+            val jsonStr = storage.getString("tw_stocks_json_cache", "")
+            if (jsonStr.isNotBlank()) {
+                val element = Json.parseToJsonElement(jsonStr)
+                if (element is JsonArray) {
+                    element.mapNotNull { item ->
+                        if (item is JsonObject) {
+                            val name = item["name"]?.jsonPrimitive?.contentOrNull
+                            val sym = item["symbol"]?.jsonPrimitive?.contentOrNull
+                            val desc = item["description"]?.jsonPrimitive?.contentOrNull ?: ""
+                            if (!name.isNullOrBlank() && !sym.isNullOrBlank()) {
+                                TwStockEntry(name, sym, desc)
+                            } else null
+                        } else null
+                    }
+                } else emptyList()
+            } else emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveDiskCachedTwStocks(list: List<TwStockEntry>) {
+        try {
+            val jsonArray = buildJsonArray {
+                for (entry in list) {
+                    add(buildJsonObject {
+                        put("name", entry.name)
+                        put("symbol", entry.symbol)
+                        put("description", entry.description)
+                    })
+                }
+            }
+            storage.putString("tw_stocks_json_cache", jsonArray.toString())
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private var cachedTwStocks: List<TwStockEntry> = defaultTwStockEntries + loadDiskCachedTwStocks()
+
+    private fun cleanTwNameRaw(name: String): String {
+        return name
+            .replace("股份有限公司", "")
+            .replace("有限公司", "")
+            .trim()
+    }
+
+    private fun sanitizeTwName(name: String, maxChineseChars: Int = 6): String {
+        val cleaned = cleanTwNameRaw(name)
+        val maxUnits = maxChineseChars * 2
+        var currentUnits = 0
+        val sb = StringBuilder()
+
+        for (c in cleaned) {
+            val unitCost = if (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9') 1 else 2
+            if (currentUnits + unitCost > maxUnits) {
+                break
+            }
+            sb.append(c)
+            currentUnits += unitCost
+        }
+        return sb.toString()
+    }
+
+    suspend fun refreshTwStocks() {
+        withContext(Dispatchers.Default) {
+            try {
+                val dynamicList = mutableListOf<TwStockEntry>()
+
+                // 1. Fetch TWSE (上市)
+                try {
+                    val twseStr = api.getTwseStocks()
+                    val element = Json.parseToJsonElement(twseStr)
+                    if (element is JsonArray) {
+                        for (item in element) {
+                            if (item is JsonObject) {
+                                val code = getJsonString(item, listOf("公司代號", "SecuritiesCode", "code"))
+                                val name = getJsonString(item, listOf("公司名稱", "CompanyName", "name"))
+                                val desc = getJsonString(item, listOf("英文簡稱", "Abbreviation", "desc")) ?: ""
+                                if (!code.isNullOrBlank() && !name.isNullOrBlank()) {
+                                    dynamicList.add(TwStockEntry(cleanTwNameRaw(name), "$code.TW", desc.trim()))
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+
+                // 2. Fetch TPEX (上櫃)
+                try {
+                    val tpexStr = api.getTpexStocks()
+                    val element = Json.parseToJsonElement(tpexStr)
+                    if (element is JsonArray) {
+                        for (item in element) {
+                            if (item is JsonObject) {
+                                val code = getJsonString(item, listOf("公司代號", "SecuritiesCode", "code"))
+                                val name = getJsonString(item, listOf("公司名稱", "CompanyName", "name"))
+                                val desc = getJsonString(item, listOf("英文簡稱", "Abbreviation", "desc")) ?: ""
+                                if (!code.isNullOrBlank() && !name.isNullOrBlank()) {
+                                    dynamicList.add(TwStockEntry(cleanTwNameRaw(name), "$code.TWO", desc.trim()))
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+
+                if (dynamicList.isNotEmpty()) {
+                    cachedTwStocks = defaultTwStockEntries + dynamicList
+                    saveDiskCachedTwStocks(dynamicList)
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    private fun getJsonString(obj: JsonObject, keys: List<String>): String? {
+        for (key in keys) {
+            val value = obj[key]?.jsonPrimitive?.contentOrNull
+            if (!value.isNullOrBlank()) {
+                return value
+            }
+        }
+        for ((key, value) in obj) {
+            if (keys.any { key.contains(it, ignoreCase = true) }) {
+                val str = value.jsonPrimitive?.contentOrNull
+                if (!str.isNullOrBlank()) {
+                    return str
+                }
+            }
+        }
+        return null
+    }
+
+    fun getTwNameMap(maxChineseChars: Int = 6): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        for (stock in cachedTwStocks) {
+            val name = sanitizeTwName(stock.name, maxChineseChars)
+            val fullSym = stock.symbol.uppercase().trim()
+            val codeOnly = fullSym.removeSuffix(".TW").removeSuffix(".TWO")
+            map[fullSym] = name
+            map[codeOnly] = name
+            map["$codeOnly.TW"] = name
+            map["$codeOnly.TWO"] = name
+        }
+        return map
+    }
+
+    suspend fun searchSymbols(query: String, isTwMarket: Boolean = false): List<YahooSearchQuote> {
+        val results = mutableListOf<YahooSearchQuote>()
+
+        if (isTwMarket) {
+            val cleanQuery = query.trim()
+            val matched = cachedTwStocks.filter { stock ->
+                val substringMatch = stock.name.contains(cleanQuery, ignoreCase = true) ||
+                        stock.symbol.contains(cleanQuery, ignoreCase = true) ||
+                        stock.description.contains(cleanQuery, ignoreCase = true)
+
+                val charMatch = cleanQuery.isNotEmpty() && cleanQuery.all { char ->
+                    stock.name.contains(char, ignoreCase = true) ||
+                            stock.symbol.contains(char, ignoreCase = true) ||
+                            stock.description.contains(char, ignoreCase = true)
+                }
+
+                substringMatch || charMatch
+            }
+            results.addAll(matched.map {
+                YahooSearchQuote(
+                    symbol = it.symbol,
+                    shortname = it.name,
+                    longname = it.description,
+                    exchDisp = "TW",
+                    typeDisp = "Equity"
+                )
+            })
+        }
+
+        try {
+            val searchStr = api.searchSymbolJson(query)
+            val searchRoot = Json.parseToJsonElement(searchStr).jsonObject
+            val quotesArray = searchRoot["quotes"]?.jsonArray
+            quotesArray?.let { quotes ->
+                val existingSymbols = results.map { it.symbol.uppercase() }.toSet()
+                for (qElem in quotes) {
+                    val qObj = qElem.jsonObject
+                    val sym = qObj["symbol"]?.jsonPrimitive?.content ?: continue
+                    if (!existingSymbols.contains(sym.uppercase())) {
+                        results.add(
+                            YahooSearchQuote(
+                                symbol = sym,
+                                shortname = qObj["shortname"]?.jsonPrimitive?.contentOrNull,
+                                longname = qObj["longname"]?.jsonPrimitive?.contentOrNull,
+                                exchDisp = qObj["exchDisp"]?.jsonPrimitive?.contentOrNull,
+                                typeDisp = qObj["typeDisp"]?.jsonPrimitive?.contentOrNull
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
+        return results
+    }
+
+    data class BacktestResult(
+        val probability: Float,
+        val returnRate: Float,
+        val hasData: Boolean = true
+    )
+
+    private fun calculateRangeBacktest(
+        currentPrice: Double,
+        highs: List<Double>,
+        lows: List<Double>,
+        closes: List<Double>,
+        forecastDays: Int
+    ): BacktestResult {
+        if (highs.isEmpty() || lows.isEmpty() || closes.isEmpty() || closes.size <= forecastDays) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        val minLow = lows.minOrNull() ?: currentPrice
+        val maxHigh = highs.maxOrNull() ?: currentPrice
+
+        if (currentPrice < minLow) {
+            val totalChangeSum = if (closes.size > 1) closes.zipWithNext { a, b -> b - a }.sum() else 0.0
+            val totalDays = closes.size.toFloat()
+            val expectedReturn = if (totalDays > 0 && currentPrice > 0.0) {
+                ((totalChangeSum * forecastDays.toFloat()) / (totalDays * currentPrice)).toFloat()
+            } else {
+                0.0f
+            }
+            return BacktestResult(0.0f, expectedReturn, true)
+        }
+
+        if (currentPrice > maxHigh) {
+            val totalChangeSum = if (closes.size > 1) closes.zipWithNext { a, b -> b - a }.sum() else 0.0
+            val totalDays = closes.size.toFloat()
+            val expectedReturn = if (totalDays > 0 && currentPrice > 0.0) {
+                ((totalChangeSum * forecastDays.toFloat()) / (totalDays * currentPrice)).toFloat()
+            } else {
+                0.0f
+            }
+            return BacktestResult(1.0f, expectedReturn, true)
+        }
+
+        var upCount = 0
+        var downCount = 0
+        var upAmount = 0.0
+        var downAmount = 0.0
+
+        val n = closes.size
+        for (i in 0 until n - forecastDays) {
+            val low = lows[i]
+            val high = highs[i]
+            if (currentPrice in low..high) {
+                val futureClose = closes[i + forecastDays]
+                if (futureClose >= currentPrice) {
+                    upCount++
+                    upAmount += (futureClose - currentPrice)
+                } else {
+                    downCount++
+                    downAmount += (currentPrice - futureClose)
+                }
+            }
+        }
+
+        val totalCount = upCount + downCount
+        if (totalCount == 0) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        val probability = upCount.toFloat() / totalCount
+        val returnRate = if (currentPrice > 0.0) {
+            ((upAmount - downAmount) / (totalCount * currentPrice)).toFloat()
+        } else {
+            0.0f
+        }
+
+        return BacktestResult(probability, returnRate, true)
+    }
+
+    private fun calculateBollingerBacktest(
+        currentPrice: Double,
+        closes: List<Double>,
+        historyDays: Int,
+        forecastDays: Int
+    ): BacktestResult {
+        val n = closes.size
+        if (n < 22 || n <= forecastDays) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        val recentCloses = closes.takeLast(20)
+        val recentMid = recentCloses.average()
+        val recentVariance = recentCloses.map { (it - recentMid) * (it - recentMid) }.average()
+        val recentStdDev = sqrt(recentVariance)
+        val recentUpper = recentMid + 2.0 * recentStdDev
+        val recentLower = recentMid - 2.0 * recentStdDev
+
+        val currentZone = when {
+            currentPrice > recentUpper -> 1
+            currentPrice >= recentMid -> 2
+            currentPrice >= recentLower -> 3
+            else -> 4
+        }
+
+        val startIndex = (n - historyDays).coerceAtLeast(20)
+        val endIndex = n - forecastDays
+
+        var upCount = 0
+        var downCount = 0
+        var upAmount = 0.0
+        var downAmount = 0.0
+
+        for (i in startIndex until endIndex) {
+            val window = closes.subList(i - 19, i + 1)
+            val mid = window.average()
+            val variance = window.map { (it - mid) * (it - mid) }.average()
+            val stdDev = sqrt(variance)
+            val upper = mid + 2.0 * stdDev
+            val lower = mid - 2.0 * stdDev
+            val p = closes[i]
+
+            val zone = when {
+                p > upper -> 1
+                p >= mid -> 2
+                p >= lower -> 3
+                else -> 4
+            }
+
+            if (zone == currentZone) {
+                val futureClose = closes[i + forecastDays]
+                if (futureClose >= p) {
+                    upCount++
+                    upAmount += (futureClose - p)
+                } else {
+                    downCount++
+                    downAmount += (p - futureClose)
+                }
+            }
+        }
+
+        val totalCount = upCount + downCount
+        if (totalCount == 0) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        val probability = upCount.toFloat() / totalCount
+        val returnRate = if (currentPrice > 0.0) {
+            ((upAmount - downAmount) / (totalCount * currentPrice)).toFloat()
+        } else {
+            0.0f
+        }
+
+        return BacktestResult(probability, returnRate, true)
+    }
+
+    private fun calculateMaStateBacktest(
+        currentPrice: Double,
+        closes: List<Double>,
+        historyDays: Int,
+        forecastDays: Int
+    ): BacktestResult {
+        val n = closes.size
+        if (n < 125 || n <= forecastDays) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        fun computeMA(period: Int, data: List<Double>): List<Double> {
+            val result = MutableList(data.size) { 0.0 }
+            var sum = 0.0
+            for (i in data.indices) {
+                sum += data[i]
+                if (i >= period) {
+                    sum -= data[i - period]
+                }
+                result[i] = if (i >= period - 1) sum / period else data[i]
+            }
+            return result
+        }
+
+        val maDaily = computeMA(20, closes)
+        val maWeekly = computeMA(60, closes)
+        val maMonthly = computeMA(120, closes)
+
+        fun getStateAt(i: Int): Int {
+            if (i < 5) return -1
+            val d = maDaily[i]
+            val w = maWeekly[i]
+            val m = maMonthly[i]
+
+            val alignment = when {
+                d >= w && w >= m -> 1
+                d >= m && m >= w -> 2
+                w >= d && d >= m -> 3
+                w >= m && m >= d -> 4
+                m >= d && d >= w -> 5
+                else -> 6
+            }
+
+            val slopeD = d - maDaily[i - 5]
+            val slopeW = w - maWeekly[i - 5]
+            val slopeM = m - maMonthly[i - 5]
+
+            val slopeIndex = when {
+                slopeD >= 0 && slopeW >= 0 && slopeM >= 0 -> 1
+                slopeD >= 0 && slopeW >= 0 && slopeM <  0 -> 2
+                slopeD >= 0 && slopeW <  0 && slopeM >= 0 -> 3
+                slopeD >= 0 && slopeW <  0 && slopeM <  0 -> 4
+                slopeD <  0 && slopeW >= 0 && slopeM >= 0 -> 5
+                slopeD <  0 && slopeW >= 0 && slopeM <  0 -> 6
+                slopeD <  0 && slopeW <  0 && slopeM >= 0 -> 7
+                else -> 8
+            }
+
+            return (alignment - 1) * 8 + slopeIndex
+        }
+
+        val currentState = getStateAt(n - 1)
+        if (currentState == -1) return BacktestResult(0.5f, 0.0f, false)
+
+        val startIndex = (n - historyDays).coerceAtLeast(125)
+        val endIndex = n - forecastDays
+
+        var upCount = 0
+        var downCount = 0
+        var upAmount = 0.0
+        var downAmount = 0.0
+
+        for (i in startIndex until endIndex) {
+            val stateAtI = getStateAt(i)
+            if (stateAtI == currentState) {
+                val p = closes[i]
+                val futureClose = closes[i + forecastDays]
+                if (futureClose >= p) {
+                    upCount++
+                    upAmount += (futureClose - p)
+                } else {
+                    downCount++
+                    downAmount += (p - futureClose)
+                }
+            }
+        }
+
+        val totalCount = upCount + downCount
+        if (totalCount == 0) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        val probability = upCount.toFloat() / totalCount
+        val returnRate = if (currentPrice > 0.0) {
+            ((upAmount - downAmount) / (totalCount * currentPrice)).toFloat()
+        } else {
+            0.0f
+        }
+
+        return BacktestResult(probability, returnRate, true)
+    }
+
+    private fun calculateAlignmentBacktest(
+        currentPrice: Double,
+        closes: List<Double>,
+        historyDays: Int,
+        forecastDays: Int
+    ): BacktestResult {
+        val n = closes.size
+        if (n < 125 || n <= forecastDays) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        fun computeMA(period: Int, data: List<Double>): List<Double> {
+            val result = MutableList(data.size) { 0.0 }
+            var sum = 0.0
+            for (i in data.indices) {
+                sum += data[i]
+                if (i >= period) sum -= data[i - period]
+                result[i] = if (i >= period - 1) sum / period else data[i]
+            }
+            return result
+        }
+
+        val maDaily = computeMA(20, closes)
+        val maWeekly = computeMA(60, closes)
+        val maMonthly = computeMA(120, closes)
+
+        fun getAlignmentAt(i: Int): Int {
+            if (i < 0 || i >= closes.size) return -1
+            val d = maDaily[i]
+            val w = maWeekly[i]
+            val m = maMonthly[i]
+            return when {
+                d >= w && w >= m -> 1
+                d >= m && m >= w -> 2
+                w >= d && d >= m -> 3
+                w >= m && m >= d -> 4
+                m >= d && d >= w -> 5
+                else -> 6
+            }
+        }
+
+        val currentState = getAlignmentAt(n - 1)
+        if (currentState == -1) return BacktestResult(0.5f, 0.0f, false)
+
+        val startIndex = (n - historyDays).coerceAtLeast(125)
+        val endIndex = n - forecastDays
+
+        var upCount = 0
+        var downCount = 0
+        var upAmount = 0.0
+        var downAmount = 0.0
+
+        for (i in startIndex until endIndex) {
+            if (getAlignmentAt(i) == currentState) {
+                val p = closes[i]
+                val futureClose = closes[i + forecastDays]
+                if (futureClose >= p) {
+                    upCount++
+                    upAmount += (futureClose - p)
+                } else {
+                    downCount++
+                    downAmount += (p - futureClose)
+                }
+            }
+        }
+
+        val totalCount = upCount + downCount
+        if (totalCount == 0) return BacktestResult(0.5f, 0.0f, false)
+
+        val probability = upCount.toFloat() / totalCount
+        val returnRate = if (currentPrice > 0.0) {
+            ((upAmount - downAmount) / (totalCount * currentPrice)).toFloat()
+        } else {
+            0.0f
+        }
+
+        return BacktestResult(probability, returnRate, true)
+    }
+
+    private fun calculateSlopeBacktest(
+        currentPrice: Double,
+        closes: List<Double>,
+        historyDays: Int,
+        forecastDays: Int
+    ): BacktestResult {
+        val n = closes.size
+        if (n < 125 || n <= forecastDays) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        fun computeMA(period: Int, data: List<Double>): List<Double> {
+            val result = MutableList(data.size) { 0.0 }
+            var sum = 0.0
+            for (i in data.indices) {
+                sum += data[i]
+                if (i >= period) sum -= data[i - period]
+                result[i] = if (i >= period - 1) sum / period else data[i]
+            }
+            return result
+        }
+
+        val maDaily = computeMA(20, closes)
+        val maWeekly = computeMA(60, closes)
+        val maMonthly = computeMA(120, closes)
+
+        fun getSlopeStateAt(i: Int): Int {
+            if (i < 5 || i >= closes.size) return -1
+            val d = maDaily[i]
+            val w = maWeekly[i]
+            val m = maMonthly[i]
+
+            val slopeD = d - maDaily[i - 5]
+            val slopeW = w - maWeekly[i - 5]
+            val slopeM = m - maMonthly[i - 5]
+
+            return when {
+                slopeD >= 0 && slopeW >= 0 && slopeM >= 0 -> 1
+                slopeD >= 0 && slopeW >= 0 && slopeM <  0 -> 2
+                slopeD >= 0 && slopeW <  0 && slopeM >= 0 -> 3
+                slopeD >= 0 && slopeW <  0 && slopeM <  0 -> 4
+                slopeD <  0 && slopeW >= 0 && slopeM >= 0 -> 5
+                slopeD <  0 && slopeW >= 0 && slopeM <  0 -> 6
+                slopeD <  0 && slopeW <  0 && slopeM >= 0 -> 7
+                else -> 8
+            }
+        }
+
+        val currentState = getSlopeStateAt(n - 1)
+        if (currentState == -1) return BacktestResult(0.5f, 0.0f, false)
+
+        val startIndex = (n - historyDays).coerceAtLeast(125)
+        val endIndex = n - forecastDays
+
+        var upCount = 0
+        var downCount = 0
+        var upAmount = 0.0
+        var downAmount = 0.0
+
+        for (i in startIndex until endIndex) {
+            if (getSlopeStateAt(i) == currentState) {
+                val p = closes[i]
+                val futureClose = closes[i + forecastDays]
+                if (futureClose >= p) {
+                    upCount++
+                    upAmount += (futureClose - p)
+                } else {
+                    downCount++
+                    downAmount += (p - futureClose)
+                }
+            }
+        }
+
+        val totalCount = upCount + downCount
+        if (totalCount == 0) return BacktestResult(0.5f, 0.0f, false)
+
+        val probability = upCount.toFloat() / totalCount
+        val returnRate = if (currentPrice > 0.0) {
+            ((upAmount - downAmount) / (totalCount * currentPrice)).toFloat()
+        } else {
+            0.0f
+        }
+
+        return BacktestResult(probability, returnRate, true)
+    }
+
+    private fun formatEpochMsToTime(epochMs: Long): String {
+    if (epochMs <= 0) return ""
+    val totalSeconds = (epochMs / 1000) % 86400
+    val localSeconds = (totalSeconds + 28800) % 86400
+    val hours = (localSeconds / 3600) % 24
+    val minutes = (localSeconds % 3600) / 60
+    val seconds = localSeconds % 60
+
+    fun pad(n: Long): String = if (n < 10) "0$n" else "$n"
+    return "${pad(hours)}:${pad(minutes)}:${pad(seconds)}"
+}
+
+private data class TwRealtimeQuote(
+        val price: Double,
+        val change: Double,
+        val percentChange: Double,
+        val high: Double?,
+        val low: Double?,
+        val prevClose: Double,
+        val time: String?
+    )
+
+    private suspend fun fetchTwRealtime(symbol: String): TwRealtimeQuote? {
+        return try {
+            val cleanSymbol = symbol.uppercase().trim()
+            val code = cleanSymbol.removeSuffix(".TW").removeSuffix(".TWO")
+            val isOtc = cleanSymbol.endsWith(".TWO")
+            val exCh = if (isOtc) "otc_${code}.two" else "tse_${code}.tw"
+
+            val jsonStr = api.getTwseRealtime(exCh)
+            val root = Json.parseToJsonElement(jsonStr).jsonObject
+            val msgArray = root["msgArray"]?.jsonArray
+            val item = msgArray?.mapNotNull { it.jsonObject }?.firstOrNull { obj ->
+                obj["c"]?.jsonPrimitive?.contentOrNull == code
+            } ?: return null
+
+            val zStr = item["z"]?.jsonPrimitive?.contentOrNull ?: "-"
+            val yStr = item["y"]?.jsonPrimitive?.contentOrNull ?: "0"
+            val hStr = item["h"]?.jsonPrimitive?.contentOrNull ?: "-"
+            val lStr = item["l"]?.jsonPrimitive?.contentOrNull ?: "-"
+            val tStr = item["t"]?.jsonPrimitive?.contentOrNull ?: ""
+            val tlong = item["tlong"]?.jsonPrimitive?.longOrNull
+            val aStr = item["a"]?.jsonPrimitive?.contentOrNull?.split("_")?.firstOrNull() ?: "-"
+            val bStr = item["b"]?.jsonPrimitive?.contentOrNull?.split("_")?.firstOrNull() ?: "-"
+
+            val prevClose = yStr.toDoubleOrNull() ?: return null
+
+            val rawPrice = zStr.toDoubleOrNull()
+                ?: aStr.toDoubleOrNull()
+                ?: bStr.toDoubleOrNull()
+                ?: prevClose
+
+            if (rawPrice <= 0.0) return null
+
+            val price = rawPrice
+            val change = price - prevClose
+            val percentChange = if (prevClose > 0) (change / prevClose) * 100 else 0.0
+            val high = hStr.toDoubleOrNull()
+            val low = lStr.toDoubleOrNull()
+
+            val formattedTime = if (tStr.isNotBlank() && tStr != "-") {
+                if (tStr.length == 6 && !tStr.contains(":")) {
+                    "${tStr.substring(0, 2)}:${tStr.substring(2, 4)}:${tStr.substring(4, 6)}"
+                } else {
+                    tStr
+                }
+            } else if (tlong != null && tlong > 0) {
+                formatEpochMsToTime(tlong)
+            } else {
+                ""
+            }
+
+            TwRealtimeQuote(
+                price = price,
+                change = change,
+                percentChange = percentChange,
+                high = high,
+                low = low,
+                prevClose = prevClose,
+                time = formattedTime
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun getRangeString(historyDays: Int, strategy: Int): String {
+        val effectiveDays = if ((strategy == 3 || strategy == 4 || strategy == 5) && historyDays < 130) 250 else historyDays
+        return when {
+            effectiveDays <= 22 -> "1mo"
+            effectiveDays <= 66 -> "3mo"
+            effectiveDays <= 132 -> "6mo"
+            effectiveDays <= 260 -> "1y"
+            else -> "2y"
+        }
+    }
+
+    fun getStockQuoteFlow(symbol: String, historyDays: Int, forecastDays: Int, strategy: Int): Flow<StockQuote> = flow {
+        while (true) {
+            try {
+                val intradayStr = api.getChart(symbol, range = "1d", interval = "5m")
+                val intradayRoot = Json.parseToJsonElement(intradayStr).jsonObject
+                val intradayResult = intradayRoot["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+                val metaObj = intradayResult?.get("meta")?.jsonObject
+                val timestampsArr = intradayResult?.get("timestamp")?.jsonArray ?: emptyList()
+                val indicatorsObj = intradayResult?.get("indicators")?.jsonObject
+                val quoteArr = indicatorsObj?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+                val closeArr = quoteArr?.get("close")?.jsonArray ?: emptyList()
+
+                val volumeArr = quoteArr?.get("volume")?.jsonArray ?: emptyList()
+                val rawVolumes = volumeArr.map { it.jsonPrimitive.floatOrNull ?: 0f }
+                val rawCloses = closeArr.map { it.jsonPrimitive.doubleOrNull }
+                val rawTimestamps = timestampsArr.map { it.jsonPrimitive.longOrNull ?: 0L }
+
+                val validPairs = rawCloses.indices.filter { i ->
+                    i < rawTimestamps.size && rawCloses[i] != null
+                }.map { i ->
+                    Triple(rawTimestamps[i], rawCloses[i]!!, if (i < rawVolumes.size) rawVolumes[i] else 0f)
+                }
+
+                val intradayTimestamps = validPairs.map { it.first }
+                val intradayCloses = validPairs.map { it.second }
+                val intradayVolumes = validPairs.map { it.third }
+
+                val effectiveHistoryDays = when (strategy) {
+                    2 -> if (historyDays < 40) 60 else historyDays
+                    3, 4, 5 -> if (historyDays < 130) 250 else historyDays
+                    else -> historyDays
+                }
+                val rangeStr = getRangeString(effectiveHistoryDays, strategy)
+
+                val historyStr = api.getChart(symbol, range = rangeStr, interval = "1d")
+                val historyRoot = Json.parseToJsonElement(historyStr).jsonObject
+                val historyResult = historyRoot["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+                val historyIndicators = historyResult?.get("indicators")?.jsonObject
+                val historyQuoteArr = historyIndicators?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+                val historyCloseArr = historyQuoteArr?.get("close")?.jsonArray ?: emptyList()
+                val historyHighArr = historyQuoteArr?.get("high")?.jsonArray ?: emptyList()
+                val historyLowArr = historyQuoteArr?.get("low")?.jsonArray ?: emptyList()
+                val historyTimestampArr = historyResult?.get("timestamp")?.jsonArray ?: emptyList()
+                val historyVolumeArr = historyQuoteArr?.get("volume")?.jsonArray ?: emptyList()
+
+                val historyCloses = historyCloseArr.map { it.jsonPrimitive.doubleOrNull ?: 0.0 }
+                val historyHighs = historyHighArr.map { it.jsonPrimitive.doubleOrNull ?: 0.0 }
+                val historyLows = historyLowArr.map { it.jsonPrimitive.doubleOrNull ?: 0.0 }
+                val historyTimestamps = historyTimestampArr.map { it.jsonPrimitive.longOrNull ?: 0L }
+                val historyVolumes = historyVolumeArr.map { it.jsonPrimitive.floatOrNull ?: 0f }
+
+                val regularMarketPrice = metaObj?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull
+                val regularMarketTime = metaObj?.get("regularMarketTime")?.jsonPrimitive?.longOrNull
+                val chartPreviousClose = metaObj?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull
+                val regularMarketDayHigh = metaObj?.get("regularMarketDayHigh")?.jsonPrimitive?.doubleOrNull
+                val regularMarketDayLow = metaObj?.get("regularMarketDayLow")?.jsonPrimitive?.doubleOrNull
+                val postMarketPrice = metaObj?.get("postMarketPrice")?.jsonPrimitive?.doubleOrNull
+                val preMarketPrice = metaObj?.get("preMarketPrice")?.jsonPrimitive?.doubleOrNull
+                val fulldayPrice = metaObj?.get("fulldayPrice")?.jsonPrimitive?.doubleOrNull
+                    ?: postMarketPrice
+                    ?: preMarketPrice
+                val fulldayChange = metaObj?.get("fulldayChange")?.jsonPrimitive?.doubleOrNull
+                val fulldayChangePercent = metaObj?.get("fulldayChangePercent")?.jsonPrimitive?.doubleOrNull
+
+                val fetchedCompanyName = metaObj?.get("shortName")?.jsonPrimitive?.contentOrNull
+                    ?: metaObj?.get("longName")?.jsonPrimitive?.contentOrNull
+                    ?: usCompanyNameMap[symbol.uppercase().trim()]
+
+                val lastTradeTime = regularMarketTime ?: intradayTimestamps.lastOrNull()
+                val yahooTime = if (lastTradeTime != null && lastTradeTime > 0) formatEpochMsToTime(lastTradeTime * 1000) else ""
+
+                val realtimeTw = if (symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")) {
+                    fetchTwRealtime(symbol)
+                } else {
+                    null
+                }
+                val currentTime = if (realtimeTw?.time?.isNotBlank() == true) realtimeTw.time else yahooTime
+
+                if (metaObj != null) {
+                    val validHistoryPairs = historyCloses.indices.filter { i ->
+                        i < historyTimestamps.size
+                    }.map { i ->
+                        Triple(historyTimestamps[i], historyCloses[i], if (i < historyVolumes.size) historyVolumes[i] else 0f)
+                    }
+
+                    val filteredHistoryTimestamps = validHistoryPairs.map { it.first }
+                    val filteredHistoryCloses = validHistoryPairs.map { it.second }
+                    val filteredHistoryVolumes = validHistoryPairs.map { it.third }
+
+                    val useIntraday = intradayCloses.size >= 2
+                    val chartTimestamps = if (useIntraday) intradayTimestamps else filteredHistoryTimestamps.takeLast(20)
+                    val chartPoints = if (useIntraday) intradayCloses.map { it.toFloat() } else filteredHistoryCloses.takeLast(20).map { it.toFloat() }
+                    val chartVolumes = if (useIntraday) intradayVolumes.takeLast(20) else filteredHistoryVolumes.takeLast(20)
+
+                    val regPrice: Double = realtimeTw?.price ?: regularMarketPrice ?: filteredHistoryCloses.lastOrNull() ?: 0.0
+                    val prevClose = realtimeTw?.prevClose ?: (if (filteredHistoryCloses.size >= 2) filteredHistoryCloses[filteredHistoryCloses.size - 2] else (chartPreviousClose ?: regPrice))
+                    val regChange = realtimeTw?.change ?: (regPrice - prevClose)
+                    val regPercentChange = realtimeTw?.percentChange ?: (if (prevClose != 0.0) (regChange / prevClose) * 100 else 0.0)
+                    val finalDayHigh = realtimeTw?.high ?: regularMarketDayHigh
+                    val finalDayLow = realtimeTw?.low ?: regularMarketDayLow
+
+                    val postMarketTime = metaObj.get("postMarketTime")?.jsonPrimitive?.longOrNull
+                        ?: metaObj.get("preMarketTime")?.jsonPrimitive?.longOrNull
+                        ?: metaObj.get("fulldayTime")?.jsonPrimitive?.longOrNull
+
+                    val isTw = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
+                    val hasAfterHours = !isTw && fulldayPrice != null && fulldayPrice != regPrice
+                    val afterHoursDiff = if (hasAfterHours && fulldayPrice != null) fulldayPrice - regPrice else 0.0
+                    val afterHoursPercent = if (hasAfterHours && fulldayPrice != null && regPrice != 0.0) (afterHoursDiff / regPrice) * 100 else 0.0
+
+                    val hasDistinctNightTime = postMarketTime != null && (regularMarketTime == null || postMarketTime > regularMarketTime)
+                    val afterHoursTimeStr = if (hasAfterHours && hasDistinctNightTime && postMarketTime != null) {
+                        formatEpochMsToTime(postMarketTime * 1000)
+                    } else null
+
+                    val highs = historyHighs.let { if (it.size > effectiveHistoryDays) it.takeLast(effectiveHistoryDays) else it }
+                    val lows = historyLows.let { if (it.size > effectiveHistoryDays) it.takeLast(effectiveHistoryDays) else it }
+                    val closes = filteredHistoryCloses.let { if (it.size > effectiveHistoryDays) it.takeLast(effectiveHistoryDays) else it }
+
+                    val backtest = when (strategy) {
+                        2 -> calculateBollingerBacktest(regPrice, closes, effectiveHistoryDays, forecastDays)
+                        3 -> calculateMaStateBacktest(regPrice, closes, effectiveHistoryDays, forecastDays)
+                        4 -> calculateAlignmentBacktest(regPrice, closes, effectiveHistoryDays, forecastDays)
+                        5 -> calculateSlopeBacktest(regPrice, closes, effectiveHistoryDays, forecastDays)
+                        else -> calculateRangeBacktest(regPrice, highs, lows, closes, forecastDays)
+                    }
+
+                    val quote = StockQuote(
+                        currentPrice = regPrice,
+                        change = ((regChange * 100).toInt() / 100.0),
+                        percentChange = ((regPercentChange * 100).toInt() / 100.0),
+                        dayHigh = finalDayHigh,
+                        dayLow = finalDayLow,
+                        afterHoursPrice = if (hasAfterHours) fulldayPrice else null,
+                        afterHoursChange = if (hasAfterHours) ((afterHoursDiff * 100).toInt() / 100.0) else null,
+                        afterHoursPercentChange = if (hasAfterHours) ((afterHoursPercent * 100).toInt() / 100.0) else null,
+                        afterHoursTime = afterHoursTimeStr,
+                        lastUpdated = currentTime,
+                        chartPoints = chartPoints,
+                        chartTimestamps = chartTimestamps,
+                        chartVolumes = chartVolumes,
+                        previousClose = prevClose.toFloat(),
+                        backtestProbability = backtest.probability,
+                        backtestReturn = backtest.returnRate,
+                        hasBacktestData = backtest.hasData,
+                        companyName = fetchedCompanyName
+                    )
+                    emit(quote)
+                } else {
+                    emit(StockQuote(-1.0, 0.0, 0.0, null, null, null, null, null, null, currentTime, emptyList(), emptyList(), emptyList(), 0f, 0.5f, 0f, false))
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                emit(StockQuote(-1.0, 0.0, 0.0, null, null, null, null, null, null, "", emptyList(), emptyList(), emptyList(), 0f, 0.5f, 0f, false))
+            }
+            delay(10000)
+        }
+    }
+}

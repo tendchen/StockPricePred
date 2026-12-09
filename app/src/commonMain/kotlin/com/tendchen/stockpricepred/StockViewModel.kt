@@ -1,0 +1,240 @@
+package com.tendchen.stockpricepred
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+class StockViewModel {
+    private val repository = StockRepository()
+    private val storage = SettingsStorage()
+    private val viewModelScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+    private val defaultUsList = listOf("NVDA", "QCOM", "VIR", "GOOG", "MU", "ANT", "SPCX")
+    private val defaultTwList = listOf("2330.TW", "2317.TW", "2454.TW", "2603.TW")
+
+    private fun loadStoredSymbols(key: String, defaultList: List<String>): MutableList<String> {
+        val saved = storage.getString(key, "")
+        return if (saved.isNotBlank()) {
+            saved.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        } else {
+            defaultList.toMutableList()
+        }
+    }
+
+    private fun saveStoredSymbols(key: String, list: List<String>) {
+        storage.putString(key, list.joinToString(","))
+    }
+
+    private val usSymbolsList = loadStoredSymbols("us_symbols", defaultUsList)
+    private val twSymbolsList = loadStoredSymbols("tw_symbols", defaultTwList)
+
+    fun getDisplayName(symbol: String, maxChineseChars: Int = 6): String {
+        return repository.getTwNameMap(maxChineseChars)[symbol.uppercase()] ?: symbol
+    }
+
+    private val _market = MutableStateFlow(storage.getString("market_mode", "US"))
+    val market: StateFlow<String> = _market.asStateFlow()
+
+    private val _historyDays = MutableStateFlow(storage.getString("history_days", "60").toIntOrNull() ?: 60)
+    val historyDays: StateFlow<Int> = _historyDays.asStateFlow()
+
+    private val _forecastDays = MutableStateFlow(storage.getString("forecast_days", "5").toIntOrNull() ?: 5)
+    val forecastDays: StateFlow<Int> = _forecastDays.asStateFlow()
+
+    private val _strategy = MutableStateFlow(storage.getString("strategy_type", "1").toIntOrNull() ?: 1)
+    val strategy: StateFlow<Int> = _strategy.asStateFlow()
+
+    private val _symbols = MutableStateFlow<List<String>>(
+        if (_market.value == "TW") twSymbolsList.toList() else usSymbolsList.toList()
+    )
+    val symbols: StateFlow<List<String>> = _symbols.asStateFlow()
+
+    private val _uiState = MutableStateFlow<Map<String, StockQuote?>>(emptyMap())
+    val uiState: StateFlow<Map<String, StockQuote?>> = _uiState.asStateFlow()
+
+    private val _searchResults = MutableStateFlow<List<YahooSearchQuote>>(emptyList())
+    val searchResults: StateFlow<List<YahooSearchQuote>> = _searchResults.asStateFlow()
+
+    private val _isSearching = MutableStateFlow(false)
+    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+
+    private var searchJob: Job? = null
+    private val pollingJobs = mutableMapOf<String, Job>()
+
+    init {
+        viewModelScope.launch {
+            repository.refreshTwStocks()
+        }
+        _symbols.value.forEach { symbol ->
+            addSymbolInternal(symbol)
+        }
+    }
+
+    fun setMarket(newMarket: String) {
+        if (_market.value != newMarket) {
+            // Save current active list
+            if (_market.value == "TW") {
+                twSymbolsList.clear()
+                twSymbolsList.addAll(_symbols.value)
+                saveStoredSymbols("tw_symbols", twSymbolsList)
+            } else {
+                usSymbolsList.clear()
+                usSymbolsList.addAll(_symbols.value)
+                saveStoredSymbols("us_symbols", usSymbolsList)
+            }
+
+            _market.value = newMarket
+            storage.putString("market_mode", newMarket)
+
+            pollingJobs.values.forEach { it.cancel() }
+            pollingJobs.clear()
+            _uiState.value = emptyMap()
+
+            val loaded = if (newMarket == "TW") twSymbolsList.toList() else usSymbolsList.toList()
+            _symbols.value = loaded
+            loaded.forEach { symbol ->
+                addSymbolInternal(symbol)
+            }
+        }
+    }
+
+    fun updateSettings(newHistoryDays: Int, newForecastDays: Int, newStrategy: Int) {
+        val h = newHistoryDays.coerceIn(10, 1000)
+        val f = newForecastDays.coerceIn(1, 100)
+        val s = newStrategy.coerceIn(1, 5)
+        if (_historyDays.value != h || _forecastDays.value != f || _strategy.value != s) {
+            _historyDays.value = h
+            _forecastDays.value = f
+            _strategy.value = s
+
+            storage.putString("history_days", h.toString())
+            storage.putString("forecast_days", f.toString())
+            storage.putString("strategy_type", s.toString())
+
+            pollingJobs.values.forEach { it.cancel() }
+            pollingJobs.clear()
+            _uiState.value = emptyMap()
+
+            _symbols.value.forEach { symbol ->
+                addSymbolInternal(symbol)
+            }
+        }
+    }
+
+    fun search(query: String) {
+        if (query.isBlank()) {
+            _searchResults.value = emptyList()
+            _isSearching.value = false
+            return
+        }
+
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _isSearching.value = true
+            delay(300)
+            val isTw = _market.value == "TW"
+            val modifiedQuery = if (isTw && query.all { it.isDigit() } && !query.uppercase().endsWith(".TW") && !query.uppercase().endsWith(".TWO")) {
+                "$query.TW"
+            } else {
+                query
+            }
+            val results = repository.searchSymbols(modifiedQuery, isTw)
+            _searchResults.value = results
+            _isSearching.value = false
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _searchResults.value = emptyList()
+        _isSearching.value = false
+    }
+
+    private fun addSymbolInternal(symbol: String) {
+        if (pollingJobs.containsKey(symbol)) return
+
+        _uiState.update { it + (symbol to null) }
+        val job = viewModelScope.launch {
+            repository.getStockQuoteFlow(symbol, _historyDays.value, _forecastDays.value, _strategy.value).collect { quote ->
+                _uiState.update { currentMap ->
+                    currentMap.toMutableMap().apply {
+                        put(symbol, quote)
+                    }
+                }
+            }
+        }
+        pollingJobs[symbol] = job
+    }
+
+    fun addSymbol(symbol: String) {
+        var upperSymbol = symbol.uppercase().trim()
+        if (_market.value == "TW" && !upperSymbol.endsWith(".TW") && !upperSymbol.endsWith(".TWO")) {
+            if (upperSymbol.all { it.isDigit() }) {
+                upperSymbol = "$upperSymbol.TW"
+            }
+        }
+
+        if (upperSymbol.isNotEmpty() && !_symbols.value.contains(upperSymbol)) {
+            // Add new symbol to the TOP (index 0) of the list
+            val newList = listOf(upperSymbol) + _symbols.value
+            _symbols.value = newList
+
+            if (_market.value == "TW") {
+                twSymbolsList.add(0, upperSymbol)
+                saveStoredSymbols("tw_symbols", twSymbolsList)
+            } else {
+                usSymbolsList.add(0, upperSymbol)
+                saveStoredSymbols("us_symbols", usSymbolsList)
+            }
+
+            addSymbolInternal(upperSymbol)
+            clearSearch()
+        }
+    }
+
+    fun removeSymbol(symbol: String) {
+        val upperSymbol = symbol.uppercase().trim()
+        if (_symbols.value.contains(upperSymbol)) {
+            val newList = _symbols.value - upperSymbol
+            _symbols.value = newList
+
+            if (_market.value == "TW") {
+                twSymbolsList.remove(upperSymbol)
+                saveStoredSymbols("tw_symbols", twSymbolsList)
+            } else {
+                usSymbolsList.remove(upperSymbol)
+                saveStoredSymbols("us_symbols", usSymbolsList)
+            }
+
+            pollingJobs[upperSymbol]?.cancel()
+            pollingJobs.remove(upperSymbol)
+            _uiState.update { it - upperSymbol }
+        }
+    }
+
+    fun updateSymbols(newList: List<String>) {
+        _symbols.value = newList
+        if (_market.value == "TW") {
+            twSymbolsList.clear()
+            twSymbolsList.addAll(newList)
+            saveStoredSymbols("tw_symbols", twSymbolsList)
+        } else {
+            usSymbolsList.clear()
+            usSymbolsList.addAll(newList)
+            saveStoredSymbols("us_symbols", usSymbolsList)
+        }
+    }
+
+    fun onCleared() {
+        viewModelScope.cancel()
+        pollingJobs.values.forEach { it.cancel() }
+    }
+}
