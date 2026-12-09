@@ -2,20 +2,10 @@ package com.tendchen.stockpricepred
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.js.Js
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.serialization.kotlinx.json.json
-import kotlinx.serialization.json.Json
 import kotlinx.browser.window
 
 actual fun createHttpClient(): HttpClient {
-    return HttpClient(Js) {
-        install(ContentNegotiation) {
-            json(Json {
-                ignoreUnknownKeys = true
-                isLenient = true
-            })
-        }
-    }
+    return HttpClient(Js)
 }
 
 actual fun wrapUrl(url: String): String {
@@ -27,6 +17,6 @@ actual fun wrapUrl(url: String): String {
            .replace("https://query1.finance.yahoo.com", "/api/yahoo")
            .replace("https://mis.twse.com.tw", "/api/twse")
     } else {
-        "https://api.allorigins.win/raw?url=" + url
+        "https://corsfix.com/?" + url
     }
 }
