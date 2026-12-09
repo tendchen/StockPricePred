@@ -117,7 +117,12 @@ fun StockScreen(modifier: Modifier = Modifier, viewModel: StockViewModel = remem
         val isLandscape = maxWidth > 600.dp
         val maxChineseChars = if (isLandscape) 16 else 6
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 850.dp)
+                .align(Alignment.TopCenter)
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -248,6 +253,7 @@ fun StockScreen(modifier: Modifier = Modifier, viewModel: StockViewModel = remem
                 state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f)
                     .padding(horizontal = 16.dp)
                     .graphicsLayer { clip = false }
                     .pointerInput(Unit) {
