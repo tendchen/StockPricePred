@@ -1,20 +1,20 @@
 package com.tendchen.stockpricepred
 
-import kotlinx.browser.localStorage
+import kotlinx.browser.window
 
 actual class SettingsStorage actual constructor() {
     actual fun getString(key: String, defaultValue: String): String {
         return try {
-            localStorage.getItem(key) ?: defaultValue
-        } catch (e: Throwable) {
+            window.localStorage.getItem(key) ?: defaultValue
+        } catch (t: Throwable) {
             defaultValue
         }
     }
 
     actual fun putString(key: String, value: String) {
         try {
-            localStorage.setItem(key, value)
-        } catch (e: Throwable) {
+            window.localStorage.setItem(key, value)
+        } catch (t: Throwable) {
             // Ignore storage errors safely
         }
     }

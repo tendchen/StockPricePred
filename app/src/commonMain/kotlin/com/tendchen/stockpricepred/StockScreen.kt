@@ -32,15 +32,48 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import org.jetbrains.compose.resources.Font
+import stockpricepred.app.generated.resources.Res
+import stockpricepred.app.generated.resources.noto_sans_tc
+import androidx.compose.ui.text.TextStyle
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun StockScreen(modifier: Modifier = Modifier, viewModel: StockViewModel = remember { StockViewModel() }) {
-    DisposableEffect(viewModel) {
-        onDispose {
-            viewModel.onCleared()
-        }
+    val cjkFont = FontFamily(Font(Res.font.noto_sans_tc))
+    val cjkTypography = Typography(
+        displayLarge = TextStyle(fontFamily = cjkFont),
+        displayMedium = TextStyle(fontFamily = cjkFont),
+        displaySmall = TextStyle(fontFamily = cjkFont),
+        headlineLarge = TextStyle(fontFamily = cjkFont),
+        headlineMedium = TextStyle(fontFamily = cjkFont),
+        headlineSmall = TextStyle(fontFamily = cjkFont),
+        titleLarge = TextStyle(fontFamily = cjkFont),
+        titleMedium = TextStyle(fontFamily = cjkFont),
+        titleSmall = TextStyle(fontFamily = cjkFont),
+        bodyLarge = TextStyle(fontFamily = cjkFont),
+        bodyMedium = TextStyle(fontFamily = cjkFont),
+        bodySmall = TextStyle(fontFamily = cjkFont),
+        labelLarge = TextStyle(fontFamily = cjkFont),
+        labelMedium = TextStyle(fontFamily = cjkFont),
+        labelSmall = TextStyle(fontFamily = cjkFont)
+    )
+
+    MaterialTheme(typography = cjkTypography) {
+        StockScreenContent(modifier = modifier, viewModel = viewModel, cjkFont = cjkFont)
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cjkFont: FontFamily) {
+    val cjkTextStyle = TextStyle(fontFamily = cjkFont)
+
+    CompositionLocalProvider(LocalTextStyle provides cjkTextStyle) {
+        DisposableEffect(viewModel) {
+            onDispose {
+                viewModel.onCleared()
+            }
+        }
 
     val uiState by viewModel.uiState.collectAsState()
     val symbols by viewModel.symbols.collectAsState()
@@ -299,6 +332,7 @@ fun StockScreen(modifier: Modifier = Modifier, viewModel: StockViewModel = remem
     }
 }
 }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -315,14 +349,15 @@ fun SettingsDialog(
     var expandedStrategy by remember { mutableStateOf(false) }
 
     val strategyNames = mapOf(
-        1 to "Strategy 1: Historical Price Backtest",
-        2 to "Strategy 2: Bollinger Bands Relative Position",
-        3 to "Strategy 3: MA 3-Period Model (48 States)",
-        4 to "Strategy 4: MA Alignment (6 States)",
-        5 to "Strategy 5: MA Slope (8 States)"
+        1 to "策略 1: 歷史股價回溯預測",
+        2 to "策略 2: 布林通道相對位置預測",
+        3 to "策略 3: 日周月均線預測 (48狀態模型)",
+        4 to "策略 4: 日周月均線排列預測 (6狀態)",
+        5 to "策略 5: 日周月均線斜率預測 (8狀態)"
     )
 
-    val textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.SansSerif)
+    val cjkFont = FontFamily(Font(Res.font.noto_sans_tc))
+    val textStyle = LocalTextStyle.current.copy(fontFamily = cjkFont)
 
     CompositionLocalProvider(LocalTextStyle provides textStyle) {
         AlertDialog(
@@ -336,7 +371,7 @@ fun SettingsDialog(
                         onExpandedChange = { expandedStrategy = it }
                     ) {
                         OutlinedTextField(
-                            value = strategyNames[selectedStrategy] ?: "策略 1",
+                            value = strategyNames[selectedStrategy] ?: "Strategy 1",
                             onValueChange = {},
                             readOnly = true,
                             textStyle = textStyle,

@@ -8,6 +8,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import kotlin.math.sqrt
 
+expect fun cleanTwNameRaw(name: String, description: String, symbol: String): String
+
 class StockRepository(private val api: StockApi = StockApi()) {
 
     data class TwStockEntry(
@@ -17,14 +19,14 @@ class StockRepository(private val api: StockApi = StockApi()) {
     )
 
     private val defaultTwStockEntries = listOf(
-        TwStockEntry("TSMC", "2330.TW", "TSMC"),
-        TwStockEntry("Foxconn", "2317.TW", "Foxconn"),
-        TwStockEntry("MediaTek", "2454.TW", "MediaTek"),
-        TwStockEntry("Evergreen", "2603.TW", "Evergreen"),
-        TwStockEntry("UMC", "2303.TW", "UMC"),
-        TwStockEntry("Delta", "2308.TW", "Delta"),
-        TwStockEntry("Quanta", "2382.TW", "Quanta"),
-        TwStockEntry("Yuanta 0050", "0050.TW", "Yuanta 0050")
+        TwStockEntry("台積電", "2330.TW", "台灣積體電路製造"),
+        TwStockEntry("鴻海", "2317.TW", "鴻海精密工業"),
+        TwStockEntry("聯發科", "2454.TW", "聯發科技"),
+        TwStockEntry("長榮", "2603.TW", "長榮海運"),
+        TwStockEntry("聯電", "2303.TW", "聯華電子"),
+        TwStockEntry("台達電", "2308.TW", "台達電子"),
+        TwStockEntry("廣達", "2382.TW", "廣達電腦"),
+        TwStockEntry("元大台灣50", "0050.TW", "元大台灣卓越50")
     )
 
 
@@ -89,11 +91,8 @@ class StockRepository(private val api: StockApi = StockApi()) {
 
     private var cachedTwStocks: List<TwStockEntry> = defaultTwStockEntries + loadDiskCachedTwStocks()
 
-    private fun cleanTwNameRaw(name: String): String {
-        return name
-            .replace("股份有限公司", "")
-            .replace("有限公司", "")
-            .trim()
+    private fun cleanTwNameRaw(name: String, description: String = "", symbol: String = ""): String {
+        return com.tendchen.stockpricepred.cleanTwNameRaw(name, description, symbol)
     }
 
     private fun sanitizeTwName(name: String, maxChineseChars: Int = 6): String {
@@ -129,7 +128,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                                 val name = getJsonString(item, listOf("公司名稱", "CompanyName", "name"))
                                 val desc = getJsonString(item, listOf("英文簡稱", "Abbreviation", "desc")) ?: ""
                                 if (!code.isNullOrBlank() && !name.isNullOrBlank()) {
-                                    dynamicList.add(TwStockEntry(cleanTwNameRaw(name), "$code.TW", desc.trim()))
+                                    dynamicList.add(TwStockEntry(cleanTwNameRaw(name, desc, "$code.TW"), "$code.TW", desc.trim()))
                                 }
                             }
                         }
@@ -149,7 +148,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                                 val name = getJsonString(item, listOf("公司名稱", "CompanyName", "name"))
                                 val desc = getJsonString(item, listOf("英文簡稱", "Abbreviation", "desc")) ?: ""
                                 if (!code.isNullOrBlank() && !name.isNullOrBlank()) {
-                                    dynamicList.add(TwStockEntry(cleanTwNameRaw(name), "$code.TWO", desc.trim()))
+                                    dynamicList.add(TwStockEntry(cleanTwNameRaw(name, desc, "$code.TWO"), "$code.TWO", desc.trim()))
                                 }
                             }
                         }

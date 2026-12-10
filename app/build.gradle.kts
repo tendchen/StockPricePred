@@ -16,6 +16,7 @@ kotlin {
     }
 
     wasmJs {
+        moduleName = "StockPricePred"
         browser {
             commonWebpackConfig {
                 outputFileName = "StockPricePred.js"
