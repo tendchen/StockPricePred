@@ -31,6 +31,7 @@ kotlin {
                 implementation(compose.runtime)
                 implementation(compose.foundation)
                 implementation(compose.material3)
+                implementation(libs.compose.material.icons.core)
                 implementation(compose.ui)
                 implementation(compose.components.resources)
 
@@ -67,7 +68,7 @@ kotlin {
 
 android {
     namespace = "com.tendchen.stockpricepred"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.tendchen.stockpricepred"

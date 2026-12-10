@@ -1,7 +1,7 @@
 [versions]
-agp = "8.5.2"
+agp = "8.7.3"
 kotlin = "2.1.20"
-composeMultiplatform = "1.7.0"
+composeMultiplatform = "1.9.3"
 ktor = "3.0.0"
 serialization = "1.7.1"
 coroutines = "1.8.1"
@@ -42,6 +42,7 @@ ktor-client-content-negotiation = { group = "io.ktor", name = "ktor-client-conte
 ktor-serialization-kotlinx-json = { group = "io.ktor", name = "ktor-serialization-kotlinx-json", version.ref = "ktor" }
 ktor-client-okhttp = { group = "io.ktor", name = "ktor-client-okhttp", version.ref = "ktor" }
 ktor-client-js = { group = "io.ktor", name = "ktor-client-js", version.ref = "ktor" }
+compose-material-icons-core = { group = "org.jetbrains.compose.material", name = "material-icons-core", version = "1.7.3" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class StockViewModel {
     private val repository = StockRepository()
@@ -135,6 +136,7 @@ class StockViewModel {
 
     fun search(query: String) {
         if (query.isBlank()) {
+            searchJob?.cancel()
             _searchResults.value = emptyList()
             _isSearching.value = false
             return
@@ -142,16 +144,37 @@ class StockViewModel {
 
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            _isSearching.value = true
-            delay(300)
             val isTw = _market.value == "TW"
-            val modifiedQuery = if (isTw && query.all { it.isDigit() } && !query.uppercase().endsWith(".TW") && !query.uppercase().endsWith(".TWO")) {
-                "$query.TW"
+            val trimmed = query.trim()
+            val modifiedQuery = if (isTw && trimmed.all { it.isDigit() } && !trimmed.uppercase().endsWith(".TW") && !trimmed.uppercase().endsWith(".TWO")) {
+                "$trimmed.TW"
             } else {
-                query
+                trimmed
             }
-            val results = repository.searchSymbols(modifiedQuery, isTw)
-            _searchResults.value = results
+
+            // Show instant local results first (supports Chinese names & typo/fuzzy matching)
+            val localResults = repository.searchLocalSymbols(modifiedQuery, isTw)
+            if (localResults.isNotEmpty()) {
+                _searchResults.value = localResults
+                _isSearching.value = false
+            } else {
+                _isSearching.value = true
+            }
+
+            delay(300)
+
+            val existingSymbols = localResults.map { it.symbol.uppercase() }.toSet()
+            val remoteQuery = if (!isTw && localResults.isNotEmpty() && trimmed.any { it.code > 127 }) {
+                localResults.first().symbol
+            } else {
+                modifiedQuery
+            }
+
+            val remoteResults = withTimeoutOrNull(5000) {
+                repository.searchRemoteSymbols(remoteQuery, existingSymbols)
+            } ?: emptyList()
+
+            _searchResults.value = localResults + remoteResults
             _isSearching.value = false
         }
     }

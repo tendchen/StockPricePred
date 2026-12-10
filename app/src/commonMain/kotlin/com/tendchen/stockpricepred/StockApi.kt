@@ -3,6 +3,8 @@ package com.tendchen.stockpricepred
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
+import io.ktor.http.encodeURLPathPart
+import io.ktor.http.encodeURLQueryComponent
 
 expect fun createHttpClient(): HttpClient
 expect fun wrapUrl(url: String): String
@@ -10,12 +12,14 @@ expect fun wrapUrl(url: String): String
 class StockApi(private val client: HttpClient = createHttpClient()) {
 
     suspend fun getChart(symbol: String, range: String = "3mo", interval: String = "1d"): String {
-        val fullUrl = "https://query2.finance.yahoo.com/v8/finance/chart/$symbol?range=$range&interval=$interval"
+        val encodedSymbol = symbol.encodeURLPathPart()
+        val fullUrl = "https://query2.finance.yahoo.com/v8/finance/chart/$encodedSymbol?range=$range&interval=$interval"
         return client.get(wrapUrl(fullUrl)).body()
     }
 
     suspend fun searchSymbolJson(query: String, quotesCount: Int = 10, newsCount: Int = 0): String {
-        val fullUrl = "https://query2.finance.yahoo.com/v1/finance/search?q=$query&quotesCount=$quotesCount&newsCount=$newsCount"
+        val encodedQuery = query.encodeURLQueryComponent()
+        val fullUrl = "https://query2.finance.yahoo.com/v1/finance/search?q=$encodedQuery&quotesCount=$quotesCount&newsCount=$newsCount"
         return client.get(wrapUrl(fullUrl)).body()
     }
 

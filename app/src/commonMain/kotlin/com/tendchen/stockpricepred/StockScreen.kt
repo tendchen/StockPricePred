@@ -319,7 +319,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                         }
 
                     if (!isDragging) {
-                        itemModifier = itemModifier.animateItemPlacement()
+                        itemModifier = itemModifier.animateItem()
                     }
 
                     StockItem(

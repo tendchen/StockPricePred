@@ -31,21 +31,76 @@ class StockRepository(private val api: StockApi = StockApi()) {
 
 
 
-    private val usCompanyNameMap = mapOf(
-        "NVDA" to "NVIDIA Corporation",
-        "QCOM" to "Qualcomm Incorporated",
-        "VIR" to "Vir Biotechnology, Inc.",
-        "GOOG" to "Alphabet Inc.",
-        "MU" to "Micron Technology, Inc.",
-        "ANT" to "Anthem, Inc.",
-        "SPCX" to "SPOK Holdings, Inc.",
-        "AAPL" to "Apple Inc.",
-        "MSFT" to "Microsoft Corporation",
-        "AMZN" to "Amazon.com, Inc.",
-        "TSLA" to "Tesla, Inc.",
-        "META" to "Meta Platforms, Inc.",
-        "AMD" to "Advanced Micro Devices, Inc."
+    data class UsStockEntry(
+        val symbol: String,
+        val name: String,
+        val aliases: List<String> = emptyList()
     )
+
+    private val defaultUsStockEntries = listOf(
+        UsStockEntry("NVDA", "NVIDIA Corporation", listOf("輝達", "英偉達")),
+        UsStockEntry("TSLA", "Tesla, Inc.", listOf("特斯拉")),
+        UsStockEntry("AAPL", "Apple Inc.", listOf("蘋果")),
+        UsStockEntry("MSFT", "Microsoft Corporation", listOf("微軟")),
+        UsStockEntry("GOOG", "Alphabet Inc.", listOf("Google", "谷歌")),
+        UsStockEntry("GOOGL", "Alphabet Inc. (Class A)", listOf("Google", "谷歌")),
+        UsStockEntry("AMZN", "Amazon.com, Inc.", listOf("亞馬遜")),
+        UsStockEntry("META", "Meta Platforms, Inc.", listOf("Facebook", "臉書")),
+        UsStockEntry("AMD", "Advanced Micro Devices, Inc.", listOf("超微")),
+        UsStockEntry("INTC", "Intel Corporation", listOf("英特爾")),
+        UsStockEntry("TSM", "Taiwan Semiconductor Manufacturing (ADR)", listOf("台積電", "TSMC")),
+        UsStockEntry("AVGO", "Broadcom Inc.", listOf("博通")),
+        UsStockEntry("QCOM", "Qualcomm Incorporated", listOf("高通")),
+        UsStockEntry("MU", "Micron Technology, Inc.", listOf("美光")),
+        UsStockEntry("ARM", "Arm Holdings plc", listOf("安謀")),
+        UsStockEntry("ASML", "ASML Holding N.V.", listOf("艾司摩爾")),
+        UsStockEntry("SMCI", "Super Micro Computer, Inc.", listOf("美超微")),
+        UsStockEntry("NFLX", "Netflix, Inc.", listOf("網飛")),
+        UsStockEntry("ORCL", "Oracle Corporation", listOf("甲骨文")),
+        UsStockEntry("CRM", "Salesforce, Inc.", listOf("賽富時")),
+        UsStockEntry("ADBE", "Adobe Inc.", listOf("奧多比")),
+        UsStockEntry("CSCO", "Cisco Systems, Inc.", listOf("思科")),
+        UsStockEntry("IBM", "International Business Machines", listOf("IBM")),
+        UsStockEntry("PLTR", "Palantir Technologies Inc.", listOf("帕蘭泰爾")),
+        UsStockEntry("UBER", "Uber Technologies, Inc.", listOf("優步")),
+        UsStockEntry("ABNB", "Airbnb, Inc.", listOf("愛彼迎")),
+        UsStockEntry("COIN", "Coinbase Global, Inc.", listOf("Coinbase")),
+        UsStockEntry("MSTR", "Strategy (MicroStrategy)", listOf("微策略")),
+        UsStockEntry("HOOD", "Robinhood Markets, Inc.", listOf("羅賓漢")),
+        UsStockEntry("SOFI", "SoFi Technologies, Inc."),
+        UsStockEntry("RIVN", "Rivian Automotive, Inc."),
+        UsStockEntry("LCID", "Lucid Group, Inc."),
+        UsStockEntry("NIO", "NIO Inc.", listOf("蔚來")),
+        UsStockEntry("BABA", "Alibaba Group Holding Limited", listOf("阿里巴巴")),
+        UsStockEntry("BRK-B", "Berkshire Hathaway Inc.", listOf("波克夏", "巴菲特")),
+        UsStockEntry("JPM", "JPMorgan Chase & Co.", listOf("摩根大通")),
+        UsStockEntry("V", "Visa Inc.", listOf("威士")),
+        UsStockEntry("MA", "Mastercard Incorporated", listOf("萬事達")),
+        UsStockEntry("DIS", "The Walt Disney Company", listOf("迪士尼")),
+        UsStockEntry("WMT", "Walmart Inc.", listOf("沃爾瑪")),
+        UsStockEntry("COST", "Costco Wholesale Corporation", listOf("好市多")),
+        UsStockEntry("KO", "The Coca-Cola Company", listOf("可口可樂")),
+        UsStockEntry("PEP", "PepsiCo, Inc.", listOf("百事可樂")),
+        UsStockEntry("MCD", "McDonald's Corporation", listOf("麥當勞")),
+        UsStockEntry("SBUX", "Starbucks Corporation", listOf("星巴克")),
+        UsStockEntry("NKE", "NIKE, Inc.", listOf("耐吉")),
+        UsStockEntry("BA", "The Boeing Company", listOf("波音")),
+        UsStockEntry("LLY", "Eli Lilly and Company", listOf("禮來")),
+        UsStockEntry("UNH", "UnitedHealth Group Incorporated", listOf("聯合健康")),
+        UsStockEntry("JNJ", "Johnson & Johnson", listOf("嬌生")),
+        UsStockEntry("XOM", "Exxon Mobil Corporation", listOf("埃克森美孚")),
+        UsStockEntry("VIR", "Vir Biotechnology, Inc."),
+        UsStockEntry("ANT", "Anthem, Inc."),
+        UsStockEntry("SPCX", "SPOK Holdings, Inc."),
+        UsStockEntry("SPY", "SPDR S&P 500 ETF Trust", listOf("標普500")),
+        UsStockEntry("QQQ", "Invesco QQQ Trust", listOf("那斯達克100")),
+        UsStockEntry("VOO", "Vanguard S&P 500 ETF", listOf("標普500")),
+        UsStockEntry("VTI", "Vanguard Total Stock Market ETF"),
+        UsStockEntry("SOXX", "iShares Semiconductor ETF", listOf("費城半導體")),
+        UsStockEntry("SMH", "VanEck Semiconductor ETF", listOf("半導體ETF"))
+    )
+
+    private val usCompanyNameMap = defaultUsStockEntries.associate { it.symbol to it.name }
 
     private val storage = SettingsStorage()
 
@@ -209,25 +264,67 @@ class StockRepository(private val api: StockApi = StockApi()) {
         return map
     }
 
-    suspend fun searchSymbols(query: String, isTwMarket: Boolean = false): List<YahooSearchQuote> {
-        val results = mutableListOf<YahooSearchQuote>()
+    private fun damerauLevenshteinDistance(a: String, b: String): Int {
+        val m = a.length
+        val n = b.length
+        if (m == 0) return n
+        if (n == 0) return m
+        val dp = Array(m + 1) { IntArray(n + 1) }
+        for (i in 0..m) dp[i][0] = i
+        for (j in 0..n) dp[0][j] = j
+        for (i in 1..m) {
+            for (j in 1..n) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                var best = minOf(
+                    dp[i - 1][j] + 1,
+                    dp[i][j - 1] + 1,
+                    dp[i - 1][j - 1] + cost
+                )
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+                    best = minOf(best, dp[i - 2][j - 2] + 1)
+                }
+                dp[i][j] = best
+            }
+        }
+        return dp[m][n]
+    }
+
+    private fun isFuzzyWordMatch(queryLower: String, targetText: String): Boolean {
+        if (queryLower.length < 3 || !queryLower.all { it in 'a'..'z' || it in '0'..'9' }) return false
+        val maxDist = if (queryLower.length >= 6) 2 else 1
+        val tokens = targetText.lowercase()
+            .split(' ', ',', '.', '-', '(', ')', '/', '&')
+            .filter { it.length >= 3 }
+        return tokens.any { token ->
+            kotlin.math.abs(token.length - queryLower.length) <= maxDist &&
+                damerauLevenshteinDistance(queryLower, token) <= maxDist
+        }
+    }
+
+    fun searchLocalSymbols(query: String, isTwMarket: Boolean = false): List<YahooSearchQuote> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return emptyList()
+        val queryLower = cleanQuery.lowercase()
 
         if (isTwMarket) {
-            val cleanQuery = query.trim()
             val matched = cachedTwStocks.filter { stock ->
                 val substringMatch = stock.name.contains(cleanQuery, ignoreCase = true) ||
                         stock.symbol.contains(cleanQuery, ignoreCase = true) ||
                         stock.description.contains(cleanQuery, ignoreCase = true)
 
-                val charMatch = cleanQuery.isNotEmpty() && cleanQuery.all { char ->
+                val charMatch = cleanQuery.all { char ->
                     stock.name.contains(char, ignoreCase = true) ||
                             stock.symbol.contains(char, ignoreCase = true) ||
                             stock.description.contains(char, ignoreCase = true)
                 }
 
-                substringMatch || charMatch
-            }
-            results.addAll(matched.map {
+                val fuzzyMatch = isFuzzyWordMatch(queryLower, stock.description) ||
+                        isFuzzyWordMatch(queryLower, stock.symbol.removeSuffix(".TW").removeSuffix(".TWO"))
+
+                substringMatch || charMatch || fuzzyMatch
+            }.distinctBy { it.symbol.uppercase() }
+
+            return matched.take(15).map {
                 YahooSearchQuote(
                     symbol = it.symbol,
                     shortname = it.name,
@@ -235,20 +332,49 @@ class StockRepository(private val api: StockApi = StockApi()) {
                     exchDisp = "TW",
                     typeDisp = "Equity"
                 )
-            })
-        }
+            }
+        } else {
+            val scored = defaultUsStockEntries.mapNotNull { stock ->
+                val tier = when {
+                    stock.symbol.equals(cleanQuery, ignoreCase = true) -> 0
+                    stock.symbol.startsWith(cleanQuery, ignoreCase = true) ||
+                            stock.aliases.any { it.equals(cleanQuery, ignoreCase = true) } -> 1
+                    stock.symbol.contains(cleanQuery, ignoreCase = true) ||
+                            stock.name.contains(cleanQuery, ignoreCase = true) ||
+                            stock.aliases.any { it.contains(cleanQuery, ignoreCase = true) } -> 2
+                    isFuzzyWordMatch(queryLower, stock.symbol) ||
+                            isFuzzyWordMatch(queryLower, stock.name) ||
+                            stock.aliases.any { isFuzzyWordMatch(queryLower, it) } -> 3
+                    else -> null
+                }
+                tier?.let { it to stock }
+            }.sortedBy { it.first }
 
+            return scored.take(10).map { (_, stock) ->
+                YahooSearchQuote(
+                    symbol = stock.symbol,
+                    shortname = stock.name,
+                    longname = stock.name,
+                    exchDisp = "US",
+                    typeDisp = "Equity"
+                )
+            }
+        }
+    }
+
+    suspend fun searchRemoteSymbols(query: String, existingSymbols: Set<String> = emptySet()): List<YahooSearchQuote> {
+        val remoteResults = mutableListOf<YahooSearchQuote>()
         try {
             val searchStr = api.searchSymbolJson(query)
             val searchRoot = safeParseJson(searchStr)?.jsonObject
             val quotesArray = searchRoot?.get("quotes")?.jsonArray
             quotesArray?.let { quotes ->
-                val existingSymbols = results.map { it.symbol.uppercase() }.toSet()
+                val seen = existingSymbols.map { it.uppercase() }.toMutableSet()
                 for (qElem in quotes) {
                     val qObj = qElem.jsonObject
                     val sym = qObj["symbol"]?.jsonPrimitive?.content ?: continue
-                    if (!existingSymbols.contains(sym.uppercase())) {
-                        results.add(
+                    if (seen.add(sym.uppercase())) {
+                        remoteResults.add(
                             YahooSearchQuote(
                                 symbol = sym,
                                 shortname = qObj["shortname"]?.jsonPrimitive?.contentOrNull,
@@ -263,8 +389,19 @@ class StockRepository(private val api: StockApi = StockApi()) {
         } catch (e: Throwable) {
             e.printStackTrace()
         }
+        return remoteResults
+    }
 
-        return results
+    suspend fun searchSymbols(query: String, isTwMarket: Boolean = false): List<YahooSearchQuote> {
+        val localResults = searchLocalSymbols(query, isTwMarket)
+        val existingSymbols = localResults.map { it.symbol.uppercase() }.toSet()
+        val remoteQuery = if (!isTwMarket && localResults.isNotEmpty() && query.any { it.code > 127 }) {
+            localResults.first().symbol
+        } else {
+            query
+        }
+        val remoteResults = searchRemoteSymbols(remoteQuery, existingSymbols)
+        return localResults + remoteResults
     }
 
     data class BacktestResult(

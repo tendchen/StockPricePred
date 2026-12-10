@@ -2,6 +2,7 @@ package com.tendchen.stockpricepred
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.js.Js
+import io.ktor.http.encodeURLParameter
 import kotlinx.browser.window
 
 actual fun createHttpClient(): HttpClient {
@@ -19,6 +20,6 @@ actual fun wrapUrl(url: String): String {
            .replace("https://openapi.twse.com.tw", "/api/openapi_twse")
            .replace("https://www.tpex.org.tw", "/api/tpex")
     } else {
-        "https://corsproxy.org/?" + url
+        "https://api.allorigins.win/raw?url=" + url.encodeURLParameter()
     }
 }
