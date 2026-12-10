@@ -1,5 +1,6 @@
 package com.tendchen.stockpricepred
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -386,6 +387,8 @@ class StockRepository(private val api: StockApi = StockApi()) {
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             e.printStackTrace()
         }
@@ -923,6 +926,7 @@ private data class TwRealtimeQuote(
     }
 
     fun getStockQuoteFlow(symbol: String, historyDays: Int, forecastDays: Int, strategy: Int): Flow<StockQuote> = flow {
+        var hasEmittedValidQuote = false
         while (true) {
             try {
                 val intradayStr = api.getChart(symbol, range = "1d", interval = "5m")
@@ -1070,37 +1074,42 @@ private data class TwRealtimeQuote(
                         companyName = fetchedCompanyName
                     )
                     emit(quote)
-                } else {
-                    emit(StockQuote(-1.0, 0.0, 0.0, null, null, null, null, null, null, currentTime, emptyList(), emptyList(), emptyList(), 0f, 0.5f, 0f, false))
+                    hasEmittedValidQuote = true
+                } else if (!hasEmittedValidQuote) {
+                    emit(StockQuote(-1.0, 0.0, 0.0, null, null, null, null, null, null, currentTime, emptyList(), emptyList(), emptyList(), 0f, 0.5f, 0f, false, companyName = fetchedCompanyName))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 e.printStackTrace()
-                val isTw = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
-                val fallbackTwName = getTwNameMap(6)[symbol.uppercase()]
-                val fallbackUsName = usCompanyNameMap[symbol.uppercase()] ?: symbol
-                val compName = if (isTw) (fallbackTwName ?: symbol) else fallbackUsName
-                emit(
-                    StockQuote(
-                        currentPrice = 100.0,
-                        change = 1.0,
-                        percentChange = 1.0,
-                        dayHigh = 105.0,
-                        dayLow = 95.0,
-                        afterHoursPrice = null,
-                        afterHoursChange = null,
-                        afterHoursPercentChange = null,
-                        afterHoursTime = null,
-                        lastUpdated = "",
-                        chartPoints = listOf(100f, 101f),
-                        chartTimestamps = listOf(0L, 0L),
-                        chartVolumes = listOf(100f, 100f),
-                        previousClose = 99f,
-                        backtestProbability = 0.5f,
-                        backtestReturn = 0.0f,
-                        hasBacktestData = false,
-                        companyName = compName
+                if (!hasEmittedValidQuote) {
+                    val isTw = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
+                    val fallbackTwName = getTwNameMap(6)[symbol.uppercase()]
+                    val fallbackUsName = usCompanyNameMap[symbol.uppercase()] ?: symbol
+                    val compName = if (isTw) (fallbackTwName ?: symbol) else fallbackUsName
+                    emit(
+                        StockQuote(
+                            currentPrice = -1.0,
+                            change = 0.0,
+                            percentChange = 0.0,
+                            dayHigh = null,
+                            dayLow = null,
+                            afterHoursPrice = null,
+                            afterHoursChange = null,
+                            afterHoursPercentChange = null,
+                            afterHoursTime = null,
+                            lastUpdated = "",
+                            chartPoints = emptyList(),
+                            chartTimestamps = emptyList(),
+                            chartVolumes = emptyList(),
+                            previousClose = 0f,
+                            backtestProbability = 0.5f,
+                            backtestReturn = 0.0f,
+                            hasBacktestData = false,
+                            companyName = compName
+                        )
                     )
-                )
+                }
             }
             delay(10000)
         }
