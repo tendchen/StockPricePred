@@ -49,11 +49,21 @@ class StockRepository(private val api: StockApi = StockApi()) {
 
     private val storage = SettingsStorage()
 
+    private fun safeParseJson(raw: String): JsonElement? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("<")) return null
+        return try {
+            Json.parseToJsonElement(trimmed)
+        } catch (e: Throwable) {
+            null
+        }
+    }
+
     private fun loadDiskCachedTwStocks(): List<TwStockEntry> {
         return try {
             val jsonStr = storage.getString("tw_stocks_json_cache", "")
             if (jsonStr.isNotBlank()) {
-                val element = Json.parseToJsonElement(jsonStr)
+                val element = safeParseJson(jsonStr)
                 if (element is JsonArray) {
                     element.mapNotNull { item ->
                         if (item is JsonObject) {
@@ -120,7 +130,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                 // 1. Fetch TWSE (上市)
                 try {
                     val twseStr = api.getTwseStocks()
-                    val element = Json.parseToJsonElement(twseStr)
+                    val element = safeParseJson(twseStr)
                     if (element is JsonArray) {
                         for (item in element) {
                             if (item is JsonObject) {
@@ -140,7 +150,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                 // 2. Fetch TPEX (上櫃)
                 try {
                     val tpexStr = api.getTpexStocks()
-                    val element = Json.parseToJsonElement(tpexStr)
+                    val element = safeParseJson(tpexStr)
                     if (element is JsonArray) {
                         for (item in element) {
                             if (item is JsonObject) {
@@ -230,8 +240,8 @@ class StockRepository(private val api: StockApi = StockApi()) {
 
         try {
             val searchStr = api.searchSymbolJson(query)
-            val searchRoot = Json.parseToJsonElement(searchStr).jsonObject
-            val quotesArray = searchRoot["quotes"]?.jsonArray
+            val searchRoot = safeParseJson(searchStr)?.jsonObject
+            val quotesArray = searchRoot?.get("quotes")?.jsonArray
             quotesArray?.let { quotes ->
                 val existingSymbols = results.map { it.symbol.uppercase() }.toSet()
                 for (qElem in quotes) {
@@ -708,7 +718,7 @@ private data class TwRealtimeQuote(
             val exCh = if (isOtc) "otc_${code}.two" else "tse_${code}.tw"
 
             val jsonStr = api.getTwseRealtime(exCh)
-            val root = Json.parseToJsonElement(jsonStr).jsonObject
+            val root = safeParseJson(jsonStr)?.jsonObject ?: return null
             val msgArray = root["msgArray"]?.jsonArray
             val item = msgArray?.mapNotNull { it.jsonObject }?.firstOrNull { obj ->
                 obj["c"]?.jsonPrimitive?.contentOrNull == code
@@ -779,8 +789,8 @@ private data class TwRealtimeQuote(
         while (true) {
             try {
                 val intradayStr = api.getChart(symbol, range = "1d", interval = "5m")
-                val intradayRoot = Json.parseToJsonElement(intradayStr).jsonObject
-                val intradayResult = intradayRoot["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+                val intradayRoot = safeParseJson(intradayStr)?.jsonObject
+                val intradayResult = intradayRoot?.get("chart")?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
                 val metaObj = intradayResult?.get("meta")?.jsonObject
                 val timestampsArr = intradayResult?.get("timestamp")?.jsonArray ?: emptyList()
                 val indicatorsObj = intradayResult?.get("indicators")?.jsonObject
@@ -810,8 +820,8 @@ private data class TwRealtimeQuote(
                 val rangeStr = getRangeString(effectiveHistoryDays, strategy)
 
                 val historyStr = api.getChart(symbol, range = rangeStr, interval = "1d")
-                val historyRoot = Json.parseToJsonElement(historyStr).jsonObject
-                val historyResult = historyRoot["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+                val historyRoot = safeParseJson(historyStr)?.jsonObject
+                val historyResult = historyRoot?.get("chart")?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
                 val historyIndicators = historyResult?.get("indicators")?.jsonObject
                 val historyQuoteArr = historyIndicators?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
                 val historyCloseArr = historyQuoteArr?.get("close")?.jsonArray ?: emptyList()
