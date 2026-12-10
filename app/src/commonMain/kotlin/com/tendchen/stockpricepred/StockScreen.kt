@@ -26,10 +26,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.abs
+import org.jetbrains.compose.resources.Font
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -313,77 +315,84 @@ fun SettingsDialog(
     var expandedStrategy by remember { mutableStateOf(false) }
 
     val strategyNames = mapOf(
-        1 to "策略 1: 歷史股價回溯預測",
-        2 to "策略 2: 布林通道相對位置預測",
-        3 to "策略 3: 日周月均線預測 (48狀態模型)",
-        4 to "策略 4: 日周月均線排列預測 (6狀態)",
-        5 to "策略 5: 日周月均線斜率預測 (8狀態)"
+        1 to "Strategy 1: Historical Price Backtest",
+        2 to "Strategy 2: Bollinger Bands Relative Position",
+        3 to "Strategy 3: MA 3-Period Model (48 States)",
+        4 to "Strategy 4: MA Alignment (6 States)",
+        5 to "Strategy 5: MA Slope (8 States)"
     )
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Settings") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Select Trading Strategy:", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                ExposedDropdownMenuBox(
-                    expanded = expandedStrategy,
-                    onExpandedChange = { expandedStrategy = it }
-                ) {
-                    OutlinedTextField(
-                        value = strategyNames[selectedStrategy] ?: "策略 1",
-                        onValueChange = {},
-                        readOnly = true,
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedStrategy) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(
+    val textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.SansSerif)
+
+    CompositionLocalProvider(LocalTextStyle provides textStyle) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Settings", style = textStyle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Select Trading Strategy:", fontSize = 14.sp, fontWeight = FontWeight.Bold, style = textStyle)
+                    ExposedDropdownMenuBox(
                         expanded = expandedStrategy,
-                        onDismissRequest = { expandedStrategy = false }
+                        onExpandedChange = { expandedStrategy = it }
                     ) {
-                        strategyNames.forEach { (id, name) ->
-                            DropdownMenuItem(
-                                text = { Text(name) },
-                                onClick = {
-                                    selectedStrategy = id
-                                    expandedStrategy = false
-                                }
-                            )
+                        OutlinedTextField(
+                            value = strategyNames[selectedStrategy] ?: "策略 1",
+                            onValueChange = {},
+                            readOnly = true,
+                            textStyle = textStyle,
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedStrategy) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = expandedStrategy,
+                            onDismissRequest = { expandedStrategy = false }
+                        ) {
+                            strategyNames.forEach { (id, name) ->
+                                DropdownMenuItem(
+                                    text = { Text(name, style = textStyle) },
+                                    onClick = {
+                                        selectedStrategy = id
+                                        expandedStrategy = false
+                                    }
+                                )
+                            }
                         }
                     }
-                }
 
-                Spacer(modifier = Modifier.height(4.dp))
-                Text("Strategy Parameters:", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    value = historyInput,
-                    onValueChange = { historyInput = it },
-                    label = { Text("Historical Days (e.g. 60)") },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = forecastInput,
-                    onValueChange = { forecastInput = it },
-                    label = { Text("Forecast Trading Days (e.g. 5)") },
-                    singleLine = true
-                )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("Strategy Parameters:", fontSize = 14.sp, fontWeight = FontWeight.Bold, style = textStyle)
+                    OutlinedTextField(
+                        value = historyInput,
+                        onValueChange = { historyInput = it },
+                        label = { Text("Historical Days (e.g. 60)", style = textStyle) },
+                        textStyle = textStyle,
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = forecastInput,
+                        onValueChange = { forecastInput = it },
+                        label = { Text("Forecast Trading Days (e.g. 5)", style = textStyle) },
+                        textStyle = textStyle,
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val h = historyInput.toIntOrNull() ?: currentHistoryDays
+                    val f = forecastInput.toIntOrNull() ?: currentForecastDays
+                    onSave(h, f, selectedStrategy)
+                }) {
+                    Text("Save", style = textStyle)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", style = textStyle)
+                }
             }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val h = historyInput.toIntOrNull() ?: currentHistoryDays
-                val f = forecastInput.toIntOrNull() ?: currentForecastDays
-                onSave(h, f, selectedStrategy)
-            }) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        }
-    )
+        )
+    }
 }
 
 @Composable

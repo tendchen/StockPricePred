@@ -17,47 +17,17 @@ class StockRepository(private val api: StockApi = StockApi()) {
     )
 
     private val defaultTwStockEntries = listOf(
-        TwStockEntry("久元電子", "6223.TWO", "久元"),
-        TwStockEntry("久元電子", "6223.TW", "久元"),
-        TwStockEntry("台積電", "2330.TW", "台灣積體電路製造"),
-        TwStockEntry("鴻海", "2317.TW", "鴻海精密工業"),
-        TwStockEntry("聯發科", "2454.TW", "聯發科技"),
-        TwStockEntry("長榮", "2603.TW", "長榮海運"),
-        TwStockEntry("聯電", "2303.TW", "聯華電子"),
-        TwStockEntry("富邦金", "2881.TW", "富邦金融控股"),
-        TwStockEntry("國泰金", "2882.TW", "國泰金融控股"),
-        TwStockEntry("台達電", "2308.TW", "台達電子"),
-        TwStockEntry("廣達", "2382.TW", "廣達電腦"),
-        TwStockEntry("緯創", "3231.TW", "緯創資通"),
-        TwStockEntry("英業達", "2356.TW", "英業達"),
-        TwStockEntry("大立光", "3008.TW", "大立光電"),
-        TwStockEntry("華碩", "2357.TW", "華碩電腦"),
-        TwStockEntry("技嘉", "2376.TW", "技嘉科技"),
-        TwStockEntry("微星", "2377.TW", "微星科技"),
-        TwStockEntry("奇鋐", "3017.TW", "奇鋐科技"),
-        TwStockEntry("雙鴻", "3324.TWO", "雙鴻科技"),
-        TwStockEntry("世芯-KY", "3661.TW", "世芯電子"),
-        TwStockEntry("創意", "3443.TW", "創意電子"),
-        TwStockEntry("智原", "3035.TW", "智原科技"),
-        TwStockEntry("祥碩", "5269.TW", "祥碩科技"),
-        TwStockEntry("譜瑞-KY", "4966.TWO", "譜瑞科技"),
-        TwStockEntry("群創", "3481.TW", "群創光電"),
-        TwStockEntry("友達", "2409.TW", "友達光電"),
-        TwStockEntry("陽明", "2609.TW", "陽明海運"),
-        TwStockEntry("萬海", "2615.TW", "萬海航運"),
-        TwStockEntry("中鋼", "2002.TW", "中國鋼鐵"),
-        TwStockEntry("台塑", "1301.TW", "台灣塑膠工業"),
-        TwStockEntry("南亞", "1303.TW", "南亞塑膠工業"),
-        TwStockEntry("台肥", "1722.TW", "台灣肥料"),
-        TwStockEntry("元大台灣50", "0050.TW", "元大台灣卓越50"),
-        TwStockEntry("元大高股息", "0056.TW", "元大台灣高股息"),
-        TwStockEntry("國泰永續高股息", "00878.TW", "國泰台灣ESG永續高股息"),
-        TwStockEntry("復華台灣科技優息", "00929.TW", "復華台灣科技優息"),
-        TwStockEntry("群益台灣精選高息", "00919.TW", "群益台灣精選高息"),
-        TwStockEntry("力積電", "6770.TW", "力晶積成電子製造"),
-        TwStockEntry("精成科", "6261.TWO", "精成科技"),
-        TwStockEntry("尚立", "6261.TW", "尚立")
+        TwStockEntry("TSMC", "2330.TW", "TSMC"),
+        TwStockEntry("Foxconn", "2317.TW", "Foxconn"),
+        TwStockEntry("MediaTek", "2454.TW", "MediaTek"),
+        TwStockEntry("Evergreen", "2603.TW", "Evergreen"),
+        TwStockEntry("UMC", "2303.TW", "UMC"),
+        TwStockEntry("Delta", "2308.TW", "Delta"),
+        TwStockEntry("Quanta", "2382.TW", "Quanta"),
+        TwStockEntry("Yuanta 0050", "0050.TW", "Yuanta 0050")
     )
+
+
 
     private val usCompanyNameMap = mapOf(
         "NVDA" to "NVIDIA Corporation",

@@ -3,7 +3,8 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 
-const distDir = path.join(__dirname, 'app/build/dist/wasmJs/productionExecutable');
+const webpackDir = path.join(__dirname, 'app/build/kotlin-webpack/wasmJs/productionExecutable');
+const resDir = path.join(__dirname, 'app/src/wasmJsMain/resources');
 
 const mimeTypes = {
     '.html': 'text/html; charset=utf-8',
@@ -63,13 +64,22 @@ const server = http.createServer((req, res) => {
         return;
     }
 
-    let filePath = path.join(distDir, reqPath.trimStart('/'));
+    let filePath = reqPath === '/index.html' ? path.join(resDir, 'index.html') : path.join(webpackDir, reqPath.trimStart('/'));
 
     fs.readFile(filePath, (err, data) => {
         if (err) {
-            console.error('404 Not Found:', req.url, '->', filePath);
-            res.writeHead(404);
-            res.end('Not Found');
+            let fallbackPath = path.join(webpackDir, reqPath.trimStart('/'));
+            fs.readFile(fallbackPath, (err2, data2) => {
+                if (err2) {
+                    console.error('404 Not Found:', req.url);
+                    res.writeHead(404);
+                    res.end('Not Found');
+                } else {
+                    const ext = path.extname(fallbackPath).toLowerCase();
+                    res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
+                    res.end(data2);
+                }
+            });
         } else {
             const ext = path.extname(filePath).toLowerCase();
             res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
