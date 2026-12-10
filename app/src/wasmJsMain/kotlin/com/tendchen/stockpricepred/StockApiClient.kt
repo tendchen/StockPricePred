@@ -19,6 +19,6 @@ actual fun wrapUrl(url: String): String {
            .replace("https://openapi.twse.com.tw", "/api/openapi_twse")
            .replace("https://www.tpex.org.tw", "/api/tpex")
     } else {
-        "https://corsproxy.org/?" + url
+        "https://corsproxy.github.io/?" + url
     }
 }
