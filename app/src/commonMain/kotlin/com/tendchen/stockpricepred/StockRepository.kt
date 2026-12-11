@@ -413,23 +413,30 @@ class StockRepository(private val api: StockApi = StockApi()) {
         val hasData: Boolean = true
     )
 
-    private fun calculateRangeBacktest(
+    internal fun calculateRangeBacktest(
         currentPrice: Double,
         highs: List<Double>,
         lows: List<Double>,
         closes: List<Double>,
+        historyDays: Int,
         forecastDays: Int
     ): BacktestResult {
-        if (highs.isEmpty() || lows.isEmpty() || closes.isEmpty() || closes.size <= forecastDays) {
+        val n = minOf(highs.size, lows.size, closes.size)
+        if (n == 0 || n <= forecastDays) {
             return BacktestResult(0.5f, 0.0f, false)
         }
 
-        val minLow = lows.minOrNull() ?: currentPrice
-        val maxHigh = highs.maxOrNull() ?: currentPrice
+        val windowStart = (n - historyDays).coerceAtLeast(0)
+        val windowHighs = highs.subList(windowStart, n)
+        val windowLows = lows.subList(windowStart, n)
+        val windowCloses = closes.subList(windowStart, n)
+
+        val minLow = windowLows.minOrNull() ?: currentPrice
+        val maxHigh = windowHighs.maxOrNull() ?: currentPrice
 
         if (currentPrice < minLow) {
-            val totalChangeSum = if (closes.size > 1) closes.zipWithNext { a, b -> b - a }.sum() else 0.0
-            val totalDays = closes.size.toFloat()
+            val totalChangeSum = if (windowCloses.size > 1) windowCloses.zipWithNext { a, b -> b - a }.sum() else 0.0
+            val totalDays = windowCloses.size.toFloat()
             val expectedReturn = if (totalDays > 0 && currentPrice > 0.0) {
                 ((totalChangeSum * forecastDays.toFloat()) / (totalDays * currentPrice)).toFloat()
             } else {
@@ -439,8 +446,8 @@ class StockRepository(private val api: StockApi = StockApi()) {
         }
 
         if (currentPrice > maxHigh) {
-            val totalChangeSum = if (closes.size > 1) closes.zipWithNext { a, b -> b - a }.sum() else 0.0
-            val totalDays = closes.size.toFloat()
+            val totalChangeSum = if (windowCloses.size > 1) windowCloses.zipWithNext { a, b -> b - a }.sum() else 0.0
+            val totalDays = windowCloses.size.toFloat()
             val expectedReturn = if (totalDays > 0 && currentPrice > 0.0) {
                 ((totalChangeSum * forecastDays.toFloat()) / (totalDays * currentPrice)).toFloat()
             } else {
@@ -449,16 +456,36 @@ class StockRepository(private val api: StockApi = StockApi()) {
             return BacktestResult(1.0f, expectedReturn, true)
         }
 
+        // M >= 20 -> 月線 (20MA), M < 20 -> 周線 (5MA)
+        val maPeriod = if (forecastDays >= 20) 20 else 5
+        if (n < maPeriod + 1) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        val ma = DoubleArray(n)
+        var sum = 0.0
+        for (i in 0 until n) {
+            sum += closes[i]
+            if (i >= maPeriod) {
+                sum -= closes[i - maPeriod]
+            }
+            ma[i] = if (i >= maPeriod - 1) sum / maPeriod else closes[i]
+        }
+
+        val isCurrentUptrend = (ma[n - 1] - ma[n - 2]) >= 0.0
+
         var upCount = 0
         var downCount = 0
         var upAmount = 0.0
         var downAmount = 0.0
 
-        val n = closes.size
-        for (i in 0 until n - forecastDays) {
+        val searchStart = maxOf(windowStart, maPeriod)
+        val searchEnd = n - forecastDays
+        for (i in searchStart until searchEnd) {
             val low = lows[i]
             val high = highs[i]
-            if (currentPrice in low..high) {
+            val isDayUptrend = (ma[i] - ma[i - 1]) >= 0.0
+            if (currentPrice in low..high && isDayUptrend == isCurrentUptrend) {
                 val futureClose = closes[i + forecastDays]
                 if (futureClose >= currentPrice) {
                     upCount++
@@ -561,14 +588,14 @@ class StockRepository(private val api: StockApi = StockApi()) {
         return BacktestResult(probability, returnRate, true)
     }
 
-    private fun calculateMaStateBacktest(
+    internal fun calculateMaStateBacktest(
         currentPrice: Double,
         closes: List<Double>,
         historyDays: Int,
         forecastDays: Int
     ): BacktestResult {
         val n = closes.size
-        if (n < 125 || n <= forecastDays) {
+        if (n < 21 || n <= forecastDays) {
             return BacktestResult(0.5f, 0.0f, false)
         }
 
@@ -585,12 +612,12 @@ class StockRepository(private val api: StockApi = StockApi()) {
             return result
         }
 
-        val maDaily = computeMA(20, closes)
-        val maWeekly = computeMA(60, closes)
-        val maMonthly = computeMA(120, closes)
+        val maDaily = computeMA(1, closes)
+        val maWeekly = computeMA(5, closes)
+        val maMonthly = computeMA(20, closes)
 
         fun getStateAt(i: Int): Int {
-            if (i < 5) return -1
+            if (i < 20) return -1
             val d = maDaily[i]
             val w = maWeekly[i]
             val m = maMonthly[i]
@@ -604,9 +631,9 @@ class StockRepository(private val api: StockApi = StockApi()) {
                 else -> 6
             }
 
-            val slopeD = d - maDaily[i - 5]
-            val slopeW = w - maWeekly[i - 5]
-            val slopeM = m - maMonthly[i - 5]
+            val slopeD = d - maDaily[i - 1]
+            val slopeW = w - maWeekly[i - 1]
+            val slopeM = m - maMonthly[i - 1]
 
             val slopeIndex = when {
                 slopeD >= 0 && slopeW >= 0 && slopeM >= 0 -> 1
@@ -625,7 +652,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
         val currentState = getStateAt(n - 1)
         if (currentState == -1) return BacktestResult(0.5f, 0.0f, false)
 
-        val startIndex = (n - historyDays).coerceAtLeast(125)
+        val startIndex = (n - historyDays).coerceAtLeast(20)
         val endIndex = n - forecastDays
 
         var upCount = 0
@@ -663,14 +690,14 @@ class StockRepository(private val api: StockApi = StockApi()) {
         return BacktestResult(probability, returnRate, true)
     }
 
-    private fun calculateAlignmentBacktest(
+    internal fun calculateAlignmentBacktest(
         currentPrice: Double,
         closes: List<Double>,
         historyDays: Int,
         forecastDays: Int
     ): BacktestResult {
         val n = closes.size
-        if (n < 125 || n <= forecastDays) {
+        if (n < 20 || n <= forecastDays) {
             return BacktestResult(0.5f, 0.0f, false)
         }
 
@@ -685,12 +712,12 @@ class StockRepository(private val api: StockApi = StockApi()) {
             return result
         }
 
-        val maDaily = computeMA(20, closes)
-        val maWeekly = computeMA(60, closes)
-        val maMonthly = computeMA(120, closes)
+        val maDaily = computeMA(1, closes)
+        val maWeekly = computeMA(5, closes)
+        val maMonthly = computeMA(20, closes)
 
         fun getAlignmentAt(i: Int): Int {
-            if (i < 0 || i >= closes.size) return -1
+            if (i < 19 || i >= closes.size) return -1
             val d = maDaily[i]
             val w = maWeekly[i]
             val m = maMonthly[i]
@@ -707,7 +734,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
         val currentState = getAlignmentAt(n - 1)
         if (currentState == -1) return BacktestResult(0.5f, 0.0f, false)
 
-        val startIndex = (n - historyDays).coerceAtLeast(125)
+        val startIndex = (n - historyDays).coerceAtLeast(19)
         val endIndex = n - forecastDays
 
         var upCount = 0
@@ -742,14 +769,14 @@ class StockRepository(private val api: StockApi = StockApi()) {
         return BacktestResult(probability, returnRate, true)
     }
 
-    private fun calculateSlopeBacktest(
+    internal fun calculateSlopeBacktest(
         currentPrice: Double,
         closes: List<Double>,
         historyDays: Int,
         forecastDays: Int
     ): BacktestResult {
         val n = closes.size
-        if (n < 125 || n <= forecastDays) {
+        if (n < 21 || n <= forecastDays) {
             return BacktestResult(0.5f, 0.0f, false)
         }
 
@@ -764,19 +791,19 @@ class StockRepository(private val api: StockApi = StockApi()) {
             return result
         }
 
-        val maDaily = computeMA(20, closes)
-        val maWeekly = computeMA(60, closes)
-        val maMonthly = computeMA(120, closes)
+        val maDaily = computeMA(1, closes)
+        val maWeekly = computeMA(5, closes)
+        val maMonthly = computeMA(20, closes)
 
         fun getSlopeStateAt(i: Int): Int {
-            if (i < 5 || i >= closes.size) return -1
+            if (i < 20 || i >= closes.size) return -1
             val d = maDaily[i]
             val w = maWeekly[i]
             val m = maMonthly[i]
 
-            val slopeD = d - maDaily[i - 5]
-            val slopeW = w - maWeekly[i - 5]
-            val slopeM = m - maMonthly[i - 5]
+            val slopeD = d - maDaily[i - 1]
+            val slopeW = w - maWeekly[i - 1]
+            val slopeM = m - maMonthly[i - 1]
 
             return when {
                 slopeD >= 0 && slopeW >= 0 && slopeM >= 0 -> 1
@@ -793,7 +820,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
         val currentState = getSlopeStateAt(n - 1)
         if (currentState == -1) return BacktestResult(0.5f, 0.0f, false)
 
-        val startIndex = (n - historyDays).coerceAtLeast(125)
+        val startIndex = (n - historyDays).coerceAtLeast(20)
         val endIndex = n - forecastDays
 
         var upCount = 0
@@ -914,14 +941,19 @@ private data class TwRealtimeQuote(
         }
     }
 
-    private fun getRangeString(historyDays: Int, strategy: Int): String {
-        val effectiveDays = if ((strategy == 3 || strategy == 4 || strategy == 5) && historyDays < 130) 250 else historyDays
+    private fun getRangeString(historyDays: Int, strategy: Int, forecastDays: Int = 5): String {
+        val effectiveDays = when (strategy) {
+            1 -> historyDays + (if (forecastDays >= 20) 20 else 5)
+            2, 3, 4, 5 -> historyDays + 20
+            else -> historyDays
+        }
         return when {
-            effectiveDays <= 22 -> "1mo"
-            effectiveDays <= 66 -> "3mo"
-            effectiveDays <= 132 -> "6mo"
-            effectiveDays <= 260 -> "1y"
-            else -> "2y"
+            effectiveDays <= 20 -> "1mo"
+            effectiveDays <= 58 -> "3mo"
+            effectiveDays <= 120 -> "6mo"
+            effectiveDays <= 245 -> "1y"
+            effectiveDays <= 490 -> "2y"
+            else -> "5y"
         }
     }
 
@@ -953,12 +985,7 @@ private data class TwRealtimeQuote(
                 val intradayCloses = validPairs.map { it.second }
                 val intradayVolumes = validPairs.map { it.third }
 
-                val effectiveHistoryDays = when (strategy) {
-                    2 -> if (historyDays < 40) 60 else historyDays
-                    3, 4, 5 -> if (historyDays < 130) 250 else historyDays
-                    else -> historyDays
-                }
-                val rangeStr = getRangeString(effectiveHistoryDays, strategy)
+                val rangeStr = getRangeString(historyDays, strategy, forecastDays)
 
                 val historyStr = api.getChart(symbol, range = rangeStr, interval = "1d")
                 val historyRoot = safeParseJson(historyStr)?.jsonObject
@@ -971,11 +998,23 @@ private data class TwRealtimeQuote(
                 val historyTimestampArr = historyResult?.get("timestamp")?.jsonArray ?: emptyList()
                 val historyVolumeArr = historyQuoteArr?.get("volume")?.jsonArray ?: emptyList()
 
-                val historyCloses = historyCloseArr.map { it.jsonPrimitive.doubleOrNull ?: 0.0 }
-                val historyHighs = historyHighArr.map { it.jsonPrimitive.doubleOrNull ?: 0.0 }
-                val historyLows = historyLowArr.map { it.jsonPrimitive.doubleOrNull ?: 0.0 }
-                val historyTimestamps = historyTimestampArr.map { it.jsonPrimitive.longOrNull ?: 0L }
-                val historyVolumes = historyVolumeArr.map { it.jsonPrimitive.floatOrNull ?: 0f }
+                val validHistoryIndices = historyCloseArr.indices.filter { i ->
+                    i < historyTimestampArr.size &&
+                        i < historyHighArr.size &&
+                        i < historyLowArr.size &&
+                        (historyCloseArr[i].jsonPrimitive.doubleOrNull ?: 0.0) > 0.0
+                }
+                val filteredHistoryCloses = validHistoryIndices.map { historyCloseArr[it].jsonPrimitive.doubleOrNull ?: 0.0 }
+                val filteredHistoryHighs = validHistoryIndices.map { i ->
+                    historyHighArr[i].jsonPrimitive.doubleOrNull ?: (historyCloseArr[i].jsonPrimitive.doubleOrNull ?: 0.0)
+                }
+                val filteredHistoryLows = validHistoryIndices.map { i ->
+                    historyLowArr[i].jsonPrimitive.doubleOrNull ?: (historyCloseArr[i].jsonPrimitive.doubleOrNull ?: 0.0)
+                }
+                val filteredHistoryTimestamps = validHistoryIndices.map { historyTimestampArr[it].jsonPrimitive.longOrNull ?: 0L }
+                val filteredHistoryVolumes = validHistoryIndices.map { i ->
+                    if (i < historyVolumeArr.size) historyVolumeArr[i].jsonPrimitive.floatOrNull ?: 0f else 0f
+                }
 
                 val regularMarketPrice = metaObj?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull
                 val regularMarketTime = metaObj?.get("regularMarketTime")?.jsonPrimitive?.longOrNull
@@ -1005,16 +1044,6 @@ private data class TwRealtimeQuote(
                 val currentTime = if (realtimeTw?.time?.isNotBlank() == true) realtimeTw.time else yahooTime
 
                 if (metaObj != null) {
-                    val validHistoryPairs = historyCloses.indices.filter { i ->
-                        i < historyTimestamps.size
-                    }.map { i ->
-                        Triple(historyTimestamps[i], historyCloses[i], if (i < historyVolumes.size) historyVolumes[i] else 0f)
-                    }
-
-                    val filteredHistoryTimestamps = validHistoryPairs.map { it.first }
-                    val filteredHistoryCloses = validHistoryPairs.map { it.second }
-                    val filteredHistoryVolumes = validHistoryPairs.map { it.third }
-
                     val useIntraday = intradayCloses.size >= 2
                     val chartTimestamps = if (useIntraday) intradayTimestamps else filteredHistoryTimestamps.takeLast(20)
                     val chartPoints = if (useIntraday) intradayCloses.map { it.toFloat() } else filteredHistoryCloses.takeLast(20).map { it.toFloat() }
@@ -1041,16 +1070,12 @@ private data class TwRealtimeQuote(
                         formatEpochMsToTime(postMarketTime * 1000)
                     } else null
 
-                    val highs = historyHighs.let { if (it.size > effectiveHistoryDays) it.takeLast(effectiveHistoryDays) else it }
-                    val lows = historyLows.let { if (it.size > effectiveHistoryDays) it.takeLast(effectiveHistoryDays) else it }
-                    val closes = filteredHistoryCloses.let { if (it.size > effectiveHistoryDays) it.takeLast(effectiveHistoryDays) else it }
-
                     val backtest = when (strategy) {
-                        2 -> calculateBollingerBacktest(regPrice, closes, effectiveHistoryDays, forecastDays)
-                        3 -> calculateMaStateBacktest(regPrice, closes, effectiveHistoryDays, forecastDays)
-                        4 -> calculateAlignmentBacktest(regPrice, closes, effectiveHistoryDays, forecastDays)
-                        5 -> calculateSlopeBacktest(regPrice, closes, effectiveHistoryDays, forecastDays)
-                        else -> calculateRangeBacktest(regPrice, highs, lows, closes, forecastDays)
+                        2 -> calculateBollingerBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
+                        3 -> calculateMaStateBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
+                        4 -> calculateAlignmentBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
+                        5 -> calculateSlopeBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
+                        else -> calculateRangeBacktest(regPrice, filteredHistoryHighs, filteredHistoryLows, filteredHistoryCloses, historyDays, forecastDays)
                     }
 
                     val quote = StockQuote(
