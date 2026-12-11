@@ -86,6 +86,8 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val strategy by viewModel.strategy.collectAsState()
     val searchResults by viewModel.searchResults.collectAsState()
     val isSearching by viewModel.isSearching.collectAsState()
+    val selectedSymbol by viewModel.selectedSymbol.collectAsState()
+    val selectedStockDetail by viewModel.selectedStockDetail.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
@@ -132,6 +134,17 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
         val isLandscape = maxWidth > 600.dp
         val maxChineseChars = if (isLandscape) 16 else 6
 
+        val activeSymbol = selectedSymbol
+        if (activeSymbol != null) {
+            StockDetailScreen(
+                symbol = activeSymbol,
+                displayName = viewModel.getDisplayName(activeSymbol, 16),
+                quote = uiState[activeSymbol],
+                detail = selectedStockDetail,
+                isTwMarket = market == "TW",
+                onBack = { viewModel.closeStockDetail() }
+            )
+        } else {
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
@@ -332,13 +345,19 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                         forecastDays = forecastDays,
                         strategy = strategy,
                         isLandscape = isLandscape,
+                        onClick = {
+                            if (dragDropState.draggingItemKey == null) {
+                                viewModel.openStockDetail(symbol)
+                            }
+                        },
                         onRemove = { viewModel.removeSymbol(symbol) }
                     )
                 }
             }
         }
+        }
+        }
     }
-}
 }
 }
 
@@ -563,9 +582,11 @@ fun StockItem(
     forecastDays: Int,
     strategy: Int,
     isLandscape: Boolean,
+    onClick: () -> Unit,
     onRemove: () -> Unit
 ) {
     Card(
+        onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 8.dp else 4.dp),
         colors = CardDefaults.cardColors(containerColor = if (isDragging) Color(0xFFF5F5F5) else MaterialTheme.colorScheme.surface)

@@ -71,7 +71,14 @@ class StockViewModel {
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
+    private val _selectedSymbol = MutableStateFlow<String?>(null)
+    val selectedSymbol: StateFlow<String?> = _selectedSymbol.asStateFlow()
+
+    private val _selectedStockDetail = MutableStateFlow<StockDetail?>(null)
+    val selectedStockDetail: StateFlow<StockDetail?> = _selectedStockDetail.asStateFlow()
+
     private var searchJob: Job? = null
+    private var detailJob: Job? = null
     private val pollingJobs = mutableMapOf<String, Job>()
 
     init {
@@ -99,6 +106,7 @@ class StockViewModel {
             _market.value = newMarket
             storage.putString("market_mode", newMarket)
 
+            closeStockDetail()
             pollingJobs.values.forEach { it.cancel() }
             pollingJobs.clear()
             _uiState.value = emptyMap()
@@ -260,7 +268,29 @@ class StockViewModel {
         }
     }
 
+    fun openStockDetail(symbol: String) {
+        val target = symbol.uppercase().trim()
+        if (target.isEmpty()) return
+        val isTw = _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
+        _selectedSymbol.value = target
+        _selectedStockDetail.value = StockDetail(symbol = target, isTwMarket = isTw, isLoading = true)
+        detailJob?.cancel()
+        detailJob = viewModelScope.launch {
+            repository.getStockDetailFlow(target, isTw).collect { detail ->
+                _selectedStockDetail.value = detail
+            }
+        }
+    }
+
+    fun closeStockDetail() {
+        detailJob?.cancel()
+        detailJob = null
+        _selectedSymbol.value = null
+        _selectedStockDetail.value = null
+    }
+
     fun onCleared() {
+        detailJob?.cancel()
         viewModelScope.cancel()
         pollingJobs.values.forEach { it.cancel() }
     }

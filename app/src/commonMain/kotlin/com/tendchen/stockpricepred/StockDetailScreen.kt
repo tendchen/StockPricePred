@@ -1,0 +1,622 @@
+package com.tendchen.stockpricepred
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+@Composable
+fun StockDetailScreen(
+    symbol: String,
+    displayName: String,
+    quote: StockQuote?,
+    detail: StockDetail?,
+    isTwMarket: Boolean,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    PlatformBackHandler(enabled = true, onBack = onBack)
+
+    val effectiveIsTw = detail?.isTwMarket ?: isTwMarket
+    val referencePrice = detail?.referencePrice ?: quote?.previousClose?.toDouble()?.takeIf { it > 0.0 }
+    val scrollState = rememberScrollState()
+
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 850.dp)
+                .fillMaxWidth()
+        ) {
+            // Top Header Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "返回"
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    if (effectiveIsTw) {
+                        val isNameFound = displayName != symbol
+                        Text(
+                            text = if (isNameFound) displayName else symbol,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isNameFound) symbol else "台股",
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
+                    } else {
+                        Text(
+                            text = symbol,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val subName = quote?.companyName
+                        if (!subName.isNullOrBlank() && subName.uppercase().trim() != symbol.uppercase().trim()) {
+                            Text(
+                                text = subName,
+                                fontSize = 12.sp,
+                                color = Color.Gray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                val updatedText = detail?.lastUpdated?.takeIf { it.isNotBlank() }
+                    ?: quote?.lastUpdated?.takeIf { it.isNotBlank() }
+                    ?: ""
+                if (updatedText.isNotEmpty()) {
+                    Text(
+                        text = "更新 $updatedText",
+                        fontSize = 12.sp,
+                        color = Color.Gray,
+                        modifier = Modifier.padding(end = 12.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(scrollState)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // 1. Price Summary Card
+                if (quote != null && quote.currentPrice >= 0.0) {
+                    PriceSummaryCard(
+                        quote = quote,
+                        referencePrice = referencePrice,
+                        isTwMarket = effectiveIsTw
+                    )
+                }
+
+                // 2. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
+                if (effectiveIsTw) {
+                    TwOrderBookCard(
+                        orderBook = detail?.orderBook,
+                        referencePrice = referencePrice,
+                        isLoading = detail?.isLoading == true
+                    )
+                }
+
+                // 3. Last 10 Trades (前十筆成交明細)
+                RecentTradesCard(
+                    trades = detail?.recentTrades.orEmpty(),
+                    referencePrice = referencePrice,
+                    isTwMarket = effectiveIsTw,
+                    isLoading = detail?.isLoading == true,
+                    errorMessage = detail?.errorMessage
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PriceSummaryCard(
+    quote: StockQuote,
+    referencePrice: Double?,
+    isTwMarket: Boolean
+) {
+    val isPositive = quote.change >= 0
+    val changeColor = trendColor(isPositive, isTwMarket)
+    val sign = if (isPositive) "+" else ""
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "$${formatPriceText(quote.currentPrice)}",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = changeColor
+                )
+                Text(
+                    text = "$sign${formatPriceText(quote.change)} ($sign${quote.percentChange}%)",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = changeColor
+                )
+            }
+
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (referencePrice != null && referencePrice > 0.0) {
+                    Text(
+                        text = "昨收: ${formatPriceText(referencePrice)}",
+                        fontSize = 12.sp,
+                        color = Color.Gray
+                    )
+                }
+                if (quote.dayHigh != null && quote.dayLow != null) {
+                    Text(
+                        text = "高: ${formatPriceText(quote.dayHigh)}  低: ${formatPriceText(quote.dayLow)}",
+                        fontSize = 12.sp,
+                        color = Color.Gray
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TwOrderBookCard(
+    orderBook: TwOrderBook?,
+    referencePrice: Double?,
+    isLoading: Boolean
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "上下五檔委買委賣",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "單位：張",
+                    fontSize = 12.sp,
+                    color = Color.Gray
+                )
+            }
+
+            if (isLoading && orderBook == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            } else if (orderBook == null || (orderBook.bids.isEmpty() && orderBook.asks.isEmpty())) {
+                Text(
+                    text = "目前無五檔委買委賣資料",
+                    fontSize = 13.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            } else {
+                val maxVol = (orderBook.bids.map { it.volume } + orderBook.asks.map { it.volume })
+                    .maxOrNull()
+                    ?.coerceAtLeast(1L) ?: 1L
+                val bidTotal = orderBook.bids.sumOf { it.volume }
+                val askTotal = orderBook.asks.sumOf { it.volume }
+
+                // Column Headers
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("買量", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFE53935), modifier = Modifier.weight(1.1f))
+                    Text("委買價", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFE53935), textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text("委賣價", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF43A047), modifier = Modifier.weight(1f))
+                    Text("賣量", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF43A047), textAlign = TextAlign.End, modifier = Modifier.weight(1.1f))
+                }
+
+                // 5 Levels Side-by-Side
+                for (rowIdx in 0 until 5) {
+                    val bid = orderBook.bids.getOrNull(rowIdx)
+                    val ask = orderBook.asks.getOrNull(rowIdx)
+                    if (bid == null && ask == null) continue
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Bid Volume with depth bar (aligned right toward center)
+                        Box(
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(26.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (bid != null && bid.volume > 0) {
+                                val fraction = (bid.volume.toFloat() / maxVol.toFloat()).coerceIn(0.05f, 1f)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(fraction)
+                                        .align(Alignment.CenterEnd)
+                                        .background(Color(0xFFE53935).copy(alpha = 0.14f))
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "買${rowIdx + 1}",
+                                    fontSize = 11.sp,
+                                    color = Color.Gray
+                                )
+                                Text(
+                                    text = bid?.let { formatWithCommas(it.volume) } ?: "-",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        // Bid Price
+                        Text(
+                            text = bid?.priceLabel ?: "-",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = priceColorAgainstRef(bid?.price, referencePrice, isTwMarket = true),
+                            textAlign = TextAlign.End,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp)
+                        )
+
+                        // Center divider
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(20.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        )
+
+                        // Ask Price
+                        Text(
+                            text = ask?.priceLabel ?: "-",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = priceColorAgainstRef(ask?.price, referencePrice, isTwMarket = true),
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 6.dp)
+                        )
+
+                        // Ask Volume with depth bar (aligned left from center)
+                        Box(
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .height(26.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            if (ask != null && ask.volume > 0) {
+                                val fraction = (ask.volume.toFloat() / maxVol.toFloat()).coerceIn(0.05f, 1f)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(fraction)
+                                        .align(Alignment.CenterStart)
+                                        .background(Color(0xFF43A047).copy(alpha = 0.14f))
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = ask?.let { formatWithCommas(it.volume) } ?: "-",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "賣${rowIdx + 1}",
+                                    fontSize = 11.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "委買總量：${formatWithCommas(bidTotal)} 張",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFE53935)
+                    )
+                    Text(
+                        text = "委賣總量：${formatWithCommas(askTotal)} 張",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF43A047)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentTradesCard(
+    trades: List<TradeTick>,
+    referencePrice: Double?,
+    isTwMarket: Boolean,
+    isLoading: Boolean,
+    errorMessage: String?
+) {
+    val unitLabel = if (isTwMarket) "張" else "股"
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "前十筆成交明細",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "單位：$unitLabel",
+                    fontSize = 12.sp,
+                    color = Color.Gray
+                )
+            }
+
+            if (isLoading && trades.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            } else if (trades.isEmpty()) {
+                Text(
+                    text = errorMessage ?: "目前無成交明細資料",
+                    fontSize = 13.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            } else {
+                // Header Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "成交時間",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        modifier = Modifier.weight(1.1f)
+                    )
+                    Text(
+                        text = "成交價位",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (isTwMarket) "成交張數" else "成交股數",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1.1f)
+                    )
+                }
+
+                trades.take(10).forEachIndexed { idx, tick ->
+                    val rowBg = if (idx % 2 == 1) {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                    } else {
+                        Color.Transparent
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(rowBg, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = tick.time.ifBlank { "-" },
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1.1f)
+                        )
+                        Text(
+                            text = formatPriceText(tick.price),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = priceColorAgainstRef(tick.price, referencePrice, isTwMarket),
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${formatVolumeText(tick.volume, tick.isLots)} $unitLabel",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1.1f)
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (isTwMarket) {
+                        "資料來源：證交所／櫃買中心即時成交（每 5 秒更新）與分鐘成交明細"
+                    } else {
+                        "資料來源：Yahoo Finance 分鐘成交明細（每 10 秒更新）"
+                    },
+                    fontSize = 11.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun trendColor(isPositive: Boolean, isTwMarket: Boolean): Color {
+    return if (isTwMarket) {
+        if (isPositive) Color(0xFFE53935) else Color(0xFF43A047)
+    } else {
+        if (isPositive) Color(0xFF4CAF50) else Color(0xFFF44336)
+    }
+}
+
+@Composable
+private fun priceColorAgainstRef(price: Double?, referencePrice: Double?, isTwMarket: Boolean): Color {
+    if (price == null || referencePrice == null || referencePrice <= 0.0) {
+        return MaterialTheme.colorScheme.onSurface
+    }
+    val diff = price - referencePrice
+    return when {
+        diff > 0.0001 -> trendColor(isPositive = true, isTwMarket = isTwMarket)
+        diff < -0.0001 -> trendColor(isPositive = false, isTwMarket = isTwMarket)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+}
+
+internal fun formatPriceText(price: Double): String {
+    val scaled = (price * 100.0).roundToLong()
+    val isNeg = scaled < 0
+    val absScaled = abs(scaled)
+    val whole = absScaled / 100
+    val frac = absScaled % 100
+    val fracStr = if (frac < 10) "0$frac" else "$frac"
+    return "${if (isNeg) "-" else ""}$whole.$fracStr"
+}
+
+internal fun formatWithCommas(value: Long): String {
+    val isNeg = value < 0
+    val digits = abs(value).toString()
+    val sb = StringBuilder()
+    for (i in digits.indices) {
+        if (i > 0 && (digits.length - i) % 3 == 0) {
+            sb.append(',')
+        }
+        sb.append(digits[i])
+    }
+    return if (isNeg) "-$sb" else sb.toString()
+}
+
+internal fun formatVolumeText(volume: Double, isLots: Boolean): String {
+    if (volume <= 0.0) return "0"
+    return if (isLots && volume < 1.0) {
+        val tenths = (volume * 10.0).roundToLong().coerceAtLeast(1L)
+        "${tenths / 10}.${tenths % 10}"
+    } else {
+        formatWithCommas(volume.roundToLong())
+    }
+}

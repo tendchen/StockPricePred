@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import kotlin.math.round
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 expect fun cleanTwNameRaw(name: String, description: String, symbol: String): String
@@ -890,19 +892,44 @@ private data class TwRealtimeQuote(
         val time: String?
     )
 
-    private suspend fun fetchTwRealtime(symbol: String): TwRealtimeQuote? {
-        return try {
-            val cleanSymbol = symbol.uppercase().trim()
-            val code = cleanSymbol.removeSuffix(".TW").removeSuffix(".TWO")
-            val isOtc = cleanSymbol.endsWith(".TWO")
-            val exCh = if (isOtc) "otc_${code}.two" else "tse_${code}.tw"
+    private suspend fun fetchTwMisItem(symbol: String): JsonObject? {
+        val cleanSymbol = symbol.uppercase().trim()
+        val code = cleanSymbol.removeSuffix(".TW").removeSuffix(".TWO")
+        if (code.isBlank()) return null
+        val isOtc = cleanSymbol.endsWith(".TWO")
+        val primaryExCh = if (isOtc) "otc_${code}.tw" else "tse_${code}.tw"
+        val fallbackExCh = if (isOtc) "tse_${code}.tw" else "otc_${code}.tw"
 
+        suspend fun queryExCh(exCh: String): JsonObject? {
             val jsonStr = api.getTwseRealtime(exCh)
             val root = safeParseJson(jsonStr)?.jsonObject ?: return null
-            val msgArray = root["msgArray"]?.jsonArray
-            val item = msgArray?.mapNotNull { it.jsonObject }?.firstOrNull { obj ->
+            val msgArray = root["msgArray"]?.jsonArray ?: return null
+            return msgArray.mapNotNull { it as? JsonObject }.firstOrNull { obj ->
                 obj["c"]?.jsonPrimitive?.contentOrNull == code
-            } ?: return null
+            }
+        }
+
+        return queryExCh(primaryExCh) ?: queryExCh(fallbackExCh)
+    }
+
+    private fun formatTwMisTime(tStr: String?, tlong: Long?): String {
+        val trimmed = tStr?.trim().orEmpty()
+        return if (trimmed.isNotBlank() && trimmed != "-") {
+            if (trimmed.length == 6 && !trimmed.contains(":")) {
+                "${trimmed.substring(0, 2)}:${trimmed.substring(2, 4)}:${trimmed.substring(4, 6)}"
+            } else {
+                trimmed
+            }
+        } else if (tlong != null && tlong > 0) {
+            formatEpochMsToTime(tlong)
+        } else {
+            ""
+        }
+    }
+
+    private suspend fun fetchTwRealtime(symbol: String): TwRealtimeQuote? {
+        return try {
+            val item = fetchTwMisItem(symbol) ?: return null
 
             val zStr = item["z"]?.jsonPrimitive?.contentOrNull ?: "-"
             val yStr = item["y"]?.jsonPrimitive?.contentOrNull ?: "0"
@@ -928,17 +955,7 @@ private data class TwRealtimeQuote(
             val high = hStr.toDoubleOrNull()
             val low = lStr.toDoubleOrNull()
 
-            val formattedTime = if (tStr.isNotBlank() && tStr != "-") {
-                if (tStr.length == 6 && !tStr.contains(":")) {
-                    "${tStr.substring(0, 2)}:${tStr.substring(2, 4)}:${tStr.substring(4, 6)}"
-                } else {
-                    tStr
-                }
-            } else if (tlong != null && tlong > 0) {
-                formatEpochMsToTime(tlong)
-            } else {
-                ""
-            }
+            val formattedTime = formatTwMisTime(tStr, tlong)
 
             TwRealtimeQuote(
                 price = price,
@@ -1153,6 +1170,299 @@ private data class TwRealtimeQuote(
                 }
             }
             delay(10000)
+        }
+    }
+
+    internal fun formatDetailPrice(price: Double): String {
+        val scaled = (price * 100.0).roundToLong()
+        val isNeg = scaled < 0
+        val absScaled = kotlin.math.abs(scaled)
+        val whole = absScaled / 100
+        val frac = absScaled % 100
+        val fracStr = if (frac < 10) "0$frac" else "$frac"
+        return "${if (isNeg) "-" else ""}$whole.$fracStr"
+    }
+
+    internal fun parseTwOrderBook(
+        aStr: String?,
+        fStr: String?,
+        bStr: String?,
+        gStr: String?
+    ): TwOrderBook? {
+        fun parseSide(priceStr: String?, volStr: String?): List<OrderBookLevel> {
+            val prices = priceStr?.split("_")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+            val vols = volStr?.split("_")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+            val count = minOf(5, maxOf(prices.size, vols.size))
+            val levels = mutableListOf<OrderBookLevel>()
+            for (idx in 0 until count) {
+                val rawPrice = prices.getOrNull(idx).orEmpty()
+                val rawVol = vols.getOrNull(idx).orEmpty()
+                if ((rawPrice.isEmpty() || rawPrice == "-") && (rawVol.isEmpty() || rawVol == "-")) {
+                    continue
+                }
+                val parsedPrice = rawPrice.toDoubleOrNull()
+                val parsedVol = rawVol.toLongOrNull() ?: 0L
+                val (finalPrice, priceLabel) = when {
+                    parsedPrice == null -> null to "-"
+                    parsedPrice == 0.0 -> null to "市價"
+                    else -> parsedPrice to formatDetailPrice(parsedPrice)
+                }
+                if (finalPrice == null && priceLabel == "-" && parsedVol <= 0L) {
+                    continue
+                }
+                levels.add(
+                    OrderBookLevel(
+                        level = idx + 1,
+                        price = finalPrice,
+                        priceLabel = priceLabel,
+                        volume = parsedVol
+                    )
+                )
+            }
+            return levels
+        }
+
+        val asks = parseSide(aStr, fStr)
+        val bids = parseSide(bStr, gStr)
+        if (asks.isEmpty() && bids.isEmpty()) return null
+        return TwOrderBook(bids = bids, asks = asks)
+    }
+
+    internal fun parseYahooIntradayTrades(
+        jsonStr: String,
+        isTwMarket: Boolean,
+        limit: Int = 10
+    ): Pair<Double?, List<TradeTick>> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return null to emptyList()
+        val result = root["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+            ?: return null to emptyList()
+        val metaObj = result["meta"]?.jsonObject
+        val referencePrice = metaObj?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull
+            ?: metaObj?.get("previousClose")?.jsonPrimitive?.doubleOrNull
+
+        val timestampsArr = result["timestamp"]?.jsonArray ?: emptyList()
+        val quoteArr = result["indicators"]?.jsonObject?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+        val closeArr = quoteArr?.get("close")?.jsonArray ?: emptyList()
+        val volumeArr = quoteArr?.get("volume")?.jsonArray ?: emptyList()
+
+        val maxIdx = minOf(timestampsArr.size, closeArr.size) - 1
+        if (maxIdx < 0) return referencePrice to emptyList()
+
+        fun buildTick(i: Int): TradeTick? {
+            val ts = timestampsArr[i].jsonPrimitive.longOrNull ?: return null
+            val close = closeArr[i].jsonPrimitive.doubleOrNull ?: return null
+            if (close <= 0.0) return null
+            val rawVol = if (i < volumeArr.size) {
+                volumeArr[i].jsonPrimitive.doubleOrNull ?: 0.0
+            } else {
+                0.0
+            }
+            val displayVol = if (isTwMarket) {
+                when {
+                    rawVol >= 1000.0 -> round(rawVol / 1000.0)
+                    rawVol > 0.0 -> (round(rawVol / 100.0) / 10.0).coerceAtLeast(0.1)
+                    else -> 0.0
+                }
+            } else {
+                round(rawVol).coerceAtLeast(0.0)
+            }
+            return TradeTick(
+                time = formatEpochMsToTime(ts * 1000),
+                price = close,
+                volume = displayVol,
+                isLots = isTwMarket
+            )
+        }
+
+        // First collect bars with positive volume (skipping incomplete trailing vol=0 bars)
+        val nonZeroTrades = mutableListOf<TradeTick>()
+        for (i in maxIdx downTo 0) {
+            val tick = buildTick(i) ?: continue
+            if (tick.volume > 0.0) {
+                nonZeroTrades.add(tick)
+                if (nonZeroTrades.size >= limit) break
+            }
+        }
+        if (nonZeroTrades.isNotEmpty()) {
+            return referencePrice to nonZeroTrades
+        }
+
+        // Fallback if all available bars report 0 volume
+        val fallbackTrades = mutableListOf<TradeTick>()
+        for (i in maxIdx downTo 0) {
+            val tick = buildTick(i) ?: continue
+            fallbackTrades.add(tick)
+            if (fallbackTrades.size >= limit) break
+        }
+        return referencePrice to fallbackTrades
+    }
+
+    internal fun mergeTwTrades(
+        liveTicks: List<TradeTick>,
+        yahooTrades: List<TradeTick>,
+        limit: Int = 10
+    ): List<TradeTick> {
+        if (liveTicks.isEmpty()) return yahooTrades.take(limit)
+        val result = mutableListOf<TradeTick>()
+        result.addAll(liveTicks.take(limit))
+        if (result.size >= limit) return result
+
+        val oldestLiveMinute = liveTicks.last().time.take(5)
+        for (tick in yahooTrades) {
+            val tickMinute = tick.time.take(5)
+            val isOlderMinute = oldestLiveMinute.length == 5 && tickMinute.length == 5 && tickMinute < oldestLiveMinute
+            if (isOlderMinute) {
+                result.add(tick)
+                if (result.size >= limit) break
+            }
+        }
+        return result
+    }
+
+    fun getStockDetailFlow(symbol: String, isTwMarket: Boolean): Flow<StockDetail> = flow {
+        val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
+        emit(StockDetail(symbol = symbol, isTwMarket = isTw, isLoading = true))
+
+        val liveTwTicks = mutableListOf<TradeTick>()
+        var lastLiveTickSignature: String? = null
+        var cachedYahooTrades: List<TradeTick> = emptyList()
+        var cachedReferencePrice: Double? = null
+        var pollIndex = 0
+
+        while (true) {
+            try {
+                if (isTw) {
+                    var orderBook: TwOrderBook? = null
+                    var lastUpdated = ""
+
+                    // 1. Fetch live TWSE/TPEX MIS (5-level order book + latest trade tick)
+                    val misItem = try {
+                        fetchTwMisItem(symbol)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+
+                    if (misItem != null) {
+                        orderBook = parseTwOrderBook(
+                            aStr = misItem["a"]?.jsonPrimitive?.contentOrNull,
+                            fStr = misItem["f"]?.jsonPrimitive?.contentOrNull,
+                            bStr = misItem["b"]?.jsonPrimitive?.contentOrNull,
+                            gStr = misItem["g"]?.jsonPrimitive?.contentOrNull
+                        )
+                        misItem["y"]?.jsonPrimitive?.doubleOrNull?.let { cachedReferencePrice = it }
+
+                        val misTime = formatTwMisTime(
+                            misItem["t"]?.jsonPrimitive?.contentOrNull,
+                            misItem["tlong"]?.jsonPrimitive?.longOrNull
+                        )
+                        if (misTime.isNotBlank()) {
+                            lastUpdated = misTime
+                        }
+
+                        val tradePrice = misItem["z"]?.jsonPrimitive?.doubleOrNull
+                        val tradeLots = misItem["tv"]?.jsonPrimitive?.longOrNull
+                            ?: misItem["s"]?.jsonPrimitive?.longOrNull
+                        val totalDailyVol = misItem["v"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
+                        if (tradePrice != null && tradePrice > 0.0 && tradeLots != null && tradeLots > 0L && misTime.isNotBlank()) {
+                            val signature = "$misTime|$tradePrice|$tradeLots|$totalDailyVol"
+                            if (signature != lastLiveTickSignature) {
+                                lastLiveTickSignature = signature
+                                liveTwTicks.add(
+                                    0,
+                                    TradeTick(
+                                        time = misTime,
+                                        price = tradePrice,
+                                        volume = tradeLots.toDouble(),
+                                        isLots = true
+                                    )
+                                )
+                                if (liveTwTicks.size > 10) {
+                                    liveTwTicks.removeAt(liveTwTicks.lastIndex)
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Refresh Yahoo 1m intraday trades on first load & periodically for backfill up to 10 rows
+                    if (pollIndex % 6 == 0 || cachedYahooTrades.isEmpty()) {
+                        try {
+                            val intradayStr = api.getChart(symbol, range = "1d", interval = "1m")
+                            val (yahooRef, yahooTrades) = parseYahooIntradayTrades(intradayStr, isTwMarket = true, limit = 10)
+                            if (cachedReferencePrice == null && yahooRef != null) {
+                                cachedReferencePrice = yahooRef
+                            }
+                            if (yahooTrades.isNotEmpty()) {
+                                cachedYahooTrades = yahooTrades
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Keep existing cached Yahoo trades if transient error occurs
+                        }
+                    }
+
+                    val mergedTrades = mergeTwTrades(liveTwTicks, cachedYahooTrades, limit = 10)
+                    if (lastUpdated.isBlank()) {
+                        lastUpdated = mergedTrades.firstOrNull()?.time.orEmpty()
+                    }
+
+                    emit(
+                        StockDetail(
+                            symbol = symbol,
+                            isTwMarket = true,
+                            referencePrice = cachedReferencePrice,
+                            recentTrades = mergedTrades,
+                            orderBook = orderBook,
+                            lastUpdated = lastUpdated,
+                            isLoading = false,
+                            errorMessage = if (mergedTrades.isEmpty() && orderBook == null) "目前無法取得成交與五檔資料" else null
+                        )
+                    )
+                } else {
+                    val intradayStr = api.getChart(symbol, range = "1d", interval = "1m")
+                    val (yahooRef, yahooTrades) = parseYahooIntradayTrades(intradayStr, isTwMarket = false, limit = 10)
+                    if (yahooRef != null) {
+                        cachedReferencePrice = yahooRef
+                    }
+                    if (yahooTrades.isNotEmpty()) {
+                        cachedYahooTrades = yahooTrades
+                    }
+                    emit(
+                        StockDetail(
+                            symbol = symbol,
+                            isTwMarket = false,
+                            referencePrice = cachedReferencePrice,
+                            recentTrades = cachedYahooTrades,
+                            orderBook = null,
+                            lastUpdated = cachedYahooTrades.firstOrNull()?.time.orEmpty(),
+                            isLoading = false,
+                            errorMessage = if (cachedYahooTrades.isEmpty()) "目前無法取得成交資料" else null
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                e.printStackTrace()
+                emit(
+                    StockDetail(
+                        symbol = symbol,
+                        isTwMarket = isTw,
+                        referencePrice = cachedReferencePrice,
+                        recentTrades = if (isTw) mergeTwTrades(liveTwTicks, cachedYahooTrades, 10) else cachedYahooTrades,
+                        orderBook = null,
+                        lastUpdated = "",
+                        isLoading = false,
+                        errorMessage = if (cachedYahooTrades.isEmpty() && liveTwTicks.isEmpty()) "讀取詳細資料失敗，請稍後再試" else null
+                    )
+                )
+            }
+
+            pollIndex++
+            delay(if (isTw) 5000 else 10000)
         }
     }
 }
