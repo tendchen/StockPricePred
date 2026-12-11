@@ -357,6 +357,7 @@ fun SettingsDialog(
     var expandedStrategy by remember { mutableStateOf(false) }
 
     val strategyNames = mapOf(
+        0 to "策略 0: 歷史股價回溯配合均線走勢預測",
         1 to "策略 1: 歷史股價回溯預測",
         2 to "策略 2: 布林通道相對位置預測",
         3 to "策略 3: 日周月均線預測 (48狀態模型)",
@@ -379,7 +380,7 @@ fun SettingsDialog(
                         onExpandedChange = { expandedStrategy = it }
                     ) {
                         OutlinedTextField(
-                            value = strategyNames[selectedStrategy] ?: "Strategy 1",
+                            value = strategyNames[selectedStrategy] ?: strategyNames[0]!!,
                             onValueChange = {},
                             readOnly = true,
                             textStyle = textStyle,
@@ -707,7 +708,7 @@ fun StockItem(
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
-                    if (strategy in 1..5) {
+                    if (strategy in 0..5) {
                         if (!quote.hasBacktestData) {
                             Text(
                                 text = "No matched data to predict.",
@@ -728,6 +729,7 @@ fun StockItem(
                             }
 
                             val prefix = when (strategy) {
+                                0 -> "Trend "
                                 2 -> "BB "
                                 3 -> "MA48 "
                                 4 -> "Align "

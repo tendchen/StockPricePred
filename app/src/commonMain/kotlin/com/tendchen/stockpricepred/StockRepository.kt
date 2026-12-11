@@ -419,7 +419,8 @@ class StockRepository(private val api: StockApi = StockApi()) {
         lows: List<Double>,
         closes: List<Double>,
         historyDays: Int,
-        forecastDays: Int
+        forecastDays: Int,
+        filterByMaTrend: Boolean = true
     ): BacktestResult {
         val n = minOf(highs.size, lows.size, closes.size)
         if (n == 0 || n <= forecastDays) {
@@ -456,43 +457,71 @@ class StockRepository(private val api: StockApi = StockApi()) {
             return BacktestResult(1.0f, expectedReturn, true)
         }
 
-        // M >= 20 -> 月線 (20MA), M < 20 -> 周線 (5MA)
-        val maPeriod = if (forecastDays >= 20) 20 else 5
-        if (n < maPeriod + 1) {
-            return BacktestResult(0.5f, 0.0f, false)
-        }
-
-        val ma = DoubleArray(n)
-        var sum = 0.0
-        for (i in 0 until n) {
-            sum += closes[i]
-            if (i >= maPeriod) {
-                sum -= closes[i - maPeriod]
-            }
-            ma[i] = if (i >= maPeriod - 1) sum / maPeriod else closes[i]
-        }
-
-        val isCurrentUptrend = (ma[n - 1] - ma[n - 2]) >= 0.0
-
         var upCount = 0
         var downCount = 0
         var upAmount = 0.0
         var downAmount = 0.0
 
-        val searchStart = maxOf(windowStart, maPeriod)
         val searchEnd = n - forecastDays
-        for (i in searchStart until searchEnd) {
-            val low = lows[i]
-            val high = highs[i]
-            val isDayUptrend = (ma[i] - ma[i - 1]) >= 0.0
-            if (currentPrice in low..high && isDayUptrend == isCurrentUptrend) {
-                val futureClose = closes[i + forecastDays]
-                if (futureClose >= currentPrice) {
-                    upCount++
-                    upAmount += (futureClose - currentPrice)
+
+        if (!filterByMaTrend) {
+            // 策略 1：原始歷史股價回溯預測（不限均線斜率方向）
+            for (i in windowStart until searchEnd) {
+                val low = lows[i]
+                val high = highs[i]
+                if (currentPrice in low..high) {
+                    val futureClose = closes[i + forecastDays]
+                    if (futureClose >= currentPrice) {
+                        upCount++
+                        upAmount += (futureClose - currentPrice)
+                    } else {
+                        downCount++
+                        downAmount += (currentPrice - futureClose)
+                    }
+                }
+            }
+        } else {
+            // 策略 0：歷史股價回溯配合均線走勢預測（M >= 20 用 20MA 月線，M < 20 用 5MA 周線，含 ±1% 平盤模糊區間）
+            val maPeriod = if (forecastDays >= 20) 20 else 5
+            if (n < maPeriod + 1) {
+                return BacktestResult(0.5f, 0.0f, false)
+            }
+
+            val ma = DoubleArray(n)
+            var sum = 0.0
+            for (i in 0 until n) {
+                sum += closes[i]
+                if (i >= maPeriod) {
+                    sum -= closes[i - maPeriod]
+                }
+                ma[i] = if (i >= maPeriod - 1) sum / maPeriod else closes[i]
+            }
+
+            val flatThreshold = 0.01 // ±1% 漲跌內視為平盤（斜率接近 0）
+            val isCurrentUptrend = (ma[n - 1] - ma[n - 2]) >= 0.0
+
+            val searchStart = maxOf(windowStart, maPeriod)
+            for (i in searchStart until searchEnd) {
+                val low = lows[i]
+                val high = highs[i]
+                val prevMa = ma[i - 1]
+                val daySlopeRate = if (prevMa > 0.0) (ma[i] - prevMa) / prevMa else 0.0
+                val isTrendMatched = if (isCurrentUptrend) {
+                    // 目前漲勢 (斜率 >= 0)：納入歷史漲勢 (> 0) 與平盤 ([-1%, +1%])
+                    daySlopeRate >= -flatThreshold
                 } else {
-                    downCount++
-                    downAmount += (currentPrice - futureClose)
+                    // 目前跌勢 (斜率 < 0)：納入歷史跌勢 (< 0) 與平盤 ([-1%, +1%])
+                    daySlopeRate <= flatThreshold
+                }
+                if (currentPrice in low..high && isTrendMatched) {
+                    val futureClose = closes[i + forecastDays]
+                    if (futureClose >= currentPrice) {
+                        upCount++
+                        upAmount += (futureClose - currentPrice)
+                    } else {
+                        downCount++
+                        downAmount += (currentPrice - futureClose)
+                    }
                 }
             }
         }
@@ -588,6 +617,16 @@ class StockRepository(private val api: StockApi = StockApi()) {
         return BacktestResult(probability, returnRate, true)
     }
 
+    private fun isSlopeDirectionMatched(isCurrentUptrend: Boolean, ma: List<Double>, index: Int, flatThreshold: Double = 0.01): Boolean {
+        val prevMa = ma[index - 1]
+        val daySlopeRate = if (prevMa > 0.0) (ma[index] - prevMa) / prevMa else 0.0
+        return if (isCurrentUptrend) {
+            daySlopeRate >= -flatThreshold
+        } else {
+            daySlopeRate <= flatThreshold
+        }
+    }
+
     internal fun calculateMaStateBacktest(
         currentPrice: Double,
         closes: List<Double>,
@@ -616,13 +655,13 @@ class StockRepository(private val api: StockApi = StockApi()) {
         val maWeekly = computeMA(5, closes)
         val maMonthly = computeMA(20, closes)
 
-        fun getStateAt(i: Int): Int {
+        fun getAlignmentAt(i: Int): Int {
             if (i < 20) return -1
             val d = maDaily[i]
             val w = maWeekly[i]
             val m = maMonthly[i]
 
-            val alignment = when {
+            return when {
                 d >= w && w >= m -> 1
                 d >= m && m >= w -> 2
                 w >= d && d >= m -> 3
@@ -630,27 +669,14 @@ class StockRepository(private val api: StockApi = StockApi()) {
                 m >= d && d >= w -> 5
                 else -> 6
             }
-
-            val slopeD = d - maDaily[i - 1]
-            val slopeW = w - maWeekly[i - 1]
-            val slopeM = m - maMonthly[i - 1]
-
-            val slopeIndex = when {
-                slopeD >= 0 && slopeW >= 0 && slopeM >= 0 -> 1
-                slopeD >= 0 && slopeW >= 0 && slopeM <  0 -> 2
-                slopeD >= 0 && slopeW <  0 && slopeM >= 0 -> 3
-                slopeD >= 0 && slopeW <  0 && slopeM <  0 -> 4
-                slopeD <  0 && slopeW >= 0 && slopeM >= 0 -> 5
-                slopeD <  0 && slopeW >= 0 && slopeM <  0 -> 6
-                slopeD <  0 && slopeW <  0 && slopeM >= 0 -> 7
-                else -> 8
-            }
-
-            return (alignment - 1) * 8 + slopeIndex
         }
 
-        val currentState = getStateAt(n - 1)
-        if (currentState == -1) return BacktestResult(0.5f, 0.0f, false)
+        val currentAlignment = getAlignmentAt(n - 1)
+        if (currentAlignment == -1) return BacktestResult(0.5f, 0.0f, false)
+
+        val currentDUp = (maDaily[n - 1] - maDaily[n - 2]) >= 0.0
+        val currentWUp = (maWeekly[n - 1] - maWeekly[n - 2]) >= 0.0
+        val currentMUp = (maMonthly[n - 1] - maMonthly[n - 2]) >= 0.0
 
         val startIndex = (n - historyDays).coerceAtLeast(20)
         val endIndex = n - forecastDays
@@ -661,8 +687,12 @@ class StockRepository(private val api: StockApi = StockApi()) {
         var downAmount = 0.0
 
         for (i in startIndex until endIndex) {
-            val stateAtI = getStateAt(i)
-            if (stateAtI == currentState) {
+            val isMatched = getAlignmentAt(i) == currentAlignment &&
+                isSlopeDirectionMatched(currentDUp, maDaily, i) &&
+                isSlopeDirectionMatched(currentWUp, maWeekly, i) &&
+                isSlopeDirectionMatched(currentMUp, maMonthly, i)
+
+            if (isMatched) {
                 val p = closes[i]
                 val futureClose = closes[i + forecastDays]
                 if (futureClose >= p) {
@@ -795,30 +825,9 @@ class StockRepository(private val api: StockApi = StockApi()) {
         val maWeekly = computeMA(5, closes)
         val maMonthly = computeMA(20, closes)
 
-        fun getSlopeStateAt(i: Int): Int {
-            if (i < 20 || i >= closes.size) return -1
-            val d = maDaily[i]
-            val w = maWeekly[i]
-            val m = maMonthly[i]
-
-            val slopeD = d - maDaily[i - 1]
-            val slopeW = w - maWeekly[i - 1]
-            val slopeM = m - maMonthly[i - 1]
-
-            return when {
-                slopeD >= 0 && slopeW >= 0 && slopeM >= 0 -> 1
-                slopeD >= 0 && slopeW >= 0 && slopeM <  0 -> 2
-                slopeD >= 0 && slopeW <  0 && slopeM >= 0 -> 3
-                slopeD >= 0 && slopeW <  0 && slopeM <  0 -> 4
-                slopeD <  0 && slopeW >= 0 && slopeM >= 0 -> 5
-                slopeD <  0 && slopeW >= 0 && slopeM <  0 -> 6
-                slopeD <  0 && slopeW <  0 && slopeM >= 0 -> 7
-                else -> 8
-            }
-        }
-
-        val currentState = getSlopeStateAt(n - 1)
-        if (currentState == -1) return BacktestResult(0.5f, 0.0f, false)
+        val currentDUp = (maDaily[n - 1] - maDaily[n - 2]) >= 0.0
+        val currentWUp = (maWeekly[n - 1] - maWeekly[n - 2]) >= 0.0
+        val currentMUp = (maMonthly[n - 1] - maMonthly[n - 2]) >= 0.0
 
         val startIndex = (n - historyDays).coerceAtLeast(20)
         val endIndex = n - forecastDays
@@ -829,7 +838,11 @@ class StockRepository(private val api: StockApi = StockApi()) {
         var downAmount = 0.0
 
         for (i in startIndex until endIndex) {
-            if (getSlopeStateAt(i) == currentState) {
+            val isMatched = isSlopeDirectionMatched(currentDUp, maDaily, i) &&
+                isSlopeDirectionMatched(currentWUp, maWeekly, i) &&
+                isSlopeDirectionMatched(currentMUp, maMonthly, i)
+
+            if (isMatched) {
                 val p = closes[i]
                 val futureClose = closes[i + forecastDays]
                 if (futureClose >= p) {
@@ -943,7 +956,8 @@ private data class TwRealtimeQuote(
 
     private fun getRangeString(historyDays: Int, strategy: Int, forecastDays: Int = 5): String {
         val effectiveDays = when (strategy) {
-            1 -> historyDays + (if (forecastDays >= 20) 20 else 5)
+            0 -> historyDays + (if (forecastDays >= 20) 20 else 5)
+            1 -> historyDays
             2, 3, 4, 5 -> historyDays + 20
             else -> historyDays
         }
@@ -1071,11 +1085,13 @@ private data class TwRealtimeQuote(
                     } else null
 
                     val backtest = when (strategy) {
+                        0 -> calculateRangeBacktest(regPrice, filteredHistoryHighs, filteredHistoryLows, filteredHistoryCloses, historyDays, forecastDays, filterByMaTrend = true)
+                        1 -> calculateRangeBacktest(regPrice, filteredHistoryHighs, filteredHistoryLows, filteredHistoryCloses, historyDays, forecastDays, filterByMaTrend = false)
                         2 -> calculateBollingerBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
                         3 -> calculateMaStateBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
                         4 -> calculateAlignmentBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
                         5 -> calculateSlopeBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
-                        else -> calculateRangeBacktest(regPrice, filteredHistoryHighs, filteredHistoryLows, filteredHistoryCloses, historyDays, forecastDays)
+                        else -> calculateRangeBacktest(regPrice, filteredHistoryHighs, filteredHistoryLows, filteredHistoryCloses, historyDays, forecastDays, filterByMaTrend = true)
                     }
 
                     val quote = StockQuote(
