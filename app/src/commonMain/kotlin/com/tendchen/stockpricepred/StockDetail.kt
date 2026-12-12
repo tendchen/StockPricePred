@@ -7,6 +7,10 @@ expect fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit)
 
 expect fun currentEpochSeconds(): Long
 
+expect fun shouldRecordWebVisit(): Boolean
+
+expect fun platformDisplayName(): String
+
 enum class DetailTab(val title: String) {
     TRADING("交易面"),
     TECHNICAL("技術面"),
@@ -89,5 +93,13 @@ data class FundamentalData(
     val epsSeries: List<FundamentalMetricPoint> = emptyList(),
     val annualEpsSummaries: List<AnnualEpsSummary> = emptyList(),
     val isLoading: Boolean = true,
+    val errorMessage: String? = null
+)
+
+data class VisitStats(
+    val date: String = "",
+    val dailyCount: Long = 0L,
+    val totalCount: Long = 0L,
+    val isLoading: Boolean = false,
     val errorMessage: String? = null
 )

@@ -57,6 +57,13 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         val fullUrl = "https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/$encodedSymbol?type=$typeParam&period1=$period1&period2=$period2"
         return client.get(wrapUrl(fullUrl)).body()
     }
+
+    suspend fun getVisitStats(hit: Boolean): String {
+        val nonce = kotlin.random.Random.nextLong()
+        val base = "https://stock-proxy.tend-chen.workers.dev/visit"
+        val url = if (hit) "$base?action=hit&_=$nonce" else "$base?_=$nonce"
+        return client.get(url).body()
+    }
 }
 
 data class YahooSearchQuote(

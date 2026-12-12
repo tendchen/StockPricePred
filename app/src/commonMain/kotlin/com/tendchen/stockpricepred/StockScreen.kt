@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -91,11 +92,13 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val selectedDetailTab by viewModel.selectedDetailTab.collectAsState()
     val selectedTechnicalData by viewModel.selectedTechnicalData.collectAsState()
     val selectedFundamentalData by viewModel.selectedFundamentalData.collectAsState()
+    val visitStats by viewModel.visitStats.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
     var showNoResults by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showInfoScreen by remember { mutableStateOf(false) }
 
     if (showSettingsDialog) {
         SettingsDialog(
@@ -138,7 +141,13 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
         val maxChineseChars = if (isLandscape) 16 else 6
 
         val activeSymbol = selectedSymbol
-        if (activeSymbol != null) {
+        if (showInfoScreen) {
+            StockInfoScreen(
+                visitStats = visitStats,
+                onRefreshStats = { viewModel.refreshVisitStats() },
+                onBack = { showInfoScreen = false }
+            )
+        } else if (activeSymbol != null) {
             StockDetailScreen(
                 symbol = activeSymbol,
                 displayName = viewModel.getDisplayName(activeSymbol, 16),
@@ -280,14 +289,29 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                     }
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
 
-                IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.size(38.dp)) {
                     Icon(
                         imageVector = Icons.Default.Settings,
                         contentDescription = "Settings",
                         tint = Color.Gray,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        viewModel.refreshVisitStats()
+                        showInfoScreen = true
+                    },
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "Info",
+                        tint = Color.Gray,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }

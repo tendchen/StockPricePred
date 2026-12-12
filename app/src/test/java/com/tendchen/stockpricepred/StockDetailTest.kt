@@ -285,4 +285,18 @@ class StockDetailTest {
         assertEquals(3.0, parsed.annualEpsSummaries[0].totalEps, 0.001)
         assertEquals(5.0, parsed.annualEpsSummaries[1].totalEps, 0.001)
     }
+
+    @Test
+    fun parseVisitStats_parsesValidAndErrorPayloads() {
+        val ok = repository.parseVisitStats("""{"date":"2026-12-13","daily":15,"total":1234}""")
+        assertNotNull(ok)
+        assertEquals("2026-12-13", ok!!.date)
+        assertEquals(15L, ok.dailyCount)
+        assertEquals(1234L, ok.totalCount)
+        assertNull(ok.errorMessage)
+
+        val err = repository.parseVisitStats("""{"error":"VISIT_STATS KV not bound"}""")
+        assertNotNull(err)
+        assertEquals("VISIT_STATS KV not bound", err!!.errorMessage)
+    }
 }

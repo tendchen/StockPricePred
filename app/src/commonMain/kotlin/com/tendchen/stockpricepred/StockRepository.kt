@@ -1920,4 +1920,46 @@ private data class TwRealtimeQuote(
             )
         }
     }
+
+    internal fun getTodayTaipeiDate(): String {
+        return formatEpochSecToDate(currentEpochSeconds(), tzOffsetSec = 28800L)
+    }
+
+    internal fun parseVisitStats(jsonStr: String): VisitStats? {
+        val obj = safeParseJson(jsonStr)?.jsonObject ?: return null
+        val err = obj["error"]?.jsonPrimitive?.contentOrNull
+        if (!err.isNullOrBlank()) {
+            return VisitStats(
+                isLoading = false,
+                errorMessage = err
+            )
+        }
+        val daily = obj["daily"]?.jsonPrimitive?.longOrNull ?: return null
+        val total = obj["total"]?.jsonPrimitive?.longOrNull ?: return null
+        val date = obj["date"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        return VisitStats(
+            date = date,
+            dailyCount = daily.coerceAtLeast(0L),
+            totalCount = total.coerceAtLeast(0L),
+            isLoading = false,
+            errorMessage = null
+        )
+    }
+
+    suspend fun fetchVisitStats(hit: Boolean): VisitStats {
+        return try {
+            val jsonStr = api.getVisitStats(hit = hit)
+            parseVisitStats(jsonStr) ?: VisitStats(
+                isLoading = false,
+                errorMessage = "尚未設定 Cloudflare Worker 計數服務"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            VisitStats(
+                isLoading = false,
+                errorMessage = "目前無法讀取造訪統計，請確認 Cloudflare Worker /visit 已部署"
+            )
+        }
+    }
 }

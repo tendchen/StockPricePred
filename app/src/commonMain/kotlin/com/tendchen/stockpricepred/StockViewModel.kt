@@ -86,16 +86,21 @@ class StockViewModel {
     private val _selectedFundamentalData = MutableStateFlow<FundamentalData?>(null)
     val selectedFundamentalData: StateFlow<FundamentalData?> = _selectedFundamentalData.asStateFlow()
 
+    private val _visitStats = MutableStateFlow(VisitStats(isLoading = true))
+    val visitStats: StateFlow<VisitStats> = _visitStats.asStateFlow()
+
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var technicalJob: Job? = null
     private var fundamentalJob: Job? = null
+    private var visitJob: Job? = null
     private val pollingJobs = mutableMapOf<String, Job>()
 
     init {
         viewModelScope.launch {
             repository.refreshTwStocks()
         }
+        refreshVisitStats()
         _symbols.value.forEach { symbol ->
             addSymbolInternal(symbol)
         }
@@ -323,10 +328,27 @@ class StockViewModel {
         _selectedFundamentalData.value = null
     }
 
+    fun refreshVisitStats() {
+        visitJob?.cancel()
+        visitJob = viewModelScope.launch {
+            val today = repository.getTodayTaipeiDate()
+            val lastVisitedDate = storage.getString("last_visit_date", "")
+            val shouldHit = shouldRecordWebVisit() && lastVisitedDate != today
+
+            _visitStats.update { it.copy(isLoading = true, errorMessage = null) }
+            val result = repository.fetchVisitStats(hit = shouldHit)
+            if (result.errorMessage == null && shouldHit) {
+                storage.putString("last_visit_date", result.date.ifBlank { today })
+            }
+            _visitStats.value = result
+        }
+    }
+
     fun onCleared() {
         detailJob?.cancel()
         technicalJob?.cancel()
         fundamentalJob?.cancel()
+        visitJob?.cancel()
         viewModelScope.cancel()
         pollingJobs.values.forEach { it.cancel() }
     }
