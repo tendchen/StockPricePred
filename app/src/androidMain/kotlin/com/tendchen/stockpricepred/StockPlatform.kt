@@ -11,3 +11,5 @@ actual fun cleanTwNameRaw(name: String, description: String, symbol: String): St
 actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
     BackHandler(enabled = enabled, onBack = onBack)
 }
+
+actual fun currentEpochSeconds(): Long = System.currentTimeMillis() / 1000L

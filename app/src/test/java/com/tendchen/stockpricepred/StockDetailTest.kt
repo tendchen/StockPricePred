@@ -122,5 +122,167 @@ class StockDetailTest {
         assertEquals("0.4", formatVolumeText(0.4, isLots = true))
         assertEquals("308", formatVolumeText(308.0, isLots = true))
         assertEquals("451,558", formatVolumeText(451558.0, isLots = false))
+        assertEquals("3436.1億", formatRevenueValue(343_610_000_000.0, "TWD"))
+        assertEquals("$96.2B", formatRevenueValue(96_221_000_000.0, "USD"))
+        assertEquals("12.5萬", formatCompactVolume(125_000.0, isTwMarket = true))
+        assertEquals("45.2M", formatCompactVolume(45_200_000.0, isTwMarket = false))
+    }
+
+    @Test
+    fun formatEpochSecToDate_handlesLeapYearAndTimezone() {
+        // 2024-02-29 00:00:00 UTC = 1709164800
+        assertEquals("2024-02-29", repository.formatEpochSecToDate(1709164800L, tzOffsetSec = 0L))
+        // 2026-12-11 05:30:00 UTC -> 2026-12-11 13:30:00 Asia/Taipei (+8h)
+        assertEquals("2026-12-11", repository.formatEpochSecToDate(1796967000L, tzOffsetSec = 28800L))
+    }
+
+    @Test
+    fun computeTechnicalPoints_calculatesMaAndWilderRsiCorrectly() {
+        val count = 25
+        val baseTs = 1704067200L // 2024-01-01 UTC
+        val timestamps = (0 until count).map { baseTs + it * 86400L }
+        val closes = (0 until count).map { 100.0 + it * 2.0 } // strictly rising
+        val volumes = List(count) { 250_000.0 } // 250 lots for TW
+
+        val twPoints = repository.computeTechnicalPoints(timestamps, closes, volumes, isTwMarket = true, tzOffsetSec = 0L)
+        assertEquals(count, twPoints.size)
+        assertEquals("2024-01-01", twPoints[0].date)
+        assertNull(twPoints[3].ma5)
+        assertEquals(104.0, twPoints[4].ma5!!, 0.001) // avg(100,102,104,106,108) = 104
+        assertNull(twPoints[18].ma20)
+        assertEquals(119.0, twPoints[19].ma20!!, 0.001) // avg(100..138 step 2) = 119
+        assertNull(twPoints[13].rsi14)
+        assertEquals(100.0, twPoints[14].rsi14!!, 0.001) // strictly rising -> RSI = 100
+        assertEquals(250.0, twPoints[0].volume, 0.001) // converted to lots
+
+        // Oscillating series (alternating -2 and +4) -> RSI strictly between 0 and 100
+        val mixedCloses = (0 until count).map { if (it % 2 == 0) 100.0 + it else 97.0 + it }
+        val usPoints = repository.computeTechnicalPoints(timestamps, mixedCloses, volumes, isTwMarket = false, tzOffsetSec = 0L)
+        val lastRsi = usPoints.last().rsi14!!
+        assertTrue("Expected RSI in (0, 100), got $lastRsi", lastRsi > 0.0 && lastRsi < 100.0)
+        assertEquals(250_000.0, usPoints[0].volume, 0.001) // raw shares for US
+    }
+
+    @Test
+    fun parseFinMindMonthlyRevenue_keepsLatestThreeYearsSorted() {
+        val json = """
+            {
+              "msg": "success",
+              "status": 200,
+              "data": [
+                {"revenue_year": 2022, "revenue_month": 12, "revenue": 192560242000},
+                {"revenue_year": 2023, "revenue_month": 1, "revenue": 200050544000},
+                {"revenue_year": 2024, "revenue_month": 2, "revenue": 181648000000},
+                {"revenue_year": 2024, "revenue_month": 1, "revenue": 215785000000},
+                {"revenue_year": 2025, "revenue_month": 1, "revenue": 293288000000},
+                {"revenue_year": 2026, "revenue_month": 1, "revenue": 350000000000}
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseFinMindMonthlyRevenue(json)
+        val years = parsed.map { it.year }.distinct()
+        assertEquals(listOf(2024, 2025, 2026), years)
+        assertEquals(4, parsed.size)
+        assertEquals(2024, parsed[0].year)
+        assertEquals(1, parsed[0].month)
+        assertEquals(2024, parsed[1].year)
+        assertEquals(2, parsed[1].month)
+    }
+
+    @Test
+    fun parseFinMindFinancials_computesGrossMarginEpsAndAnnualTotals() {
+        val json = """
+            {
+              "msg": "success",
+              "status": 200,
+              "data": [
+                {"date": "2024-03-31", "type": "Revenue", "value": 500.0},
+                {"date": "2024-03-31", "type": "GrossProfit", "value": 250.0},
+                {"date": "2024-03-31", "type": "EPS", "value": 8.5},
+                {"date": "2024-06-30", "type": "Revenue", "value": 600.0},
+                {"date": "2024-06-30", "type": "GrossProfit", "value": 360.0},
+                {"date": "2024-06-30", "type": "EPS", "value": 9.5},
+                {"date": "2025-03-31", "type": "Revenue", "value": 800.0},
+                {"date": "2025-03-31", "type": "GrossProfit", "value": 480.0},
+                {"date": "2025-03-31", "type": "EPS", "value": 13.0}
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseFinMindFinancials(json)
+        assertEquals(3, parsed.grossMargins.size)
+        assertEquals("24Q1", parsed.grossMargins[0].label)
+        assertEquals(50.0, parsed.grossMargins[0].value, 0.001)
+        assertEquals(60.0, parsed.grossMargins[1].value, 0.001)
+
+        assertEquals(3, parsed.epsSeries.size)
+        assertEquals(8.5, parsed.epsSeries[0].value, 0.001)
+        assertEquals(2, parsed.annualEpsSummaries.size)
+        assertEquals(2024, parsed.annualEpsSummaries[0].year)
+        assertEquals(18.0, parsed.annualEpsSummaries[0].totalEps, 0.001)
+        assertEquals(2, parsed.annualEpsSummaries[0].quarterCount)
+        assertEquals(2025, parsed.annualEpsSummaries[1].year)
+        assertEquals(13.0, parsed.annualEpsSummaries[1].totalEps, 0.001)
+    }
+
+    @Test
+    fun parseYahooFundamentals_computesUsQuarterlyAndAnnualMetrics() {
+        val json = """
+            {
+              "timeseries": {
+                "result": [
+                  {
+                    "meta": {"type": ["quarterlyOperatingRevenue"]},
+                    "quarterlyOperatingRevenue": [
+                      {"asOfDate": "2026-04-30", "currencyCode": "USD", "reportedValue": {"raw": 80000000000.0}}
+                    ]
+                  },
+                  {
+                    "meta": {"type": ["quarterlyGrossProfit"]},
+                    "quarterlyGrossProfit": [
+                      {"asOfDate": "2026-04-30", "currencyCode": "USD", "reportedValue": {"raw": 60000000000.0}}
+                    ]
+                  },
+                  {
+                    "meta": {"type": ["quarterlyDilutedNIAvailtoComStockholders"]},
+                    "quarterlyDilutedNIAvailtoComStockholders": [
+                      {"asOfDate": "2026-04-30", "currencyCode": "USD", "reportedValue": {"raw": 48000000000.0}}
+                    ]
+                  },
+                  {
+                    "meta": {"type": ["quarterlyOrdinarySharesNumber"]},
+                    "quarterlyOrdinarySharesNumber": [
+                      {"asOfDate": "2026-04-30", "currencyCode": "USD", "reportedValue": {"raw": 24000000000.0}}
+                    ]
+                  },
+                  {
+                    "meta": {"type": ["annualDilutedNIAvailtoComStockholders"]},
+                    "annualDilutedNIAvailtoComStockholders": [
+                      {"asOfDate": "2025-01-31", "currencyCode": "USD", "reportedValue": {"raw": 72000000000.0}},
+                      {"asOfDate": "2026-01-31", "currencyCode": "USD", "reportedValue": {"raw": 120000000000.0}}
+                    ]
+                  },
+                  {
+                    "meta": {"type": ["annualOrdinarySharesNumber"]},
+                    "annualOrdinarySharesNumber": [
+                      {"asOfDate": "2025-01-31", "currencyCode": "USD", "reportedValue": {"raw": 24000000000.0}},
+                      {"asOfDate": "2026-01-31", "currencyCode": "USD", "reportedValue": {"raw": 24000000000.0}}
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseYahooFundamentals(json, isTwMarket = false)
+        assertEquals("USD", parsed.currency)
+        assertEquals(1, parsed.quarterlyRevenues.size)
+        assertEquals("26Q2", parsed.quarterlyRevenues[0].label)
+        assertEquals(75.0, parsed.grossMargins[0].value, 0.001)
+        assertEquals(2.0, parsed.epsSeries[0].value, 0.001)
+        assertEquals(2, parsed.annualEpsSummaries.size)
+        assertEquals(3.0, parsed.annualEpsSummaries[0].totalEps, 0.001)
+        assertEquals(5.0, parsed.annualEpsSummaries[1].totalEps, 0.001)
     }
 }

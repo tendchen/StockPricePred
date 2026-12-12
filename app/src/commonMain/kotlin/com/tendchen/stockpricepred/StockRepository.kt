@@ -1465,4 +1465,459 @@ private data class TwRealtimeQuote(
             delay(if (isTw) 5000 else 10000)
         }
     }
+
+    internal fun formatEpochSecToDate(epochSec: Long, tzOffsetSec: Long = 28800L): String {
+        val shifted = epochSec + tzOffsetSec
+        val z = (if (shifted >= 0) shifted / 86400L else (shifted - 86399L) / 86400L) + 719468L
+        val era = (if (z >= 0) z else z - 146096L) / 146097L
+        val doe = z - era * 146097L
+        val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+        val y = yoe + era * 400L
+        val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+        val mp = (5L * doy + 2L) / 153L
+        val d = doy - (153L * mp + 2L) / 5L + 1L
+        val m = mp + (if (mp < 10L) 3L else -9L)
+        val year = y + (if (m <= 2L) 1L else 0L)
+        fun pad2(v: Long): String = if (v < 10L) "0$v" else "$v"
+        return "$year-${pad2(m)}-${pad2(d)}"
+    }
+
+    internal fun computeTechnicalPoints(
+        timestamps: List<Long>,
+        closes: List<Double>,
+        volumes: List<Double>,
+        isTwMarket: Boolean,
+        tzOffsetSec: Long = if (isTwMarket) 28800L else -18000L
+    ): List<TechnicalPoint> {
+        val n = minOf(timestamps.size, closes.size)
+        if (n == 0) return emptyList()
+
+        val ma5 = arrayOfNulls<Double>(n)
+        val ma20 = arrayOfNulls<Double>(n)
+        val rsi14 = arrayOfNulls<Double>(n)
+
+        var sum5 = 0.0
+        var sum20 = 0.0
+        for (i in 0 until n) {
+            val c = closes[i]
+            sum5 += c
+            if (i >= 5) sum5 -= closes[i - 5]
+            if (i >= 4) ma5[i] = sum5 / 5.0
+
+            sum20 += c
+            if (i >= 20) sum20 -= closes[i - 20]
+            if (i >= 19) ma20[i] = sum20 / 20.0
+        }
+
+        // Standard 14-day Wilder RSI
+        val rsiPeriod = 14
+        if (n > rsiPeriod) {
+            var gainSum = 0.0
+            var lossSum = 0.0
+            for (i in 1..rsiPeriod) {
+                val diff = closes[i] - closes[i - 1]
+                if (diff > 0.0) gainSum += diff else lossSum -= diff
+            }
+            var avgGain = gainSum / rsiPeriod
+            var avgLoss = lossSum / rsiPeriod
+            rsi14[rsiPeriod] = when {
+                avgLoss == 0.0 -> if (avgGain == 0.0) 50.0 else 100.0
+                else -> 100.0 - (100.0 / (1.0 + avgGain / avgLoss))
+            }
+            for (i in (rsiPeriod + 1) until n) {
+                val diff = closes[i] - closes[i - 1]
+                val gain = if (diff > 0.0) diff else 0.0
+                val loss = if (diff < 0.0) -diff else 0.0
+                avgGain = (avgGain * (rsiPeriod - 1) + gain) / rsiPeriod
+                avgLoss = (avgLoss * (rsiPeriod - 1) + loss) / rsiPeriod
+                rsi14[i] = when {
+                    avgLoss == 0.0 -> if (avgGain == 0.0) 50.0 else 100.0
+                    else -> 100.0 - (100.0 / (1.0 + avgGain / avgLoss))
+                }
+            }
+        }
+
+        return (0 until n).map { i ->
+            val rawVol = if (i < volumes.size) volumes[i].coerceAtLeast(0.0) else 0.0
+            val displayVol = if (isTwMarket) {
+                when {
+                    rawVol >= 1000.0 -> round(rawVol / 1000.0)
+                    rawVol > 0.0 -> (round(rawVol / 100.0) / 10.0).coerceAtLeast(0.1)
+                    else -> 0.0
+                }
+            } else {
+                round(rawVol)
+            }
+            TechnicalPoint(
+                date = formatEpochSecToDate(timestamps[i], tzOffsetSec),
+                close = closes[i],
+                ma5 = ma5[i],
+                ma20 = ma20[i],
+                volume = displayVol,
+                rsi14 = rsi14[i],
+                isUp = i == 0 || closes[i] >= closes[i - 1]
+            )
+        }
+    }
+
+    suspend fun fetchTechnicalData(symbol: String, isTwMarket: Boolean): TechnicalData {
+        val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
+        return try {
+            val jsonStr = api.getChart(symbol, range = "1y", interval = "1d")
+            val root = safeParseJson(jsonStr)?.jsonObject
+            val result = root?.get("chart")?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+            val meta = result?.get("meta")?.jsonObject
+            val tzOffset = meta?.get("gmtoffset")?.jsonPrimitive?.longOrNull
+                ?: if (isTw) 28800L else -18000L
+
+            val timestampsArr = result?.get("timestamp")?.jsonArray ?: emptyList()
+            val quoteObj = result?.get("indicators")?.jsonObject?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+            val closeArr = quoteObj?.get("close")?.jsonArray ?: emptyList()
+            val volumeArr = quoteObj?.get("volume")?.jsonArray ?: emptyList()
+
+            val timestamps = mutableListOf<Long>()
+            val closes = mutableListOf<Double>()
+            val volumes = mutableListOf<Double>()
+
+            val count = minOf(timestampsArr.size, closeArr.size)
+            for (i in 0 until count) {
+                val ts = timestampsArr[i].jsonPrimitive.longOrNull ?: continue
+                val close = closeArr[i].jsonPrimitive.doubleOrNull ?: continue
+                if (close <= 0.0) continue
+                val vol = if (i < volumeArr.size) volumeArr[i].jsonPrimitive.doubleOrNull ?: 0.0 else 0.0
+                timestamps.add(ts)
+                closes.add(close)
+                volumes.add(vol)
+            }
+
+            val points = computeTechnicalPoints(
+                timestamps = timestamps,
+                closes = closes,
+                volumes = volumes,
+                isTwMarket = isTw,
+                tzOffsetSec = tzOffset
+            )
+            TechnicalData(
+                symbol = symbol,
+                isTwMarket = isTw,
+                points = points,
+                isLoading = false,
+                errorMessage = if (points.isEmpty()) "目前無法取得技術面歷史資料" else null
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            e.printStackTrace()
+            TechnicalData(
+                symbol = symbol,
+                isTwMarket = isTw,
+                points = emptyList(),
+                isLoading = false,
+                errorMessage = "讀取技術面資料失敗，請稍後再試"
+            )
+        }
+    }
+
+    internal fun formatQuarterLabel(dateStr: String): String {
+        val parts = dateStr.split("-")
+        if (parts.size < 2) return dateStr
+        val year = parts[0].toIntOrNull() ?: return dateStr
+        val month = parts[1].toIntOrNull() ?: return dateStr
+        val quarter = ((month - 1) / 3) + 1
+        val shortYear = year % 100
+        val yearStr = if (shortYear < 10) "0$shortYear" else "$shortYear"
+        return "${yearStr}Q$quarter"
+    }
+
+    internal fun parseFinMindMonthlyRevenue(jsonStr: String): List<MonthlyRevenuePoint> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val dataArr = root["data"]?.jsonArray ?: return emptyList()
+
+        val byYearMonth = LinkedHashMap<Pair<Int, Int>, Double>()
+        for (el in dataArr) {
+            val obj = el as? JsonObject ?: continue
+            val year = obj["revenue_year"]?.jsonPrimitive?.intOrNull ?: continue
+            val month = obj["revenue_month"]?.jsonPrimitive?.intOrNull ?: continue
+            val rev = obj["revenue"]?.jsonPrimitive?.doubleOrNull ?: continue
+            if (month in 1..12 && rev >= 0.0) {
+                byYearMonth[year to month] = rev
+            }
+        }
+        if (byYearMonth.isEmpty()) return emptyList()
+
+        val recentYears = byYearMonth.keys.map { it.first }.distinct().sorted().takeLast(3).toSet()
+        return byYearMonth.entries
+            .filter { it.key.first in recentYears }
+            .map { MonthlyRevenuePoint(year = it.key.first, month = it.key.second, revenue = it.value) }
+            .sortedWith(compareBy({ it.year }, { it.month }))
+    }
+
+    internal data class ParsedFinancialMetrics(
+        val quarterlyRevenues: List<FundamentalMetricPoint>,
+        val grossMargins: List<FundamentalMetricPoint>,
+        val epsSeries: List<FundamentalMetricPoint>,
+        val annualEpsSummaries: List<AnnualEpsSummary>,
+        val currency: String = "TWD"
+    )
+
+    internal fun parseFinMindFinancials(jsonStr: String): ParsedFinancialMetrics {
+        val root = safeParseJson(jsonStr)?.jsonObject
+            ?: return ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList())
+        val dataArr = root["data"]?.jsonArray
+            ?: return ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList())
+
+        val byDate = LinkedHashMap<String, MutableMap<String, Double>>()
+        for (el in dataArr) {
+            val obj = el as? JsonObject ?: continue
+            val date = obj["date"]?.jsonPrimitive?.contentOrNull?.takeIf { it.length >= 7 } ?: continue
+            val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: continue
+            val value = obj["value"]?.jsonPrimitive?.doubleOrNull ?: continue
+            byDate.getOrPut(date) { mutableMapOf() }[type] = value
+        }
+        if (byDate.isEmpty()) {
+            return ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList())
+        }
+
+        val sortedDates = byDate.keys.sorted()
+        val recentYears = sortedDates
+            .mapNotNull { it.take(4).toIntOrNull() }
+            .distinct()
+            .sorted()
+            .takeLast(3)
+            .toSet()
+
+        val quarterlyRevs = mutableListOf<FundamentalMetricPoint>()
+        val margins = mutableListOf<FundamentalMetricPoint>()
+        val epsList = mutableListOf<FundamentalMetricPoint>()
+
+        for (date in sortedDates) {
+            val year = date.take(4).toIntOrNull() ?: continue
+            if (year !in recentYears) continue
+            val map = byDate[date] ?: continue
+            val label = formatQuarterLabel(date)
+
+            val rev = map["Revenue"] ?: map["OperatingRevenue"] ?: map["TotalOperatingRevenue"]
+            val gp = map["GrossProfit"]
+            val eps = map["EPS"]
+
+            if (rev != null && rev > 0.0) {
+                quarterlyRevs.add(FundamentalMetricPoint(label = label, periodDate = date, value = rev))
+                if (gp != null) {
+                    val marginPct = (gp / rev) * 100.0
+                    margins.add(FundamentalMetricPoint(label = label, periodDate = date, value = marginPct))
+                }
+            }
+            if (eps != null) {
+                epsList.add(FundamentalMetricPoint(label = label, periodDate = date, value = eps))
+            }
+        }
+
+        val annualSummaries = epsList
+            .groupBy { it.periodDate.take(4).toIntOrNull() ?: 0 }
+            .filterKeys { it > 0 }
+            .entries
+            .sortedBy { it.key }
+            .map { (year, items) ->
+                AnnualEpsSummary(
+                    year = year,
+                    totalEps = items.sumOf { it.value },
+                    quarterCount = items.size
+                )
+            }
+
+        return ParsedFinancialMetrics(
+            quarterlyRevenues = quarterlyRevs,
+            grossMargins = margins,
+            epsSeries = epsList,
+            annualEpsSummaries = annualSummaries,
+            currency = "TWD"
+        )
+    }
+
+    internal fun parseYahooFundamentals(jsonStr: String, isTwMarket: Boolean): ParsedFinancialMetrics {
+        val defaultCurrency = if (isTwMarket) "TWD" else "USD"
+        val root = safeParseJson(jsonStr)?.jsonObject
+            ?: return ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), defaultCurrency)
+        val results = root["timeseries"]?.jsonObject?.get("result")?.jsonArray
+            ?: return ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), defaultCurrency)
+
+        var detectedCurrency = defaultCurrency
+        val seriesByType = mutableMapOf<String, LinkedHashMap<String, Double>>()
+
+        for (el in results) {
+            val obj = el as? JsonObject ?: continue
+            val typeName = obj["meta"]?.jsonObject?.get("type")?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull
+                ?: continue
+            val entries = obj[typeName]?.jsonArray ?: continue
+            val map = seriesByType.getOrPut(typeName) { LinkedHashMap() }
+            for (item in entries) {
+                val itemObj = item as? JsonObject ?: continue
+                val date = itemObj["asOfDate"]?.jsonPrimitive?.contentOrNull ?: continue
+                val raw = itemObj["reportedValue"]?.jsonObject?.get("raw")?.jsonPrimitive?.doubleOrNull ?: continue
+                itemObj["currencyCode"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                    detectedCurrency = it
+                }
+                map[date] = raw
+            }
+        }
+
+        val qRev = seriesByType["quarterlyOperatingRevenue"].orEmpty()
+        val aRev = seriesByType["annualOperatingRevenue"].orEmpty()
+        val qGp = seriesByType["quarterlyGrossProfit"].orEmpty()
+        val aGp = seriesByType["annualGrossProfit"].orEmpty()
+        val qNi = seriesByType["quarterlyDilutedNIAvailtoComStockholders"].orEmpty()
+        val aNi = seriesByType["annualDilutedNIAvailtoComStockholders"].orEmpty()
+        val qShares = seriesByType["quarterlyOrdinarySharesNumber"].orEmpty()
+        val aShares = seriesByType["annualOrdinarySharesNumber"].orEmpty()
+
+        val quarterlyRevenues = if (qRev.isNotEmpty()) {
+            qRev.entries.sortedBy { it.key }.map { (date, value) ->
+                FundamentalMetricPoint(label = formatQuarterLabel(date), periodDate = date, value = value)
+            }
+        } else {
+            aRev.entries.sortedBy { it.key }.takeLast(3).map { (date, value) ->
+                FundamentalMetricPoint(label = date.take(4), periodDate = date, value = value)
+            }
+        }
+
+        val qMargins = qGp.keys.intersect(qRev.keys).sorted().mapNotNull { date ->
+            val rev = qRev[date] ?: return@mapNotNull null
+            val gp = qGp[date] ?: return@mapNotNull null
+            if (rev <= 0.0) return@mapNotNull null
+            FundamentalMetricPoint(label = formatQuarterLabel(date), periodDate = date, value = (gp / rev) * 100.0)
+        }
+        val aMargins = aGp.keys.intersect(aRev.keys).sorted().takeLast(3).mapNotNull { date ->
+            val rev = aRev[date] ?: return@mapNotNull null
+            val gp = aGp[date] ?: return@mapNotNull null
+            if (rev <= 0.0) return@mapNotNull null
+            FundamentalMetricPoint(label = date.take(4), periodDate = date, value = (gp / rev) * 100.0)
+        }
+        val grossMargins = if (qMargins.isNotEmpty()) qMargins else aMargins
+
+        val qEps = qNi.keys.intersect(qShares.keys).sorted().mapNotNull { date ->
+            val ni = qNi[date] ?: return@mapNotNull null
+            val sh = qShares[date] ?: return@mapNotNull null
+            if (sh <= 0.0) return@mapNotNull null
+            FundamentalMetricPoint(label = formatQuarterLabel(date), periodDate = date, value = ni / sh)
+        }
+        val aEps = aNi.keys.intersect(aShares.keys).sorted().takeLast(3).mapNotNull { date ->
+            val ni = aNi[date] ?: return@mapNotNull null
+            val sh = aShares[date] ?: return@mapNotNull null
+            if (sh <= 0.0) return@mapNotNull null
+            FundamentalMetricPoint(label = date.take(4), periodDate = date, value = ni / sh)
+        }
+        val epsSeries = if (qEps.isNotEmpty()) qEps else aEps
+
+        val annualSummaries = aEps.mapNotNull { pt ->
+            val yr = pt.periodDate.take(4).toIntOrNull() ?: return@mapNotNull null
+            AnnualEpsSummary(year = yr, totalEps = pt.value, quarterCount = 4)
+        }
+
+        return ParsedFinancialMetrics(
+            quarterlyRevenues = quarterlyRevenues,
+            grossMargins = grossMargins,
+            epsSeries = epsSeries,
+            annualEpsSummaries = annualSummaries,
+            currency = detectedCurrency
+        )
+    }
+
+    suspend fun fetchFundamentalData(symbol: String, isTwMarket: Boolean): FundamentalData {
+        val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
+        val nowSec = currentEpochSeconds()
+        val currentYear = formatEpochSecToDate(nowSec, 28800L).take(4).toIntOrNull() ?: 2026
+        val startDate = "${currentYear - 3}-01-01"
+        val yahooTypes = listOf(
+            "quarterlyOperatingRevenue",
+            "annualOperatingRevenue",
+            "quarterlyGrossProfit",
+            "annualGrossProfit",
+            "quarterlyDilutedNIAvailtoComStockholders",
+            "annualDilutedNIAvailtoComStockholders",
+            "quarterlyOrdinarySharesNumber",
+            "annualOrdinarySharesNumber"
+        )
+
+        return try {
+            if (isTw) {
+                val code = symbol.uppercase().trim().removeSuffix(".TW").removeSuffix(".TWO")
+
+                val monthlyRevs = try {
+                    parseFinMindMonthlyRevenue(
+                        api.getFinMindData("TaiwanStockMonthRevenue", code, startDate)
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+
+                var metrics = try {
+                    parseFinMindFinancials(
+                        api.getFinMindData("TaiwanStockFinancialStatements", code, startDate)
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "TWD")
+                }
+
+                // Fallback to Yahoo fundamentals-timeseries if FinMind financial statements unavailable
+                if (metrics.grossMargins.isEmpty() && metrics.epsSeries.isEmpty()) {
+                    try {
+                        val fourYearsAgo = nowSec - (4L * 365L * 86400L)
+                        val yStr = api.getYahooFundamentals(symbol, yahooTypes, fourYearsAgo, nowSec)
+                        metrics = parseYahooFundamentals(yStr, isTwMarket = true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Keep empty metrics
+                    }
+                }
+
+                val hasAny = monthlyRevs.isNotEmpty() || metrics.grossMargins.isNotEmpty() || metrics.epsSeries.isNotEmpty()
+                FundamentalData(
+                    symbol = symbol,
+                    isTwMarket = true,
+                    currency = metrics.currency,
+                    monthlyRevenues = monthlyRevs,
+                    quarterlyRevenues = metrics.quarterlyRevenues,
+                    grossMargins = metrics.grossMargins,
+                    epsSeries = metrics.epsSeries,
+                    annualEpsSummaries = metrics.annualEpsSummaries,
+                    isLoading = false,
+                    errorMessage = if (!hasAny) "目前查無此標的之基本面財報資料" else null
+                )
+            } else {
+                val fourYearsAgo = nowSec - (4L * 365L * 86400L)
+                val yStr = api.getYahooFundamentals(symbol, yahooTypes, fourYearsAgo, nowSec)
+                val metrics = parseYahooFundamentals(yStr, isTwMarket = false)
+                val hasAny = metrics.quarterlyRevenues.isNotEmpty() || metrics.grossMargins.isNotEmpty() || metrics.epsSeries.isNotEmpty()
+
+                FundamentalData(
+                    symbol = symbol,
+                    isTwMarket = false,
+                    currency = metrics.currency,
+                    monthlyRevenues = emptyList(),
+                    quarterlyRevenues = metrics.quarterlyRevenues,
+                    grossMargins = metrics.grossMargins,
+                    epsSeries = metrics.epsSeries,
+                    annualEpsSummaries = metrics.annualEpsSummaries,
+                    isLoading = false,
+                    errorMessage = if (!hasAny) "目前查無此標的之基本面財報資料" else null
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            e.printStackTrace()
+            FundamentalData(
+                symbol = symbol,
+                isTwMarket = isTw,
+                currency = if (isTw) "TWD" else "USD",
+                isLoading = false,
+                errorMessage = "讀取基本面資料失敗，請稍後再試"
+            )
+        }
+    }
 }

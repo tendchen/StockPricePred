@@ -88,6 +88,9 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val isSearching by viewModel.isSearching.collectAsState()
     val selectedSymbol by viewModel.selectedSymbol.collectAsState()
     val selectedStockDetail by viewModel.selectedStockDetail.collectAsState()
+    val selectedDetailTab by viewModel.selectedDetailTab.collectAsState()
+    val selectedTechnicalData by viewModel.selectedTechnicalData.collectAsState()
+    val selectedFundamentalData by viewModel.selectedFundamentalData.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
@@ -141,6 +144,10 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 displayName = viewModel.getDisplayName(activeSymbol, 16),
                 quote = uiState[activeSymbol],
                 detail = selectedStockDetail,
+                technicalData = selectedTechnicalData,
+                fundamentalData = selectedFundamentalData,
+                selectedTab = selectedDetailTab,
+                onSelectTab = { viewModel.selectDetailTab(it) },
                 isTwMarket = market == "TW",
                 onBack = { viewModel.closeStockDetail() }
             )

@@ -77,8 +77,19 @@ class StockViewModel {
     private val _selectedStockDetail = MutableStateFlow<StockDetail?>(null)
     val selectedStockDetail: StateFlow<StockDetail?> = _selectedStockDetail.asStateFlow()
 
+    private val _selectedDetailTab = MutableStateFlow(DetailTab.TRADING)
+    val selectedDetailTab: StateFlow<DetailTab> = _selectedDetailTab.asStateFlow()
+
+    private val _selectedTechnicalData = MutableStateFlow<TechnicalData?>(null)
+    val selectedTechnicalData: StateFlow<TechnicalData?> = _selectedTechnicalData.asStateFlow()
+
+    private val _selectedFundamentalData = MutableStateFlow<FundamentalData?>(null)
+    val selectedFundamentalData: StateFlow<FundamentalData?> = _selectedFundamentalData.asStateFlow()
+
     private var searchJob: Job? = null
     private var detailJob: Job? = null
+    private var technicalJob: Job? = null
+    private var fundamentalJob: Job? = null
     private val pollingJobs = mutableMapOf<String, Job>()
 
     init {
@@ -268,29 +279,54 @@ class StockViewModel {
         }
     }
 
+    fun selectDetailTab(tab: DetailTab) {
+        _selectedDetailTab.value = tab
+    }
+
     fun openStockDetail(symbol: String) {
         val target = symbol.uppercase().trim()
         if (target.isEmpty()) return
         val isTw = _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
         _selectedSymbol.value = target
+        _selectedDetailTab.value = DetailTab.TRADING
         _selectedStockDetail.value = StockDetail(symbol = target, isTwMarket = isTw, isLoading = true)
+        _selectedTechnicalData.value = TechnicalData(symbol = target, isTwMarket = isTw, isLoading = true)
+        _selectedFundamentalData.value = FundamentalData(symbol = target, isTwMarket = isTw, isLoading = true)
+
         detailJob?.cancel()
+        technicalJob?.cancel()
+        fundamentalJob?.cancel()
+
         detailJob = viewModelScope.launch {
             repository.getStockDetailFlow(target, isTw).collect { detail ->
                 _selectedStockDetail.value = detail
             }
         }
+        technicalJob = viewModelScope.launch {
+            _selectedTechnicalData.value = repository.fetchTechnicalData(target, isTw)
+        }
+        fundamentalJob = viewModelScope.launch {
+            _selectedFundamentalData.value = repository.fetchFundamentalData(target, isTw)
+        }
     }
 
     fun closeStockDetail() {
         detailJob?.cancel()
+        technicalJob?.cancel()
+        fundamentalJob?.cancel()
         detailJob = null
+        technicalJob = null
+        fundamentalJob = null
         _selectedSymbol.value = null
         _selectedStockDetail.value = null
+        _selectedTechnicalData.value = null
+        _selectedFundamentalData.value = null
     }
 
     fun onCleared() {
         detailJob?.cancel()
+        technicalJob?.cancel()
+        fundamentalJob?.cancel()
         viewModelScope.cancel()
         pollingJobs.values.forEach { it.cancel() }
     }

@@ -27,6 +27,10 @@ fun StockDetailScreen(
     displayName: String,
     quote: StockQuote?,
     detail: StockDetail?,
+    technicalData: TechnicalData?,
+    fundamentalData: FundamentalData?,
+    selectedTab: DetailTab,
+    onSelectTab: (DetailTab) -> Unit,
     isTwMarket: Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -35,7 +39,9 @@ fun StockDetailScreen(
 
     val effectiveIsTw = detail?.isTwMarket ?: isTwMarket
     val referencePrice = detail?.referencePrice ?: quote?.previousClose?.toDouble()?.takeIf { it > 0.0 }
-    val scrollState = rememberScrollState()
+    val tradingScrollState = rememberScrollState()
+    val technicalScrollState = rememberScrollState()
+    val fundamentalScrollState = rememberScrollState()
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -110,42 +116,85 @@ fun StockDetailScreen(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            // 3 Tabs: 交易面 / 技術面 / 基本面
+            val tabs = DetailTab.entries
+            PrimaryTabRow(
+                selectedTabIndex = tabs.indexOf(selectedTab).coerceAtLeast(0),
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
+                tabs.forEach { tab ->
+                    Tab(
+                        selected = selectedTab == tab,
+                        onClick = { onSelectTab(tab) },
+                        text = {
+                            Text(
+                                text = tab.title,
+                                fontSize = 14.sp,
+                                fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    )
+                }
+            }
+
+            val activeScrollState = when (selectedTab) {
+                DetailTab.TRADING -> tradingScrollState
+                DetailTab.TECHNICAL -> technicalScrollState
+                DetailTab.FUNDAMENTAL -> fundamentalScrollState
+            }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .verticalScroll(scrollState)
+                    .verticalScroll(activeScrollState)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 1. Price Summary Card
-                if (quote != null && quote.currentPrice >= 0.0) {
-                    PriceSummaryCard(
-                        quote = quote,
-                        referencePrice = referencePrice,
-                        isTwMarket = effectiveIsTw
-                    )
-                }
+                when (selectedTab) {
+                    DetailTab.TRADING -> {
+                        // 1. Price Summary Card
+                        if (quote != null && quote.currentPrice >= 0.0) {
+                            PriceSummaryCard(
+                                quote = quote,
+                                referencePrice = referencePrice,
+                                isTwMarket = effectiveIsTw
+                            )
+                        }
 
-                // 2. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
-                if (effectiveIsTw) {
-                    TwOrderBookCard(
-                        orderBook = detail?.orderBook,
-                        referencePrice = referencePrice,
-                        isLoading = detail?.isLoading == true
-                    )
-                }
+                        // 2. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
+                        if (effectiveIsTw) {
+                            TwOrderBookCard(
+                                orderBook = detail?.orderBook,
+                                referencePrice = referencePrice,
+                                isLoading = detail?.isLoading == true
+                            )
+                        }
 
-                // 3. Last 10 Trades (前十筆成交明細)
-                RecentTradesCard(
-                    trades = detail?.recentTrades.orEmpty(),
-                    referencePrice = referencePrice,
-                    isTwMarket = effectiveIsTw,
-                    isLoading = detail?.isLoading == true,
-                    errorMessage = detail?.errorMessage
-                )
+                        // 3. Last 10 Trades (前十筆成交明細)
+                        RecentTradesCard(
+                            trades = detail?.recentTrades.orEmpty(),
+                            referencePrice = referencePrice,
+                            isTwMarket = effectiveIsTw,
+                            isLoading = detail?.isLoading == true,
+                            errorMessage = detail?.errorMessage
+                        )
+                    }
+
+                    DetailTab.TECHNICAL -> {
+                        TechnicalTabContent(
+                            technicalData = technicalData,
+                            isTwMarket = effectiveIsTw
+                        )
+                    }
+
+                    DetailTab.FUNDAMENTAL -> {
+                        FundamentalTabContent(
+                            fundamentalData = fundamentalData,
+                            isTwMarket = effectiveIsTw
+                        )
+                    }
+                }
             }
         }
     }

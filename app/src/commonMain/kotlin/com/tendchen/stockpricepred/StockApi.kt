@@ -36,6 +36,27 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         val fullUrl = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$exCh&_=$nonce"
         return client.get(wrapUrl(fullUrl)).body()
     }
+
+    suspend fun getFinMindData(dataset: String, dataId: String, startDate: String): String {
+        val encodedDataset = dataset.encodeURLQueryComponent()
+        val encodedId = dataId.encodeURLQueryComponent()
+        val encodedStart = startDate.encodeURLQueryComponent()
+        // FinMind supports Access-Control-Allow-Origin: *, so call directly on both Android and Web
+        val fullUrl = "https://api.finmindtrade.com/api/v4/data?dataset=$encodedDataset&data_id=$encodedId&start_date=$encodedStart"
+        return client.get(fullUrl).body()
+    }
+
+    suspend fun getYahooFundamentals(
+        symbol: String,
+        types: List<String>,
+        period1: Long,
+        period2: Long
+    ): String {
+        val encodedSymbol = symbol.encodeURLPathPart()
+        val typeParam = types.joinToString(",")
+        val fullUrl = "https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/$encodedSymbol?type=$typeParam&period1=$period1&period2=$period2"
+        return client.get(wrapUrl(fullUrl)).body()
+    }
 }
 
 data class YahooSearchQuote(

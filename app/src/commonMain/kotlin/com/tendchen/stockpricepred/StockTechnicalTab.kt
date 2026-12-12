@@ -1,0 +1,656 @@
+package com.tendchen.stockpricepred
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+private val Ma1Color = Color(0xFF1E88E5)
+private val Ma5Color = Color(0xFFFB8C00)
+private val Ma20Color = Color(0xFF8E24AA)
+private val RsiLineColor = Color(0xFF00897B)
+private val CrosshairColor = Color(0xFF546E7A)
+
+@Composable
+fun TechnicalTabContent(
+    technicalData: TechnicalData?,
+    isTwMarket: Boolean
+) {
+    val effectiveIsTw = technicalData?.isTwMarket ?: isTwMarket
+
+    if (technicalData == null || (technicalData.isLoading && technicalData.points.isEmpty())) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 48.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(32.dp))
+        }
+        return
+    }
+
+    if (technicalData.points.isEmpty()) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Text(
+                text = technicalData.errorMessage ?: "目前無技術面歷史資料",
+                fontSize = 14.sp,
+                color = Color.Gray,
+                modifier = Modifier.padding(20.dp)
+            )
+        }
+        return
+    }
+
+    // Range selection: 3M (~65 trading days), 6M (~130 trading days), 1Y (all)
+    var selectedRange by remember(technicalData.symbol) { mutableStateOf(65) }
+    val allPoints = technicalData.points
+    val visiblePoints = remember(allPoints, selectedRange) {
+        if (selectedRange <= 0 || allPoints.size <= selectedRange) allPoints
+        else allPoints.takeLast(selectedRange)
+    }
+
+    var selectedIndex by remember(technicalData.symbol, selectedRange) { mutableStateOf<Int?>(null) }
+    var isDraggingCrosshair by remember { mutableStateOf(false) }
+    var chartAreaWidthPx by remember { mutableStateOf(1f) }
+
+    val activeIndex = (selectedIndex ?: (visiblePoints.size - 1)).coerceIn(0, (visiblePoints.size - 1).coerceAtLeast(0))
+    val activePoint = visiblePoints[activeIndex]
+    val pointCountState = rememberUpdatedState(visiblePoints.size)
+
+    fun mapXToIndex(x: Float, widthPx: Float, count: Int): Int {
+        if (count <= 1 || widthPx <= 0f) return 0
+        val pad = widthPx * 0.02f
+        val usable = (widthPx - 2f * pad).coerceAtLeast(1f)
+        val ratio = ((x - pad) / usable).coerceIn(0f, 1f)
+        return (ratio * (count - 1)).roundToInt().coerceIn(0, count - 1)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Range selector chips
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val ranges = listOf(65 to "3個月", 130 to "6個月", 0 to "1年")
+                ranges.forEach { (days, label) ->
+                    FilterChip(
+                        selected = selectedRange == days,
+                        onClick = { selectedRange = days },
+                        label = { Text(label, fontSize = 12.sp) }
+                    )
+                }
+            }
+            if (selectedIndex != null) {
+                TextButton(
+                    onClick = { selectedIndex = null },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text("回到最新", fontSize = 12.sp)
+                }
+            }
+        }
+
+        // Selected Date Readout Card
+        TechnicalReadoutCard(
+            point = activePoint,
+            isSelected = selectedIndex != null,
+            isDragging = isDraggingCrosshair,
+            isTwMarket = effectiveIsTw
+        )
+
+        // Interactive Synchronized 3-Panel Chart Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .onSizeChanged { size ->
+                        if (size.width > 0) chartAreaWidthPx = size.width.toFloat()
+                    }
+                    .pointerInput(Unit) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { offset ->
+                                isDraggingCrosshair = true
+                                selectedIndex = mapXToIndex(offset.x, chartAreaWidthPx, pointCountState.value)
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                selectedIndex = mapXToIndex(change.position.x, chartAreaWidthPx, pointCountState.value)
+                            },
+                            onDragEnd = {
+                                isDraggingCrosshair = false
+                            },
+                            onDragCancel = {
+                                isDraggingCrosshair = false
+                            }
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            selectedIndex = mapXToIndex(offset.x, chartAreaWidthPx, pointCountState.value)
+                        }
+                    },
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Panel 1: Daily / Weekly / Monthly MA
+                MaChartSection(
+                    points = visiblePoints,
+                    highlightIndex = if (selectedIndex != null) activeIndex else null
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                // Panel 2: Volume
+                VolumeChartSection(
+                    points = visiblePoints,
+                    isTwMarket = effectiveIsTw,
+                    highlightIndex = if (selectedIndex != null) activeIndex else null
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                // Panel 3: RSI (14)
+                RsiChartSection(
+                    points = visiblePoints,
+                    highlightIndex = if (selectedIndex != null) activeIndex else null
+                )
+
+                // Shared X-Axis Date Labels
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = visiblePoints.first().date,
+                        fontSize = 11.sp,
+                        color = Color.Gray
+                    )
+                    if (visiblePoints.size >= 3) {
+                        Text(
+                            text = visiblePoints[visiblePoints.size / 2].date,
+                            fontSize = 11.sp,
+                            color = Color.Gray
+                        )
+                    }
+                    Text(
+                        text = visiblePoints.last().date,
+                        fontSize = 11.sp,
+                        color = Color.Gray
+                    )
+                }
+
+                Text(
+                    text = "提示：長按圖表並左右移動可選取日期查看當日日／周／月均值、成交量與 RSI",
+                    fontSize = 11.sp,
+                    color = Color.Gray
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TechnicalReadoutCard(
+    point: TechnicalPoint,
+    isSelected: Boolean,
+    isDragging: Boolean,
+    isTwMarket: Boolean
+) {
+    val unitLabel = if (isTwMarket) "張" else "股"
+    val rsiValue = point.rsi14
+    val rsiColor = when {
+        rsiValue == null -> Color.Gray
+        rsiValue >= 70.0 -> Color(0xFFE53935)
+        rsiValue <= 30.0 -> Color(0xFF43A047)
+        else -> RsiLineColor
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 6.dp else 2.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isDragging) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = point.date,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    ) {
+                        Text(
+                            text = if (isDragging) "選取中" else if (isSelected) "已選取日期" else "最新交易日",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            // Row 1: Daily / Weekly / Monthly MA
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                MetricValueItem(
+                    dotColor = Ma1Color,
+                    label = "日線 (1MA)",
+                    value = formatPriceText(point.close),
+                    modifier = Modifier.weight(1f)
+                )
+                MetricValueItem(
+                    dotColor = Ma5Color,
+                    label = "周線 (5MA)",
+                    value = point.ma5?.let { formatPriceText(it) } ?: "-",
+                    modifier = Modifier.weight(1f)
+                )
+                MetricValueItem(
+                    dotColor = Ma20Color,
+                    label = "月線 (20MA)",
+                    value = point.ma20?.let { formatPriceText(it) } ?: "-",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+            // Row 2: Volume & RSI
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                MetricValueItem(
+                    dotColor = Color(0xFF78909C),
+                    label = "成交量",
+                    value = "${formatCompactVolume(point.volume, isTwMarket)} $unitLabel",
+                    modifier = Modifier.weight(1.2f)
+                )
+                MetricValueItem(
+                    dotColor = rsiColor,
+                    label = "RSI (14)",
+                    value = rsiValue?.let { formatOneDecimal(it) } ?: "-",
+                    valueColor = rsiColor,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricValueItem(
+    dotColor: Color,
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(text = label, fontSize = 11.sp, color = Color.Gray)
+        }
+        Text(
+            text = value,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = valueColor
+        )
+    }
+}
+
+@Composable
+private fun MaChartSection(
+    points: List<TechnicalPoint>,
+    highlightIndex: Int?
+) {
+    val allValues = points.flatMap { p -> listOfNotNull(p.close, p.ma5, p.ma20) }
+    val minVal = allValues.minOrNull() ?: 0.0
+    val maxVal = allValues.maxOrNull() ?: 1.0
+    val padVal = ((maxVal - minVal) * 0.08).coerceAtLeast(0.01)
+    val yMin = minVal - padVal
+    val yMax = maxVal + padVal
+    val yRange = (yMax - yMin).coerceAtLeast(0.01)
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("日周月均線", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                LegendDot("1MA", Ma1Color)
+                LegendDot("5MA", Ma5Color)
+                LegendDot("20MA", Ma20Color)
+            }
+            Text(
+                text = "高 ${formatPriceText(maxVal)} / 低 ${formatPriceText(minVal)}",
+                fontSize = 11.sp,
+                color = Color.Gray
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(175.dp)
+        ) {
+            val w = size.width
+            val h = size.height
+            val padX = w * 0.02f
+            val usableW = (w - 2f * padX).coerceAtLeast(1f)
+            val count = points.size
+
+            fun xOf(i: Int): Float = if (count <= 1) w / 2f else padX + (i.toFloat() / (count - 1)) * usableW
+            fun yOf(v: Double): Float = (h - ((v - yMin) / yRange).toFloat() * h).coerceIn(0f, h)
+
+            // Horizontal guide lines
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+            listOf(0.1f, 0.5f, 0.9f).forEach { frac ->
+                val y = h * frac
+                drawLine(
+                    color = Color.Gray.copy(alpha = 0.2f),
+                    start = Offset(padX, y),
+                    end = Offset(w - padX, y),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = dashEffect
+                )
+            }
+
+            // Draw 20MA, 5MA, 1MA
+            drawSeriesPath(points.map { it.ma20 }, Ma20Color, 1.8.dp.toPx(), ::xOf, ::yOf)
+            drawSeriesPath(points.map { it.ma5 }, Ma5Color, 1.8.dp.toPx(), ::xOf, ::yOf)
+            drawSeriesPath(points.map { it.close }, Ma1Color, 2.dp.toPx(), ::xOf, ::yOf)
+
+            // Crosshair
+            if (highlightIndex != null && highlightIndex in points.indices) {
+                val cx = xOf(highlightIndex)
+                drawLine(
+                    color = CrosshairColor.copy(alpha = 0.85f),
+                    start = Offset(cx, 0f),
+                    end = Offset(cx, h),
+                    strokeWidth = 1.2.dp.toPx(),
+                    pathEffect = dashEffect
+                )
+                val p = points[highlightIndex]
+                p.ma20?.let { drawCircle(Ma20Color, radius = 4.dp.toPx(), center = Offset(cx, yOf(it))) }
+                p.ma5?.let { drawCircle(Ma5Color, radius = 4.dp.toPx(), center = Offset(cx, yOf(it))) }
+                drawCircle(Color.White, radius = 5.5.dp.toPx(), center = Offset(cx, yOf(p.close)))
+                drawCircle(Ma1Color, radius = 4.dp.toPx(), center = Offset(cx, yOf(p.close)))
+            }
+        }
+    }
+}
+
+@Composable
+private fun VolumeChartSection(
+    points: List<TechnicalPoint>,
+    isTwMarket: Boolean,
+    highlightIndex: Int?
+) {
+    val maxVol = points.maxOfOrNull { it.volume }?.coerceAtLeast(1.0) ?: 1.0
+    val unitLabel = if (isTwMarket) "張" else "股"
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("成交量 ($unitLabel)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = "最大 ${formatCompactVolume(maxVol, isTwMarket)}",
+                fontSize = 11.sp,
+                color = Color.Gray
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(86.dp)
+        ) {
+            val w = size.width
+            val h = size.height
+            val padX = w * 0.02f
+            val usableW = (w - 2f * padX).coerceAtLeast(1f)
+            val count = points.size
+
+            fun xOf(i: Int): Float = if (count <= 1) w / 2f else padX + (i.toFloat() / (count - 1)) * usableW
+
+            val step = if (count > 1) usableW / count else usableW
+            val barWidth = (step * 0.68f).coerceIn(1.5.dp.toPx(), 10.dp.toPx())
+
+            points.forEachIndexed { idx, pt ->
+                val baseColor = if (isTwMarket) {
+                    if (pt.isUp) Color(0xFFE53935) else Color(0xFF43A047)
+                } else {
+                    if (pt.isUp) Color(0xFF4CAF50) else Color(0xFFF44336)
+                }
+                val alpha = when {
+                    highlightIndex == null -> 0.72f
+                    highlightIndex == idx -> 1.0f
+                    else -> 0.32f
+                }
+                val barH = ((pt.volume / maxVol) * (h * 0.92f)).toFloat().coerceAtLeast(if (pt.volume > 0) 1.dp.toPx() else 0f)
+                val cx = xOf(idx)
+                drawRect(
+                    color = baseColor.copy(alpha = alpha),
+                    topLeft = Offset(cx - barWidth / 2f, h - barH),
+                    size = Size(barWidth, barH)
+                )
+            }
+
+            if (highlightIndex != null && highlightIndex in points.indices) {
+                val cx = xOf(highlightIndex)
+                drawLine(
+                    color = CrosshairColor.copy(alpha = 0.85f),
+                    start = Offset(cx, 0f),
+                    end = Offset(cx, h),
+                    strokeWidth = 1.2.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RsiChartSection(
+    points: List<TechnicalPoint>,
+    highlightIndex: Int?
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("RSI (14)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = "超買 70 / 超賣 30",
+                fontSize = 11.sp,
+                color = Color.Gray
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(100.dp)
+        ) {
+            val w = size.width
+            val h = size.height
+            val padX = w * 0.02f
+            val usableW = (w - 2f * padX).coerceAtLeast(1f)
+            val count = points.size
+
+            fun xOf(i: Int): Float = if (count <= 1) w / 2f else padX + (i.toFloat() / (count - 1)) * usableW
+            fun yOf(rsi: Double): Float = (h - (rsi.coerceIn(0.0, 100.0) / 100.0).toFloat() * h).coerceIn(0f, h)
+
+            val y70 = yOf(70.0)
+            val y50 = yOf(50.0)
+            val y30 = yOf(30.0)
+
+            // Shaded neutral band 30..70
+            drawRect(
+                color = RsiLineColor.copy(alpha = 0.07f),
+                topLeft = Offset(padX, y70),
+                size = Size(usableW, y30 - y70)
+            )
+
+            val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+            drawLine(Color(0xFFE53935).copy(alpha = 0.55f), Offset(padX, y70), Offset(w - padX, y70), 1.dp.toPx(), pathEffect = dash)
+            drawLine(Color.Gray.copy(alpha = 0.25f), Offset(padX, y50), Offset(w - padX, y50), 1.dp.toPx(), pathEffect = dash)
+            drawLine(Color(0xFF43A047).copy(alpha = 0.55f), Offset(padX, y30), Offset(w - padX, y30), 1.dp.toPx(), pathEffect = dash)
+
+            drawSeriesPath(points.map { it.rsi14 }, RsiLineColor, 2.dp.toPx(), ::xOf, ::yOf)
+
+            if (highlightIndex != null && highlightIndex in points.indices) {
+                val cx = xOf(highlightIndex)
+                drawLine(
+                    color = CrosshairColor.copy(alpha = 0.85f),
+                    start = Offset(cx, 0f),
+                    end = Offset(cx, h),
+                    strokeWidth = 1.2.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                )
+                points[highlightIndex].rsi14?.let { r ->
+                    drawCircle(Color.White, radius = 5.dp.toPx(), center = Offset(cx, yOf(r)))
+                    drawCircle(RsiLineColor, radius = 3.6.dp.toPx(), center = Offset(cx, yOf(r)))
+                }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawSeriesPath(
+    values: List<Double?>,
+    color: Color,
+    strokeWidthPx: Float,
+    xOf: (Int) -> Float,
+    yOf: (Double) -> Float
+) {
+    val path = Path()
+    var started = false
+    values.forEachIndexed { idx, v ->
+        if (v != null && v.isFinite()) {
+            val x = xOf(idx)
+            val y = yOf(v)
+            if (!started) {
+                path.moveTo(x, y)
+                started = true
+            } else {
+                path.lineTo(x, y)
+            }
+        } else {
+            started = false
+        }
+    }
+    if (started) {
+        drawPath(path = path, color = color, style = Stroke(width = strokeWidthPx))
+    }
+}
+
+@Composable
+private fun LegendDot(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(text = label, fontSize = 11.sp, color = Color.Gray)
+    }
+}
+
+internal fun formatOneDecimal(value: Double): String {
+    val scaled = (value * 10.0).roundToLong()
+    val neg = scaled < 0
+    val absVal = abs(scaled)
+    return "${if (neg) "-" else ""}${absVal / 10}.${absVal % 10}"
+}
+
+internal fun formatCompactVolume(volume: Double, isTwMarket: Boolean): String {
+    if (volume <= 0.0) return "0"
+    return if (isTwMarket) {
+        when {
+            volume >= 100_000.0 -> "${formatOneDecimal(volume / 10_000.0)}萬"
+            volume < 1.0 -> formatOneDecimal(volume)
+            else -> formatWithCommas(volume.roundToLong())
+        }
+    } else {
+        when {
+            volume >= 1_000_000_000.0 -> "${formatOneDecimal(volume / 1_000_000_000.0)}B"
+            volume >= 1_000_000.0 -> "${formatOneDecimal(volume / 1_000_000.0)}M"
+            volume >= 10_000.0 -> "${formatOneDecimal(volume / 1_000.0)}K"
+            else -> formatWithCommas(volume.roundToLong())
+        }
+    }
+}

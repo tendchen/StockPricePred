@@ -5,6 +5,14 @@ import androidx.compose.runtime.Composable
 @Composable
 expect fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit)
 
+expect fun currentEpochSeconds(): Long
+
+enum class DetailTab(val title: String) {
+    TRADING("交易面"),
+    TECHNICAL("技術面"),
+    FUNDAMENTAL("基本面")
+}
+
 data class TradeTick(
     val time: String,
     val price: Double,
@@ -31,6 +39,55 @@ data class StockDetail(
     val recentTrades: List<TradeTick> = emptyList(),
     val orderBook: TwOrderBook? = null,
     val lastUpdated: String = "",
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null
+)
+
+data class TechnicalPoint(
+    val date: String,
+    val close: Double,       // 日均線 (1MA / 收盤價)
+    val ma5: Double?,        // 周均線 (5MA)
+    val ma20: Double?,       // 月均線 (20MA)
+    val volume: Double,      // 台股為張數、美股為股數
+    val rsi14: Double?,      // 14日 RSI (0~100)
+    val isUp: Boolean
+)
+
+data class TechnicalData(
+    val symbol: String,
+    val isTwMarket: Boolean,
+    val points: List<TechnicalPoint> = emptyList(),
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null
+)
+
+data class MonthlyRevenuePoint(
+    val year: Int,
+    val month: Int,          // 1..12
+    val revenue: Double      // 原始金額 (TWD)
+)
+
+data class FundamentalMetricPoint(
+    val label: String,       // e.g. "24Q1", "2024"
+    val periodDate: String,  // e.g. "2024-03-31"
+    val value: Double
+)
+
+data class AnnualEpsSummary(
+    val year: Int,
+    val totalEps: Double,
+    val quarterCount: Int
+)
+
+data class FundamentalData(
+    val symbol: String,
+    val isTwMarket: Boolean,
+    val currency: String = "TWD",
+    val monthlyRevenues: List<MonthlyRevenuePoint> = emptyList(),
+    val quarterlyRevenues: List<FundamentalMetricPoint> = emptyList(),
+    val grossMargins: List<FundamentalMetricPoint> = emptyList(),
+    val epsSeries: List<FundamentalMetricPoint> = emptyList(),
+    val annualEpsSummaries: List<AnnualEpsSummary> = emptyList(),
     val isLoading: Boolean = true,
     val errorMessage: String? = null
 )
