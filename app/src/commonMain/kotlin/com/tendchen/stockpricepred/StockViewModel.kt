@@ -209,6 +209,48 @@ class StockViewModel {
         _isSearching.value = false
     }
 
+    suspend fun addFirstMatchingSymbol(query: String): Boolean {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return false
+
+        val existingFirst = _searchResults.value.firstOrNull()
+        if (existingFirst != null) {
+            addSymbol(existingFirst.symbol)
+            clearSearch()
+            return true
+        }
+
+        searchJob?.cancel()
+        val isTw = _market.value == "TW"
+        val modifiedQuery = if (isTw && trimmed.all { it.isDigit() } && !trimmed.uppercase().endsWith(".TW") && !trimmed.uppercase().endsWith(".TWO")) {
+            "$trimmed.TW"
+        } else {
+            trimmed
+        }
+
+        val localFirst = repository.searchLocalSymbols(modifiedQuery, isTw).firstOrNull()
+        if (localFirst != null) {
+            addSymbol(localFirst.symbol)
+            clearSearch()
+            return true
+        }
+
+        _isSearching.value = true
+        val remoteFirst = withTimeoutOrNull(5000) {
+            repository.searchRemoteSymbols(modifiedQuery, emptySet())
+        }?.firstOrNull()
+        _isSearching.value = false
+
+        if (remoteFirst != null) {
+            addSymbol(remoteFirst.symbol)
+            clearSearch()
+            return true
+        }
+
+        _searchResults.value = emptyList()
+        return false
+    }
+
     private fun addSymbolInternal(symbol: String) {
         if (pollingJobs.containsKey(symbol)) return
 

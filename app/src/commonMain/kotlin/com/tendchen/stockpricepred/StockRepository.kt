@@ -1487,7 +1487,10 @@ private data class TwRealtimeQuote(
         closes: List<Double>,
         volumes: List<Double>,
         isTwMarket: Boolean,
-        tzOffsetSec: Long = if (isTwMarket) 28800L else -18000L
+        tzOffsetSec: Long = if (isTwMarket) 28800L else -18000L,
+        opens: List<Double> = emptyList(),
+        highs: List<Double> = emptyList(),
+        lows: List<Double> = emptyList()
     ): List<TechnicalPoint> {
         val n = minOf(timestamps.size, closes.size)
         if (n == 0) return emptyList()
@@ -1548,14 +1551,24 @@ private data class TwRealtimeQuote(
             } else {
                 round(rawVol)
             }
+            val closeVal = closes[i]
+            val openVal = opens.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: closeVal
+            val rawHigh = highs.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: closeVal
+            val rawLow = lows.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: closeVal
+            val highVal = maxOf(rawHigh, openVal, closeVal)
+            val lowVal = minOf(rawLow, openVal, closeVal)
+
             TechnicalPoint(
                 date = formatEpochSecToDate(timestamps[i], tzOffsetSec),
-                close = closes[i],
+                close = closeVal,
                 ma5 = ma5[i],
                 ma20 = ma20[i],
                 volume = displayVol,
                 rsi14 = rsi14[i],
-                isUp = i == 0 || closes[i] >= closes[i - 1]
+                isUp = i == 0 || closes[i] >= closes[i - 1],
+                open = openVal,
+                high = highVal,
+                low = lowVal
             )
         }
     }
@@ -1563,7 +1576,7 @@ private data class TwRealtimeQuote(
     suspend fun fetchTechnicalData(symbol: String, isTwMarket: Boolean): TechnicalData {
         val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
         return try {
-            val jsonStr = api.getChart(symbol, range = "1y", interval = "1d")
+            val jsonStr = api.getChart(symbol, range = "5y", interval = "1d")
             val root = safeParseJson(jsonStr)?.jsonObject
             val result = root?.get("chart")?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
             val meta = result?.get("meta")?.jsonObject
@@ -1572,10 +1585,16 @@ private data class TwRealtimeQuote(
 
             val timestampsArr = result?.get("timestamp")?.jsonArray ?: emptyList()
             val quoteObj = result?.get("indicators")?.jsonObject?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+            val openArr = quoteObj?.get("open")?.jsonArray ?: emptyList()
+            val highArr = quoteObj?.get("high")?.jsonArray ?: emptyList()
+            val lowArr = quoteObj?.get("low")?.jsonArray ?: emptyList()
             val closeArr = quoteObj?.get("close")?.jsonArray ?: emptyList()
             val volumeArr = quoteObj?.get("volume")?.jsonArray ?: emptyList()
 
             val timestamps = mutableListOf<Long>()
+            val opens = mutableListOf<Double>()
+            val highs = mutableListOf<Double>()
+            val lows = mutableListOf<Double>()
             val closes = mutableListOf<Double>()
             val volumes = mutableListOf<Double>()
 
@@ -1584,8 +1603,14 @@ private data class TwRealtimeQuote(
                 val ts = timestampsArr[i].jsonPrimitive.longOrNull ?: continue
                 val close = closeArr[i].jsonPrimitive.doubleOrNull ?: continue
                 if (close <= 0.0) continue
+                val open = if (i < openArr.size) openArr[i].jsonPrimitive.doubleOrNull?.takeIf { it > 0.0 } ?: close else close
+                val high = if (i < highArr.size) highArr[i].jsonPrimitive.doubleOrNull?.takeIf { it > 0.0 } ?: close else close
+                val low = if (i < lowArr.size) lowArr[i].jsonPrimitive.doubleOrNull?.takeIf { it > 0.0 } ?: close else close
                 val vol = if (i < volumeArr.size) volumeArr[i].jsonPrimitive.doubleOrNull ?: 0.0 else 0.0
                 timestamps.add(ts)
+                opens.add(open)
+                highs.add(maxOf(high, open, close))
+                lows.add(minOf(low, open, close))
                 closes.add(close)
                 volumes.add(vol)
             }
@@ -1595,7 +1620,10 @@ private data class TwRealtimeQuote(
                 closes = closes,
                 volumes = volumes,
                 isTwMarket = isTw,
-                tzOffsetSec = tzOffset
+                tzOffsetSec = tzOffset,
+                opens = opens,
+                highs = highs,
+                lows = lows
             )
             TechnicalData(
                 symbol = symbol,
@@ -1822,6 +1850,107 @@ private data class TwRealtimeQuote(
         )
     }
 
+    internal fun parseFinMindDividends(jsonStr: String): List<AnnualDividendSummary> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val dataArr = root["data"]?.jsonArray ?: return emptyList()
+
+        data class Acc(
+            var cash: Double = 0.0,
+            var stock: Double = 0.0,
+            val payouts: MutableList<DividendPayout> = mutableListOf()
+        )
+        val byYear = LinkedHashMap<Int, Acc>()
+
+        for (el in dataArr) {
+            val obj = el as? JsonObject ?: continue
+            val cashEarn = obj["CashEarningsDistribution"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+            val cashSurp = obj["CashStatutorySurplus"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+            val stockEarn = obj["StockEarningsDistribution"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+            val stockSurp = obj["StockStatutorySurplus"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+
+            val cash = (cashEarn + cashSurp).coerceAtLeast(0.0)
+            val stock = (stockEarn + stockSurp).coerceAtLeast(0.0)
+            if (cash <= 0.0 && stock <= 0.0) continue
+
+            val dateCandidate = listOf(
+                obj["CashExDividendTradingDate"]?.jsonPrimitive?.contentOrNull,
+                obj["StockExDividendTradingDate"]?.jsonPrimitive?.contentOrNull,
+                obj["date"]?.jsonPrimitive?.contentOrNull
+            ).firstOrNull { !it.isNullOrBlank() && it.length >= 4 } ?: continue
+
+            val yr = dateCandidate.take(4).toIntOrNull() ?: continue
+            val acc = byYear.getOrPut(yr) { Acc() }
+            acc.cash += cash
+            acc.stock += stock
+            acc.payouts.add(
+                DividendPayout(
+                    exDate = dateCandidate.take(10),
+                    cashDividend = cash,
+                    stockDividend = stock
+                )
+            )
+        }
+
+        return byYear.entries
+            .sortedBy { it.key }
+            .takeLast(3)
+            .map { (yr, acc) ->
+                val sortedPayouts = acc.payouts.sortedBy { it.exDate }
+                AnnualDividendSummary(
+                    year = yr,
+                    cashDividend = acc.cash,
+                    stockDividend = acc.stock,
+                    payoutCount = sortedPayouts.size,
+                    payouts = sortedPayouts
+                )
+            }
+    }
+
+    internal fun parseYahooDividends(jsonStr: String, defaultTzOffsetSec: Long = -18000L): List<AnnualDividendSummary> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val result = root["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject ?: return emptyList()
+        val tzOffset = result["meta"]?.jsonObject?.get("gmtoffset")?.jsonPrimitive?.longOrNull ?: defaultTzOffsetSec
+        val divObj = result["events"]?.jsonObject?.get("dividends")?.jsonObject ?: return emptyList()
+
+        data class Acc(
+            var cash: Double = 0.0,
+            val payouts: MutableList<DividendPayout> = mutableListOf()
+        )
+        val byYear = LinkedHashMap<Int, Acc>()
+
+        for ((_, value) in divObj) {
+            val item = value as? JsonObject ?: continue
+            val amount = item["amount"]?.jsonPrimitive?.doubleOrNull ?: continue
+            val ts = item["date"]?.jsonPrimitive?.longOrNull ?: continue
+            if (amount <= 0.0) continue
+            val dateStr = formatEpochSecToDate(ts, tzOffset)
+            val yr = dateStr.take(4).toIntOrNull() ?: continue
+            val acc = byYear.getOrPut(yr) { Acc() }
+            acc.cash += amount
+            acc.payouts.add(
+                DividendPayout(
+                    exDate = dateStr,
+                    cashDividend = amount,
+                    stockDividend = 0.0
+                )
+            )
+        }
+
+        return byYear.entries
+            .sortedBy { it.key }
+            .takeLast(3)
+            .map { (yr, acc) ->
+                val sortedPayouts = acc.payouts.sortedBy { it.exDate }
+                AnnualDividendSummary(
+                    year = yr,
+                    cashDividend = acc.cash,
+                    stockDividend = 0.0,
+                    payoutCount = sortedPayouts.size,
+                    payouts = sortedPayouts
+                )
+            }
+    }
+
     suspend fun fetchFundamentalData(symbol: String, isTwMarket: Boolean): FundamentalData {
         val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
         val nowSec = currentEpochSeconds()
@@ -1862,6 +1991,16 @@ private data class TwRealtimeQuote(
                     ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "TWD")
                 }
 
+                var dividends = try {
+                    parseFinMindDividends(
+                        api.getFinMindData("TaiwanStockDividend", code, startDate)
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+
                 // Fallback to Yahoo fundamentals-timeseries if FinMind financial statements unavailable
                 if (metrics.grossMargins.isEmpty() && metrics.epsSeries.isEmpty()) {
                     try {
@@ -1875,7 +2014,22 @@ private data class TwRealtimeQuote(
                     }
                 }
 
-                val hasAny = monthlyRevs.isNotEmpty() || metrics.grossMargins.isNotEmpty() || metrics.epsSeries.isNotEmpty()
+                // Fallback to Yahoo chart dividends if FinMind dividend data unavailable
+                if (dividends.isEmpty()) {
+                    try {
+                        val divStr = api.getChartWithDividends(symbol, range = "5y", interval = "1d")
+                        dividends = parseYahooDividends(divStr, defaultTzOffsetSec = 28800L)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Keep empty dividends
+                    }
+                }
+
+                val hasAny = monthlyRevs.isNotEmpty() ||
+                    metrics.grossMargins.isNotEmpty() ||
+                    metrics.epsSeries.isNotEmpty() ||
+                    dividends.isNotEmpty()
                 FundamentalData(
                     symbol = symbol,
                     isTwMarket = true,
@@ -1885,14 +2039,34 @@ private data class TwRealtimeQuote(
                     grossMargins = metrics.grossMargins,
                     epsSeries = metrics.epsSeries,
                     annualEpsSummaries = metrics.annualEpsSummaries,
+                    annualDividends = dividends,
                     isLoading = false,
                     errorMessage = if (!hasAny) "目前查無此標的之基本面財報資料" else null
                 )
             } else {
                 val fourYearsAgo = nowSec - (4L * 365L * 86400L)
-                val yStr = api.getYahooFundamentals(symbol, yahooTypes, fourYearsAgo, nowSec)
-                val metrics = parseYahooFundamentals(yStr, isTwMarket = false)
-                val hasAny = metrics.quarterlyRevenues.isNotEmpty() || metrics.grossMargins.isNotEmpty() || metrics.epsSeries.isNotEmpty()
+                val metrics = try {
+                    val yStr = api.getYahooFundamentals(symbol, yahooTypes, fourYearsAgo, nowSec)
+                    parseYahooFundamentals(yStr, isTwMarket = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "USD")
+                }
+
+                val dividends = try {
+                    val divStr = api.getChartWithDividends(symbol, range = "5y", interval = "1d")
+                    parseYahooDividends(divStr, defaultTzOffsetSec = -18000L)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+
+                val hasAny = metrics.quarterlyRevenues.isNotEmpty() ||
+                    metrics.grossMargins.isNotEmpty() ||
+                    metrics.epsSeries.isNotEmpty() ||
+                    dividends.isNotEmpty()
 
                 FundamentalData(
                     symbol = symbol,
@@ -1903,6 +2077,7 @@ private data class TwRealtimeQuote(
                     grossMargins = metrics.grossMargins,
                     epsSeries = metrics.epsSeries,
                     annualEpsSummaries = metrics.annualEpsSummaries,
+                    annualDividends = dividends,
                     isLoading = false,
                     errorMessage = if (!hasAny) "目前查無此標的之基本面財報資料" else null
                 )

@@ -54,7 +54,10 @@ data class TechnicalPoint(
     val ma20: Double?,       // 月均線 (20MA)
     val volume: Double,      // 台股為張數、美股為股數
     val rsi14: Double?,      // 14日 RSI (0~100)
-    val isUp: Boolean
+    val isUp: Boolean,
+    val open: Double = close,
+    val high: Double = close,
+    val low: Double = close
 )
 
 data class TechnicalData(
@@ -83,6 +86,22 @@ data class AnnualEpsSummary(
     val quarterCount: Int
 )
 
+data class DividendPayout(
+    val exDate: String,
+    val cashDividend: Double,
+    val stockDividend: Double = 0.0
+)
+
+data class AnnualDividendSummary(
+    val year: Int,
+    val cashDividend: Double,
+    val stockDividend: Double = 0.0,
+    val payoutCount: Int = 1,
+    val payouts: List<DividendPayout> = emptyList()
+) {
+    val totalDividend: Double get() = cashDividend + stockDividend
+}
+
 data class FundamentalData(
     val symbol: String,
     val isTwMarket: Boolean,
@@ -92,6 +111,7 @@ data class FundamentalData(
     val grossMargins: List<FundamentalMetricPoint> = emptyList(),
     val epsSeries: List<FundamentalMetricPoint> = emptyList(),
     val annualEpsSummaries: List<AnnualEpsSummary> = emptyList(),
+    val annualDividends: List<AnnualDividendSummary> = emptyList(),
     val isLoading: Boolean = true,
     val errorMessage: String? = null
 )

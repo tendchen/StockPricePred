@@ -4,7 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -69,7 +71,7 @@ fun TechnicalTabContent(
         return
     }
 
-    // Range selection: 3M (~65 trading days), 6M (~130 trading days), 1Y (all)
+    // Range selection: 3M (~65), 6M (~130), 1Y (~252), 3Y (~756), 5Y (all)
     var selectedRange by remember(technicalData.symbol) { mutableStateOf(65) }
     val allPoints = technicalData.points
     val visiblePoints = remember(allPoints, selectedRange) {
@@ -77,8 +79,8 @@ fun TechnicalTabContent(
         else allPoints.takeLast(selectedRange)
     }
 
-    var selectedIndex by remember(technicalData.symbol, selectedRange) { mutableStateOf<Int?>(null) }
-    var isDraggingCrosshair by remember { mutableStateOf(false) }
+    var selectedIndex by remember(technicalData.symbol) { mutableStateOf<Int?>(null) }
+    var isDraggingCrosshair by remember(technicalData.symbol) { mutableStateOf(false) }
     var chartAreaWidthPx by remember { mutableStateOf(1f) }
 
     val activeIndex = (selectedIndex ?: (visiblePoints.size - 1)).coerceIn(0, (visiblePoints.size - 1).coerceAtLeast(0))
@@ -100,13 +102,29 @@ fun TechnicalTabContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val ranges = listOf(65 to "3個月", 130 to "6個月", 0 to "1年")
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val ranges = listOf(
+                    65 to "3個月",
+                    130 to "6個月",
+                    252 to "1年",
+                    756 to "3年",
+                    0 to "5年"
+                )
                 ranges.forEach { (days, label) ->
                     FilterChip(
                         selected = selectedRange == days,
-                        onClick = { selectedRange = days },
-                        label = { Text(label, fontSize = 12.sp) }
+                        onClick = {
+                            selectedRange = days
+                            selectedIndex = null
+                            isDraggingCrosshair = false
+                        },
+                        label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -115,7 +133,7 @@ fun TechnicalTabContent(
                     onClick = { selectedIndex = null },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                 ) {
-                    Text("回到最新", fontSize = 12.sp)
+                    Text("回到最新", fontSize = 12.sp, maxLines = 1)
                 }
             }
         }
@@ -141,7 +159,7 @@ fun TechnicalTabContent(
                     .onSizeChanged { size ->
                         if (size.width > 0) chartAreaWidthPx = size.width.toFloat()
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(technicalData.symbol, selectedRange) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { offset ->
                                 isDraggingCrosshair = true
@@ -159,16 +177,17 @@ fun TechnicalTabContent(
                             }
                         )
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(technicalData.symbol, selectedRange) {
                         detectTapGestures { offset ->
                             selectedIndex = mapXToIndex(offset.x, chartAreaWidthPx, pointCountState.value)
                         }
                     },
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Panel 1: Daily / Weekly / Monthly MA
+                // Panel 1: Daily Candlesticks + Daily / Weekly / Monthly MA
                 MaChartSection(
                     points = visiblePoints,
+                    isTwMarket = effectiveIsTw,
                     highlightIndex = if (selectedIndex != null) activeIndex else null
                 )
 
@@ -286,6 +305,25 @@ private fun TechnicalReadoutCard(
                 }
             }
 
+            // Row 0: Daily K-bar OHLC
+            val candleBullish = point.close >= point.open
+            val candleColor = if (isTwMarket) {
+                if (candleBullish) Color(0xFFE53935) else Color(0xFF43A047)
+            } else {
+                if (candleBullish) Color(0xFF4CAF50) else Color(0xFFF44336)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                OhlcValueItem("開", formatPriceText(point.open), modifier = Modifier.weight(1f))
+                OhlcValueItem("高", formatPriceText(point.high), modifier = Modifier.weight(1f))
+                OhlcValueItem("低", formatPriceText(point.low), modifier = Modifier.weight(1f))
+                OhlcValueItem("收", formatPriceText(point.close), valueColor = candleColor, modifier = Modifier.weight(1f))
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
             // Row 1: Daily / Weekly / Monthly MA
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -364,11 +402,29 @@ private fun MetricValueItem(
 }
 
 @Composable
+private fun OhlcValueItem(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(text = label, fontSize = 11.sp, color = Color.Gray, maxLines = 1, softWrap = false)
+        Text(text = value, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = valueColor, maxLines = 1, softWrap = false)
+    }
+}
+
+@Composable
 private fun MaChartSection(
     points: List<TechnicalPoint>,
+    isTwMarket: Boolean,
     highlightIndex: Int?
 ) {
-    val allValues = points.flatMap { p -> listOfNotNull(p.close, p.ma5, p.ma20) }
+    val allValues = points.flatMap { p -> listOfNotNull(p.high, p.low, p.open, p.close, p.ma5, p.ma20) }
     val minVal = allValues.minOrNull() ?: 0.0
     val maxVal = allValues.maxOrNull() ?: 1.0
     val padVal = ((maxVal - minVal) * 0.08).coerceAtLeast(0.01)
@@ -376,29 +432,39 @@ private fun MaChartSection(
     val yMax = maxVal + padVal
     val yRange = (yMax - yMin).coerceAtLeast(0.01)
 
+    val bullColor = if (isTwMarket) Color(0xFFE53935) else Color(0xFF4CAF50)
+    val bearColor = if (isTwMarket) Color(0xFF43A047) else Color(0xFFF44336)
+
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("日周月均線", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                LegendDot("1MA", Ma1Color)
-                LegendDot("5MA", Ma5Color)
-                LegendDot("20MA", Ma20Color)
-            }
+            Text("日K線與日周月均線", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             Text(
                 text = "高 ${formatPriceText(maxVal)} / 低 ${formatPriceText(minVal)}",
                 fontSize = 11.sp,
-                color = Color.Gray
+                color = Color.Gray,
+                maxLines = 1,
+                softWrap = false
             )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LegendDot("日K", bullColor)
+            LegendDot("1MA", Ma1Color)
+            LegendDot("5MA", Ma5Color)
+            LegendDot("20MA", Ma20Color)
         }
 
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(175.dp)
+                .height(195.dp)
         ) {
             val w = size.width
             val h = size.height
@@ -422,10 +488,49 @@ private fun MaChartSection(
                 )
             }
 
-            // Draw 20MA, 5MA, 1MA
+            // Draw daily candlesticks behind MAs for easy comparison
+            val step = if (count > 1) usableW / count else usableW
+            val candleW = (step * 0.64f).coerceIn(1.dp.toPx(), 7.dp.toPx())
+            val wickStroke = (step * 0.25f).coerceIn(0.7.dp.toPx(), 1.2.dp.toPx())
+
+            points.forEachIndexed { idx, p ->
+                val cx = xOf(idx)
+                val isBull = p.close >= p.open
+                val baseColor = if (isBull) bullColor else bearColor
+                val alpha = when {
+                    highlightIndex == null -> 0.55f
+                    highlightIndex == idx -> 0.95f
+                    else -> 0.30f
+                }
+                val wickAlpha = if (highlightIndex == idx) 0.95f else 0.60f
+
+                val yHigh = yOf(p.high)
+                val yLow = yOf(p.low)
+                val yOpen = yOf(p.open)
+                val yClose = yOf(p.close)
+
+                // High-low wick
+                drawLine(
+                    color = baseColor.copy(alpha = wickAlpha),
+                    start = Offset(cx, yHigh),
+                    end = Offset(cx, yLow),
+                    strokeWidth = wickStroke
+                )
+
+                // Open-close body
+                val bodyTop = minOf(yOpen, yClose)
+                val bodyHeight = abs(yClose - yOpen).coerceAtLeast(1.dp.toPx())
+                drawRect(
+                    color = baseColor.copy(alpha = alpha),
+                    topLeft = Offset(cx - candleW / 2f, bodyTop),
+                    size = Size(candleW, bodyHeight)
+                )
+            }
+
+            // Draw 20MA, 5MA, 1MA on top of candlesticks
             drawSeriesPath(points.map { it.ma20 }, Ma20Color, 1.8.dp.toPx(), ::xOf, ::yOf)
             drawSeriesPath(points.map { it.ma5 }, Ma5Color, 1.8.dp.toPx(), ::xOf, ::yOf)
-            drawSeriesPath(points.map { it.close }, Ma1Color, 2.dp.toPx(), ::xOf, ::yOf)
+            drawSeriesPath(points.map { it.close }, Ma1Color, 1.6.dp.toPx(), ::xOf, ::yOf)
 
             // Crosshair
             if (highlightIndex != null && highlightIndex in points.indices) {

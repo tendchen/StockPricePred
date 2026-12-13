@@ -299,4 +299,102 @@ class StockDetailTest {
         assertNotNull(err)
         assertEquals("VISIT_STATS KV not bound", err!!.errorMessage)
     }
+
+    @Test
+    fun computeTechnicalPoints_preservesAndSanitizesOhlcForCandlesticks() {
+        val timestamps = listOf(1704067200L, 1704153600L)
+        val opens = listOf(100.0, 106.0)
+        val highs = listOf(108.0, 105.0) // 105 < open 106 -> should clamp to >= 106
+        val lows = listOf(98.0, 107.0)   // 107 > close 104 -> should clamp to <= 104
+        val closes = listOf(105.0, 104.0)
+        val volumes = listOf(100_000.0, 200_000.0)
+
+        val pts = repository.computeTechnicalPoints(
+            timestamps = timestamps,
+            closes = closes,
+            volumes = volumes,
+            isTwMarket = true,
+            tzOffsetSec = 0L,
+            opens = opens,
+            highs = highs,
+            lows = lows
+        )
+        assertEquals(2, pts.size)
+        assertEquals(100.0, pts[0].open, 0.001)
+        assertEquals(108.0, pts[0].high, 0.001)
+        assertEquals(98.0, pts[0].low, 0.001)
+        assertEquals(105.0, pts[0].close, 0.001)
+
+        assertEquals(106.0, pts[1].open, 0.001)
+        assertEquals(106.0, pts[1].high, 0.001)
+        assertEquals(104.0, pts[1].low, 0.001)
+        assertEquals(104.0, pts[1].close, 0.001)
+    }
+
+    @Test
+    fun parseFinMindDividends_aggregatesCashAndStockDividendsForLatestThreeYears() {
+        val json = """
+            {
+              "msg": "success",
+              "status": 200,
+              "data": [
+                {"date": "2023-04-15", "CashEarningsDistribution": 0.0, "CashStatutorySurplus": 0.0, "StockEarningsDistribution": 0.0, "StockStatutorySurplus": 0.0, "CashExDividendTradingDate": ""},
+                {"date": "2023-08-03", "CashEarningsDistribution": 0.5, "CashStatutorySurplus": 0.0, "StockEarningsDistribution": 0.2, "StockStatutorySurplus": 0.0, "CashExDividendTradingDate": "2023-08-01"},
+                {"date": "2024-08-02", "CashEarningsDistribution": 1.2, "CashStatutorySurplus": 0.0, "StockEarningsDistribution": 0.2, "StockStatutorySurplus": 0.0, "CashExDividendTradingDate": "2024-08-01"},
+                {"date": "2025-07-28", "CashEarningsDistribution": 1.2, "CashStatutorySurplus": 0.1, "StockEarningsDistribution": 0.1, "StockStatutorySurplus": 0.0, "CashExDividendTradingDate": "2025-07-25"},
+                {"date": "2026-06-17", "CashEarningsDistribution": 6.0, "CashStatutorySurplus": 0.0, "StockEarningsDistribution": 0.0, "StockStatutorySurplus": 0.0, "CashExDividendTradingDate": "2026-06-11"},
+                {"date": "2026-09-22", "CashEarningsDistribution": 7.0, "CashStatutorySurplus": 0.0, "StockEarningsDistribution": 0.0, "StockStatutorySurplus": 0.0, "CashExDividendTradingDate": "2026-09-16"}
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseFinMindDividends(json)
+        assertEquals(listOf(2024, 2025, 2026), parsed.map { it.year })
+        assertEquals(1.2, parsed[0].cashDividend, 0.001)
+        assertEquals(0.2, parsed[0].stockDividend, 0.001)
+        assertEquals(1.4, parsed[0].totalDividend, 0.001)
+        assertEquals(1.3, parsed[1].cashDividend, 0.001)
+        assertEquals(0.1, parsed[1].stockDividend, 0.001)
+        assertEquals(13.0, parsed[2].cashDividend, 0.001)
+        assertEquals(2, parsed[2].payoutCount)
+        assertEquals(2, parsed[2].payouts.size)
+        assertEquals("2026-06-11", parsed[2].payouts[0].exDate)
+        assertEquals(6.0, parsed[2].payouts[0].cashDividend, 0.001)
+        assertEquals("2026-09-16", parsed[2].payouts[1].exDate)
+        assertEquals(7.0, parsed[2].payouts[1].cashDividend, 0.001)
+    }
+
+    @Test
+    fun parseYahooDividends_aggregatesByYearAndKeepsLatestThreeYears() {
+        // 2023-05-12, 2024-05-10, 2025-05-09, 2026-05-08, 2026-08-07
+        val json = """
+            {
+              "chart": {
+                "result": [{
+                  "meta": {"gmtoffset": -18000},
+                  "events": {
+                    "dividends": {
+                      "1683898200": {"amount": 0.24, "date": 1683898200},
+                      "1715347800": {"amount": 0.25, "date": 1715347800},
+                      "1746797400": {"amount": 0.26, "date": 1746797400},
+                      "1778247000": {"amount": 0.27, "date": 1778247000},
+                      "1786109400": {"amount": 0.27, "date": 1786109400}
+                    }
+                  }
+                }]
+              }
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseYahooDividends(json, defaultTzOffsetSec = -18000L)
+        assertEquals(listOf(2024, 2025, 2026), parsed.map { it.year })
+        assertEquals(0.25, parsed[0].cashDividend, 0.001)
+        assertEquals(1, parsed[0].payoutCount)
+        assertEquals(0.26, parsed[1].cashDividend, 0.001)
+        assertEquals(0.54, parsed[2].cashDividend, 0.001)
+        assertEquals(2, parsed[2].payoutCount)
+        assertEquals(2, parsed[2].payouts.size)
+        assertEquals("2026-05-08", parsed[2].payouts[0].exDate)
+        assertEquals("2026-08-07", parsed[2].payouts[1].exDate)
+    }
 }

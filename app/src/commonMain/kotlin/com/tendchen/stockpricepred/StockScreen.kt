@@ -31,9 +31,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import org.jetbrains.compose.resources.Font
 import stockpricepred.app.generated.resources.Res
@@ -99,12 +107,31 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     var showNoResults by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showInfoScreen by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+    val isTwMarket = market == "TW"
+
+    fun submitFirstSearchMatch() {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) return
+        coroutineScope.launch {
+            val added = viewModel.addFirstMatchingSymbol(q)
+            if (added) {
+                searchQuery = ""
+                expanded = false
+                showNoResults = false
+            } else {
+                showNoResults = true
+                expanded = true
+            }
+        }
+    }
 
     if (showSettingsDialog) {
         SettingsDialog(
             currentHistoryDays = historyDays,
             currentForecastDays = forecastDays,
             currentStrategy = strategy,
+            isTwMarket = isTwMarket,
             onDismiss = { showSettingsDialog = false },
             onSave = { h, f, s ->
                 viewModel.updateSettings(h, f, s)
@@ -173,7 +200,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Market Switch (US / TW)
@@ -182,31 +209,37 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
-                        onClick = { viewModel.setMarket("US") },
+                        onClick = {
+                            viewModel.setMarket("US")
+                            if (searchQuery.isNotBlank()) viewModel.search(searchQuery)
+                        },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (market == "US") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                             contentColor = if (market == "US") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
                         ),
-                        modifier = Modifier.width(42.dp).fillMaxHeight(),
+                        modifier = Modifier.width(38.dp).fillMaxHeight(),
                         contentPadding = PaddingValues(0.dp)
                     ) {
-                        Text("US", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        Text("US", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, softWrap = false)
                     }
                     Spacer(modifier = Modifier.width(2.dp))
                     Button(
-                        onClick = { viewModel.setMarket("TW") },
+                        onClick = {
+                            viewModel.setMarket("TW")
+                            if (searchQuery.isNotBlank()) viewModel.search(searchQuery)
+                        },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (market == "TW") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                             contentColor = if (market == "TW") MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
                         ),
-                        modifier = Modifier.width(42.dp).fillMaxHeight(),
+                        modifier = Modifier.width(38.dp).fillMaxHeight(),
                         contentPadding = PaddingValues(0.dp)
                     ) {
-                        Text("TW", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        Text("TW", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, softWrap = false)
                     }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
                 Box(
                     modifier = Modifier
@@ -222,14 +255,31 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                             }
                             viewModel.search(it)
                         },
-                        label = { Text("Search", maxLines = 1) },
-                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(if (isTwMarket) "搜尋" else "Search", maxLines = 1, softWrap = false) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown &&
+                                    (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                                    searchQuery.isNotBlank()
+                                ) {
+                                    submitFirstSearchMatch()
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                         singleLine = true,
                         textStyle = LocalTextStyle.current.copy(fontSize = 13.sp, fontFamily = cjkFont),
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.None,
                             autoCorrectEnabled = false,
-                            keyboardType = KeyboardType.Text
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Search
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { submitFirstSearchMatch() },
+                            onDone = { submitFirstSearchMatch() }
                         ),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.surface,
@@ -242,8 +292,8 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                     expanded = false
                                     showNoResults = false
                                     viewModel.clearSearch()
-                                }, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                                }, modifier = Modifier.size(26.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(15.dp))
                                 }
                             }
                         }
@@ -257,12 +307,12 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                     ) {
                         if (isSearching) {
                             DropdownMenuItem(
-                                text = { Text("Searching...") },
+                                text = { Text(if (isTwMarket) "搜尋中..." else "Searching...") },
                                 onClick = { }
                             )
                         } else if (searchResults.isEmpty()) {
                             DropdownMenuItem(
-                                text = { Text("No results found") },
+                                text = { Text(if (isTwMarket) "查無符合標的" else "No results found") },
                                 onClick = { }
                             )
                         } else {
@@ -289,14 +339,31 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                     }
                 }
 
+                Spacer(modifier = Modifier.width(4.dp))
+
+                Button(
+                    onClick = { submitFirstSearchMatch() },
+                    enabled = searchQuery.isNotBlank(),
+                    modifier = Modifier.height(44.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = if (isTwMarket) "加入" else "Add",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+
                 Spacer(modifier = Modifier.width(2.dp))
 
-                IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         imageVector = Icons.Default.Settings,
-                        contentDescription = "Settings",
+                        contentDescription = if (isTwMarket) "設定" else "Settings",
                         tint = Color.Gray,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
@@ -305,13 +372,13 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                         viewModel.refreshVisitStats()
                         showInfoScreen = true
                     },
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Info,
                         contentDescription = "Info",
                         tint = Color.Gray,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
@@ -398,6 +465,7 @@ fun SettingsDialog(
     currentHistoryDays: Int,
     currentForecastDays: Int,
     currentStrategy: Int,
+    isTwMarket: Boolean,
     onDismiss: () -> Unit,
     onSave: (Int, Int, Int) -> Unit
 ) {
@@ -406,14 +474,45 @@ fun SettingsDialog(
     var selectedStrategy by remember { mutableStateOf(currentStrategy) }
     var expandedStrategy by remember { mutableStateOf(false) }
 
-    val strategyNames = mapOf(
-        0 to "策略 0: 歷史股價回溯配合均線走勢預測",
-        1 to "策略 1: 歷史股價回溯預測",
-        2 to "策略 2: 布林通道相對位置預測",
-        3 to "策略 3: 日周月均線預測 (48狀態模型)",
-        4 to "策略 4: 日周月均線排列預測 (6狀態)",
-        5 to "策略 5: 日周月均線斜率預測 (8狀態)"
-    )
+    val strategyNames = if (isTwMarket) {
+        mapOf(
+            0 to "策略 0: 歷史股價回溯配合均線走勢預測",
+            1 to "策略 1: 歷史股價回溯預測",
+            2 to "策略 2: 布林通道相對位置預測",
+            3 to "策略 3: 日周月均線預測 (48狀態模型)",
+            4 to "策略 4: 日周月均線排列預測 (6狀態)",
+            5 to "策略 5: 日周月均線斜率預測 (8狀態)"
+        )
+    } else {
+        mapOf(
+            0 to "Strategy 0: Historical Range + MA Trend",
+            1 to "Strategy 1: Historical Price Range Backtest",
+            2 to "Strategy 2: Bollinger Bands Position",
+            3 to "Strategy 3: 1/5/20 MA Full Model (48 States)",
+            4 to "Strategy 4: 1/5/20 MA Alignment (6 States)",
+            5 to "Strategy 5: 1/5/20 MA Slope (8 States)"
+        )
+    }
+
+    val strategyDescriptions = if (isTwMarket) {
+        mapOf(
+            0 to "依歷史股價相對區間回溯，並結合 5MA／20MA 均線斜率方向與 ±1% 平盤區間計算勝率與期望報酬。",
+            1 to "依歷史股價相對區間進行回溯比對（不限均線斜率方向），統計未來 N 日勝率與期望報酬。",
+            2 to "依目前收盤價於 20 日布林通道之 4 個相對區間，統計歷史相似位置的後續漲跌表現。",
+            3 to "結合日線 (1MA)、周線 (5MA)、月線 (20MA) 之排列與斜率組合成 48 種狀態進行歷史回溯。",
+            4 to "依日、周、月均線 (1MA／5MA／20MA) 之 6 種相對排列順序統計歷史後續表現。",
+            5 to "依日、周、月均線 (1MA／5MA／20MA) 之 8 種上升／下降斜率組合進行歷史回溯。"
+        )
+    } else {
+        mapOf(
+            0 to "Backtests historical price range buckets combined with 5MA/20MA trend direction and a ±1% flat band.",
+            1 to "Backtests historical price range buckets (without MA slope filter) to estimate win rate and expected return.",
+            2 to "Evaluates historical forward returns based on current price across 4 zones of 20-day Bollinger Bands.",
+            3 to "Combines 1MA, 5MA, and 20MA alignment and slope into a 48-state historical backtest model.",
+            4 to "Classifies the relative ordering of 1MA, 5MA, and 20MA into 6 alignment states for backtesting.",
+            5 to "Classifies the rising/falling slopes of 1MA, 5MA, and 20MA into 8 slope states for backtesting."
+        )
+    }
 
     val cjkFont = FontFamily(Font(Res.font.noto_sans_tc))
     val textStyle = LocalTextStyle.current.copy(fontFamily = cjkFont)
@@ -421,10 +520,15 @@ fun SettingsDialog(
     CompositionLocalProvider(LocalTextStyle provides textStyle) {
         AlertDialog(
             onDismissRequest = onDismiss,
-            title = { Text("Settings", style = textStyle) },
+            title = { Text(if (isTwMarket) "設定" else "Settings", style = textStyle) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Select Trading Strategy:", fontSize = 14.sp, fontWeight = FontWeight.Bold, style = textStyle)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isTwMarket) "選擇預測策略：" else "Select Trading Strategy:",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = textStyle
+                    )
                     ExposedDropdownMenuBox(
                         expanded = expandedStrategy,
                         onExpandedChange = { expandedStrategy = it }
@@ -433,7 +537,7 @@ fun SettingsDialog(
                             value = strategyNames[selectedStrategy] ?: strategyNames[0]!!,
                             onValueChange = {},
                             readOnly = true,
-                            textStyle = textStyle,
+                            textStyle = textStyle.copy(fontSize = 13.sp),
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedStrategy) },
                             modifier = Modifier.menuAnchor().fillMaxWidth()
                         )
@@ -443,7 +547,7 @@ fun SettingsDialog(
                         ) {
                             strategyNames.forEach { (id, name) ->
                                 DropdownMenuItem(
-                                    text = { Text(name, style = textStyle) },
+                                    text = { Text(name, style = textStyle.copy(fontSize = 13.sp)) },
                                     onClick = {
                                         selectedStrategy = id
                                         expandedStrategy = false
@@ -453,19 +557,32 @@ fun SettingsDialog(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("Strategy Parameters:", fontSize = 14.sp, fontWeight = FontWeight.Bold, style = textStyle)
+                    Text(
+                        text = strategyDescriptions[selectedStrategy] ?: strategyDescriptions[0]!!,
+                        fontSize = 12.sp,
+                        color = Color.Gray,
+                        lineHeight = 17.sp,
+                        style = textStyle
+                    )
+
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (isTwMarket) "策略參數：" else "Strategy Parameters:",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = textStyle
+                    )
                     OutlinedTextField(
                         value = historyInput,
                         onValueChange = { historyInput = it },
-                        label = { Text("Historical Days (e.g. 60)", style = textStyle) },
+                        label = { Text(if (isTwMarket) "歷史回溯天數 (例如 60)" else "Historical Days (e.g. 60)", style = textStyle) },
                         textStyle = textStyle,
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = forecastInput,
                         onValueChange = { forecastInput = it },
-                        label = { Text("Forecast Trading Days (e.g. 5)", style = textStyle) },
+                        label = { Text(if (isTwMarket) "預測交易日數 (例如 5)" else "Forecast Trading Days (e.g. 5)", style = textStyle) },
                         textStyle = textStyle,
                         singleLine = true
                     )
@@ -477,12 +594,12 @@ fun SettingsDialog(
                     val f = forecastInput.toIntOrNull() ?: currentForecastDays
                     onSave(h, f, selectedStrategy)
                 }) {
-                    Text("Save", style = textStyle)
+                    Text(if (isTwMarket) "儲存" else "Save", style = textStyle)
                 }
             },
             dismissButton = {
                 TextButton(onClick = onDismiss) {
-                    Text("Cancel", style = textStyle)
+                    Text(if (isTwMarket) "取消" else "Cancel", style = textStyle)
                 }
             }
         )

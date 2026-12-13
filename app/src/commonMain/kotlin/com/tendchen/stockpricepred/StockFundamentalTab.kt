@@ -2,6 +2,7 @@ package com.tendchen.stockpricepred
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -45,7 +46,8 @@ fun FundamentalTabContent(
             fundamentalData.monthlyRevenues.isEmpty() &&
             fundamentalData.quarterlyRevenues.isEmpty() &&
             fundamentalData.grossMargins.isEmpty() &&
-            fundamentalData.epsSeries.isEmpty())
+            fundamentalData.epsSeries.isEmpty() &&
+            fundamentalData.annualDividends.isEmpty())
     ) {
         Box(
             modifier = Modifier
@@ -61,7 +63,8 @@ fun FundamentalTabContent(
     val hasAny = fundamentalData.monthlyRevenues.isNotEmpty() ||
         fundamentalData.quarterlyRevenues.isNotEmpty() ||
         fundamentalData.grossMargins.isNotEmpty() ||
-        fundamentalData.epsSeries.isNotEmpty()
+        fundamentalData.epsSeries.isNotEmpty() ||
+        fundamentalData.annualDividends.isNotEmpty()
 
     if (!hasAny) {
         Card(
@@ -133,11 +136,25 @@ fun FundamentalTabContent(
             )
         }
 
+        // 4. 3-Year Dividend Data
+        if (fundamentalData.annualDividends.isNotEmpty()) {
+            Dividend3YearCard(
+                dividends = fundamentalData.annualDividends,
+                currency = fundamentalData.currency,
+                isTwMarket = effectiveIsTw
+            )
+        } else {
+            EmptyFundamentalCard(
+                title = "近三年股利資料",
+                message = "近三年無股利發放紀錄"
+            )
+        }
+
         Text(
             text = if (effectiveIsTw) {
-                "資料來源：FinMind 公開財報／月營收資料（點擊或長按圖表可檢視各期數值）"
+                "資料來源：FinMind 公開財報／月營收／股利資料（點擊或長按圖表可檢視各期數值）"
             } else {
-                "資料來源：Yahoo Finance 公開財報資料（點擊或長按圖表可檢視各期數值）"
+                "資料來源：Yahoo Finance 公開財報與股利資料（點擊或長按圖表可檢視各期數值）"
             },
             fontSize = 11.sp,
             color = Color.Gray
@@ -195,26 +212,38 @@ private fun MonthlyRevenue3YearCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = "近三年月營收走勢圖 (1~12月)",
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     years.forEach { yr ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
                                     .background(yearColors[yr] ?: YearPaletteLatest)
                             )
-                            Text(text = "$yr", fontSize = 11.sp, color = Color.Gray)
+                            Text(
+                                text = "$yr",
+                                fontSize = 12.sp,
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
@@ -268,12 +297,12 @@ private fun MonthlyRevenue3YearCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onSizeChanged { if (it.width > 0) chartWidthPx = it.width.toFloat() }
-                    .pointerInput(Unit) {
+                    .pointerInput(revenues) {
                         detectTapGestures { offset ->
                             selectedMonth = mapXToMonth(offset.x, chartWidthPx)
                         }
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(revenues) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { offset ->
                                 selectedMonth = mapXToMonth(offset.x, chartWidthPx)
@@ -466,12 +495,12 @@ private fun MetricTrendCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onSizeChanged { if (it.width > 0) chartWidthPx = it.width.toFloat() }
-                    .pointerInput(Unit) {
+                    .pointerInput(points) {
                         detectTapGestures { offset ->
                             selectedIdx = mapXToIdx(offset.x, chartWidthPx, countState.value)
                         }
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(points) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { offset ->
                                 selectedIdx = mapXToIdx(offset.x, chartWidthPx, countState.value)
@@ -656,6 +685,327 @@ private fun EpsTrendCard(
                                     fontWeight = FontWeight.Bold,
                                     color = if (summary.totalEps >= 0.0) EpsPositiveColor else EpsNegativeColor
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Dividend3YearCard(
+    dividends: List<AnnualDividendSummary>,
+    currency: String,
+    isTwMarket: Boolean
+) {
+    val displayList = remember(dividends) { dividends.sortedByDescending { it.year }.take(3) }
+    val latestMultiYear = remember(displayList) { displayList.firstOrNull { it.payouts.size > 1 }?.year }
+    var expandedYears by remember(displayList) {
+        mutableStateOf(if (latestMultiYear != null) setOf(latestMultiYear) else emptySet())
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "近三年股利資料（年度累計）",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "單位：$currency / 股",
+                        fontSize = 11.sp,
+                        color = Color.Gray,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                if (displayList.any { it.payouts.size > 1 }) {
+                    Text(
+                        text = "下列數字為該年度所有配息加總，點擊年度可展開／收合單次除息明細",
+                        fontSize = 11.sp,
+                        color = Color.Gray
+                    )
+                }
+            }
+
+            // Table Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "年度",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.weight(1.25f)
+                )
+                if (isTwMarket) {
+                    Text(
+                        text = "現金累計",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "股票累計",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "年度合計",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Text(
+                        text = "配息次數",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "年度現金累計",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1.3f)
+                    )
+                }
+            }
+
+            displayList.forEachIndexed { idx, item ->
+                if (idx > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                }
+                val hasMultiPayouts = item.payouts.size > 1
+                val isExpanded = hasMultiPayouts && item.year in expandedYears
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .then(
+                                if (hasMultiPayouts) {
+                                    Modifier.clickable {
+                                        expandedYears = if (isExpanded) {
+                                            expandedYears - item.year
+                                        } else {
+                                            expandedYears + item.year
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1.25f)) {
+                            val arrow = when {
+                                !hasMultiPayouts -> ""
+                                isExpanded -> " ▴"
+                                else -> " ▾"
+                            }
+                            val countTag = if (isTwMarket && item.payoutCount > 1) " (${item.payoutCount}次)" else ""
+                            Text(
+                                text = "${item.year}$countTag$arrow",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (hasMultiPayouts) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            if (item.payouts.size == 1) {
+                                Text(
+                                    text = "除息 ${item.payouts.first().exDate}",
+                                    fontSize = 10.sp,
+                                    color = Color.Gray,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        if (isTwMarket) {
+                            Text(
+                                text = formatPriceText(item.cashDividend),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = YearPaletteLatest,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = formatPriceText(item.stockDividend),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (item.stockDividend > 0.0) YearPaletteMid else Color.Gray,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = formatPriceText(item.totalDividend),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = GrossMarginColor,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Text(
+                                text = "${item.payoutCount} 次",
+                                fontSize = 13.sp,
+                                color = Color.Gray,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "$${formatPriceText(item.cashDividend)}",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = GrossMarginColor,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.weight(1.3f)
+                            )
+                        }
+                    }
+
+                    // Per-payout breakdown for multi-payout years (e.g., 0050 semi-annual, 2330/US quarterly)
+                    if (isExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 6.dp, bottom = 2.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            item.payouts.forEachIndexed { pIdx, payout ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "第${pIdx + 1}次 · ${payout.exDate}",
+                                        fontSize = 11.sp,
+                                        color = Color.Gray,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.weight(1.25f)
+                                    )
+                                    if (isTwMarket) {
+                                        Text(
+                                            text = formatPriceText(payout.cashDividend),
+                                            fontSize = 11.sp,
+                                            color = YearPaletteLatest,
+                                            textAlign = TextAlign.End,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = formatPriceText(payout.stockDividend),
+                                            fontSize = 11.sp,
+                                            color = if (payout.stockDividend > 0.0) YearPaletteMid else Color.Gray,
+                                            textAlign = TextAlign.End,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = formatPriceText(payout.cashDividend + payout.stockDividend),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.End,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "除息",
+                                            fontSize = 11.sp,
+                                            color = Color.Gray,
+                                            textAlign = TextAlign.End,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "$${formatPriceText(payout.cashDividend)}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.End,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.weight(1.3f)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
