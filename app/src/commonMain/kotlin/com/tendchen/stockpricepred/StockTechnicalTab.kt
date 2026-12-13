@@ -34,7 +34,14 @@ private val Ma1Color = Color(0xFF1E88E5)
 private val Ma5Color = Color(0xFFFB8C00)
 private val Ma20Color = Color(0xFF8E24AA)
 private val RsiLineColor = Color(0xFF00897B)
+private val KdKColor = Color(0xFF1E88E5)
+private val KdDColor = Color(0xFFFB8C00)
 private val CrosshairColor = Color(0xFF546E7A)
+
+private enum class TechnicalOscillator {
+    RSI,
+    KD
+}
 
 @Composable
 fun TechnicalTabContent(
@@ -81,6 +88,7 @@ fun TechnicalTabContent(
 
     var selectedIndex by remember(technicalData.symbol) { mutableStateOf<Int?>(null) }
     var isDraggingCrosshair by remember(technicalData.symbol) { mutableStateOf(false) }
+    var selectedOscillator by remember(technicalData.symbol) { mutableStateOf(TechnicalOscillator.RSI) }
     var chartAreaWidthPx by remember { mutableStateOf(1f) }
 
     val activeIndex = (selectedIndex ?: (visiblePoints.size - 1)).coerceIn(0, (visiblePoints.size - 1).coerceAtLeast(0))
@@ -143,7 +151,8 @@ fun TechnicalTabContent(
             point = activePoint,
             isSelected = selectedIndex != null,
             isDragging = isDraggingCrosshair,
-            isTwMarket = effectiveIsTw
+            isTwMarket = effectiveIsTw,
+            oscillator = selectedOscillator
         )
 
         // Interactive Synchronized 3-Panel Chart Card
@@ -202,9 +211,11 @@ fun TechnicalTabContent(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
-                // Panel 3: RSI (14)
-                RsiChartSection(
+                // Panel 3: RSI (14) / KD (9,3,3)
+                OscillatorChartSection(
                     points = visiblePoints,
+                    oscillator = selectedOscillator,
+                    onSelectOscillator = { selectedOscillator = it },
                     highlightIndex = if (selectedIndex != null) activeIndex else null
                 )
 
@@ -233,7 +244,7 @@ fun TechnicalTabContent(
                 }
 
                 Text(
-                    text = "提示：長按圖表並左右移動可選取日期查看當日日／周／月均值、成交量與 RSI",
+                    text = "提示：點擊或長按並左右移動圖表可選取日期查看開高低收、均線、成交量與 RSI／KD",
                     fontSize = 11.sp,
                     color = Color.Gray
                 )
@@ -247,7 +258,8 @@ private fun TechnicalReadoutCard(
     point: TechnicalPoint,
     isSelected: Boolean,
     isDragging: Boolean,
-    isTwMarket: Boolean
+    isTwMarket: Boolean,
+    oscillator: TechnicalOscillator
 ) {
     val unitLabel = if (isTwMarket) "張" else "股"
     val rsiValue = point.rsi14
@@ -351,7 +363,7 @@ private fun TechnicalReadoutCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
 
-            // Row 2: Volume & RSI
+            // Row 2: Volume & RSI / KD
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -362,13 +374,30 @@ private fun TechnicalReadoutCard(
                     value = "${formatCompactVolume(point.volume, isTwMarket)} $unitLabel",
                     modifier = Modifier.weight(1.2f)
                 )
-                MetricValueItem(
-                    dotColor = rsiColor,
-                    label = "RSI (14)",
-                    value = rsiValue?.let { formatOneDecimal(it) } ?: "-",
-                    valueColor = rsiColor,
-                    modifier = Modifier.weight(1f)
-                )
+                if (oscillator == TechnicalOscillator.RSI) {
+                    MetricValueItem(
+                        dotColor = rsiColor,
+                        label = "RSI (14)",
+                        value = rsiValue?.let { formatOneDecimal(it) } ?: "-",
+                        valueColor = rsiColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    MetricValueItem(
+                        dotColor = KdKColor,
+                        label = "K (9)",
+                        value = point.k9?.let { formatOneDecimal(it) } ?: "-",
+                        valueColor = KdKColor,
+                        modifier = Modifier.weight(0.75f)
+                    )
+                    MetricValueItem(
+                        dotColor = KdDColor,
+                        label = "D (9)",
+                        value = point.d9?.let { formatOneDecimal(it) } ?: "-",
+                        valueColor = KdDColor,
+                        modifier = Modifier.weight(0.75f)
+                    )
+                }
             }
         }
     }
@@ -626,8 +655,10 @@ private fun VolumeChartSection(
 }
 
 @Composable
-private fun RsiChartSection(
+private fun OscillatorChartSection(
     points: List<TechnicalPoint>,
+    oscillator: TechnicalOscillator,
+    onSelectOscillator: (TechnicalOscillator) -> Unit,
     highlightIndex: Int?
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -636,12 +667,41 @@ private fun RsiChartSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("RSI (14)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            // Compact RSI / KD toggle pills
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OscillatorTogglePill(
+                    label = "RSI (14)",
+                    selected = oscillator == TechnicalOscillator.RSI,
+                    onClick = { onSelectOscillator(TechnicalOscillator.RSI) }
+                )
+                OscillatorTogglePill(
+                    label = "KD (9,3,3)",
+                    selected = oscillator == TechnicalOscillator.KD,
+                    onClick = { onSelectOscillator(TechnicalOscillator.KD) }
+                )
+            }
+
             Text(
-                text = "超買 70 / 超賣 30",
+                text = if (oscillator == TechnicalOscillator.RSI) "超買 70 / 超賣 30" else "超買 80 / 超賣 20",
                 fontSize = 11.sp,
-                color = Color.Gray
+                color = Color.Gray,
+                maxLines = 1,
+                softWrap = false
             )
+        }
+
+        if (oscillator == TechnicalOscillator.KD) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LegendDot("K(9)", KdKColor)
+                LegendDot("D(9)", KdDColor)
+            }
         }
 
         Canvas(
@@ -656,25 +716,33 @@ private fun RsiChartSection(
             val count = points.size
 
             fun xOf(i: Int): Float = if (count <= 1) w / 2f else padX + (i.toFloat() / (count - 1)) * usableW
-            fun yOf(rsi: Double): Float = (h - (rsi.coerceIn(0.0, 100.0) / 100.0).toFloat() * h).coerceIn(0f, h)
+            fun yOf(v: Double): Float = (h - (v.coerceIn(0.0, 100.0) / 100.0).toFloat() * h).coerceIn(0f, h)
 
-            val y70 = yOf(70.0)
-            val y50 = yOf(50.0)
-            val y30 = yOf(30.0)
+            val upperLevel = if (oscillator == TechnicalOscillator.RSI) 70.0 else 80.0
+            val lowerLevel = if (oscillator == TechnicalOscillator.RSI) 30.0 else 20.0
+            val yUpper = yOf(upperLevel)
+            val yMid = yOf(50.0)
+            val yLower = yOf(lowerLevel)
 
-            // Shaded neutral band 30..70
+            // Shaded neutral band (30..70 for RSI, 20..80 for KD)
+            val bandColor = if (oscillator == TechnicalOscillator.RSI) RsiLineColor else KdKColor
             drawRect(
-                color = RsiLineColor.copy(alpha = 0.07f),
-                topLeft = Offset(padX, y70),
-                size = Size(usableW, y30 - y70)
+                color = bandColor.copy(alpha = 0.07f),
+                topLeft = Offset(padX, yUpper),
+                size = Size(usableW, yLower - yUpper)
             )
 
             val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-            drawLine(Color(0xFFE53935).copy(alpha = 0.55f), Offset(padX, y70), Offset(w - padX, y70), 1.dp.toPx(), pathEffect = dash)
-            drawLine(Color.Gray.copy(alpha = 0.25f), Offset(padX, y50), Offset(w - padX, y50), 1.dp.toPx(), pathEffect = dash)
-            drawLine(Color(0xFF43A047).copy(alpha = 0.55f), Offset(padX, y30), Offset(w - padX, y30), 1.dp.toPx(), pathEffect = dash)
+            drawLine(Color(0xFFE53935).copy(alpha = 0.55f), Offset(padX, yUpper), Offset(w - padX, yUpper), 1.dp.toPx(), pathEffect = dash)
+            drawLine(Color.Gray.copy(alpha = 0.25f), Offset(padX, yMid), Offset(w - padX, yMid), 1.dp.toPx(), pathEffect = dash)
+            drawLine(Color(0xFF43A047).copy(alpha = 0.55f), Offset(padX, yLower), Offset(w - padX, yLower), 1.dp.toPx(), pathEffect = dash)
 
-            drawSeriesPath(points.map { it.rsi14 }, RsiLineColor, 2.dp.toPx(), ::xOf, ::yOf)
+            if (oscillator == TechnicalOscillator.RSI) {
+                drawSeriesPath(points.map { it.rsi14 }, RsiLineColor, 2.dp.toPx(), ::xOf, ::yOf)
+            } else {
+                drawSeriesPath(points.map { it.d9 }, KdDColor, 1.8.dp.toPx(), ::xOf, ::yOf)
+                drawSeriesPath(points.map { it.k9 }, KdKColor, 2.dp.toPx(), ::xOf, ::yOf)
+            }
 
             if (highlightIndex != null && highlightIndex in points.indices) {
                 val cx = xOf(highlightIndex)
@@ -685,12 +753,47 @@ private fun RsiChartSection(
                     strokeWidth = 1.2.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
                 )
-                points[highlightIndex].rsi14?.let { r ->
-                    drawCircle(Color.White, radius = 5.dp.toPx(), center = Offset(cx, yOf(r)))
-                    drawCircle(RsiLineColor, radius = 3.6.dp.toPx(), center = Offset(cx, yOf(r)))
+                val pt = points[highlightIndex]
+                if (oscillator == TechnicalOscillator.RSI) {
+                    pt.rsi14?.let { r ->
+                        drawCircle(Color.White, radius = 5.dp.toPx(), center = Offset(cx, yOf(r)))
+                        drawCircle(RsiLineColor, radius = 3.6.dp.toPx(), center = Offset(cx, yOf(r)))
+                    }
+                } else {
+                    pt.d9?.let { d ->
+                        drawCircle(Color.White, radius = 4.6.dp.toPx(), center = Offset(cx, yOf(d)))
+                        drawCircle(KdDColor, radius = 3.4.dp.toPx(), center = Offset(cx, yOf(d)))
+                    }
+                    pt.k9?.let { k ->
+                        drawCircle(Color.White, radius = 5.dp.toPx(), center = Offset(cx, yOf(k)))
+                        drawCircle(KdKColor, radius = 3.6.dp.toPx(), center = Offset(cx, yOf(k)))
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OscillatorTogglePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
     }
 }
 

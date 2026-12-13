@@ -57,7 +57,9 @@ data class TechnicalPoint(
     val isUp: Boolean,
     val open: Double = close,
     val high: Double = close,
-    val low: Double = close
+    val low: Double = close,
+    val k9: Double? = null,  // 9日 KD 指標 K 值 (0~100)
+    val d9: Double? = null   // 9日 KD 指標 D 值 (0~100)
 )
 
 data class TechnicalData(

@@ -1498,6 +1498,21 @@ private data class TwRealtimeQuote(
         val ma5 = arrayOfNulls<Double>(n)
         val ma20 = arrayOfNulls<Double>(n)
         val rsi14 = arrayOfNulls<Double>(n)
+        val k9 = arrayOfNulls<Double>(n)
+        val d9 = arrayOfNulls<Double>(n)
+
+        val safeOpens = DoubleArray(n)
+        val safeHighs = DoubleArray(n)
+        val safeLows = DoubleArray(n)
+        for (i in 0 until n) {
+            val c = closes[i]
+            val o = opens.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: c
+            val h = highs.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: c
+            val l = lows.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: c
+            safeOpens[i] = o
+            safeHighs[i] = maxOf(h, o, c)
+            safeLows[i] = minOf(l, o, c)
+        }
 
         var sum5 = 0.0
         var sum20 = 0.0
@@ -1540,6 +1555,29 @@ private data class TwRealtimeQuote(
             }
         }
 
+        // Standard 9-day Stochastic KD (9, 3, 3): K = 2/3*prevK + 1/3*RSV, D = 2/3*prevD + 1/3*K
+        val kdPeriod = 9
+        if (n >= kdPeriod) {
+            var prevK = 50.0
+            var prevD = 50.0
+            for (i in (kdPeriod - 1) until n) {
+                var highest = safeHighs[i]
+                var lowest = safeLows[i]
+                for (j in (i - kdPeriod + 1) until i) {
+                    if (safeHighs[j] > highest) highest = safeHighs[j]
+                    if (safeLows[j] < lowest) lowest = safeLows[j]
+                }
+                val range = highest - lowest
+                val rsv = if (range <= 1e-9) 50.0 else ((closes[i] - lowest) / range * 100.0).coerceIn(0.0, 100.0)
+                val currK = ((2.0 / 3.0) * prevK + (1.0 / 3.0) * rsv).coerceIn(0.0, 100.0)
+                val currD = ((2.0 / 3.0) * prevD + (1.0 / 3.0) * currK).coerceIn(0.0, 100.0)
+                k9[i] = currK
+                d9[i] = currD
+                prevK = currK
+                prevD = currD
+            }
+        }
+
         return (0 until n).map { i ->
             val rawVol = if (i < volumes.size) volumes[i].coerceAtLeast(0.0) else 0.0
             val displayVol = if (isTwMarket) {
@@ -1551,24 +1589,20 @@ private data class TwRealtimeQuote(
             } else {
                 round(rawVol)
             }
-            val closeVal = closes[i]
-            val openVal = opens.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: closeVal
-            val rawHigh = highs.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: closeVal
-            val rawLow = lows.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: closeVal
-            val highVal = maxOf(rawHigh, openVal, closeVal)
-            val lowVal = minOf(rawLow, openVal, closeVal)
 
             TechnicalPoint(
                 date = formatEpochSecToDate(timestamps[i], tzOffsetSec),
-                close = closeVal,
+                close = closes[i],
                 ma5 = ma5[i],
                 ma20 = ma20[i],
                 volume = displayVol,
                 rsi14 = rsi14[i],
                 isUp = i == 0 || closes[i] >= closes[i - 1],
-                open = openVal,
-                high = highVal,
-                low = lowVal
+                open = safeOpens[i],
+                high = safeHighs[i],
+                low = safeLows[i],
+                k9 = k9[i],
+                d9 = d9[i]
             )
         }
     }
@@ -1673,7 +1707,7 @@ private data class TwRealtimeQuote(
         }
         if (byYearMonth.isEmpty()) return emptyList()
 
-        val recentYears = byYearMonth.keys.map { it.first }.distinct().sorted().takeLast(3).toSet()
+        val recentYears = byYearMonth.keys.map { it.first }.distinct().sorted().takeLast(5).toSet()
         return byYearMonth.entries
             .filter { it.key.first in recentYears }
             .map { MonthlyRevenuePoint(year = it.key.first, month = it.key.second, revenue = it.value) }
@@ -1711,7 +1745,7 @@ private data class TwRealtimeQuote(
             .mapNotNull { it.take(4).toIntOrNull() }
             .distinct()
             .sorted()
-            .takeLast(3)
+            .takeLast(5)
             .toSet()
 
         val quarterlyRevs = mutableListOf<FundamentalMetricPoint>()
@@ -1803,7 +1837,7 @@ private data class TwRealtimeQuote(
                 FundamentalMetricPoint(label = formatQuarterLabel(date), periodDate = date, value = value)
             }
         } else {
-            aRev.entries.sortedBy { it.key }.takeLast(3).map { (date, value) ->
+            aRev.entries.sortedBy { it.key }.takeLast(5).map { (date, value) ->
                 FundamentalMetricPoint(label = date.take(4), periodDate = date, value = value)
             }
         }
@@ -1814,7 +1848,7 @@ private data class TwRealtimeQuote(
             if (rev <= 0.0) return@mapNotNull null
             FundamentalMetricPoint(label = formatQuarterLabel(date), periodDate = date, value = (gp / rev) * 100.0)
         }
-        val aMargins = aGp.keys.intersect(aRev.keys).sorted().takeLast(3).mapNotNull { date ->
+        val aMargins = aGp.keys.intersect(aRev.keys).sorted().takeLast(5).mapNotNull { date ->
             val rev = aRev[date] ?: return@mapNotNull null
             val gp = aGp[date] ?: return@mapNotNull null
             if (rev <= 0.0) return@mapNotNull null
@@ -1828,7 +1862,7 @@ private data class TwRealtimeQuote(
             if (sh <= 0.0) return@mapNotNull null
             FundamentalMetricPoint(label = formatQuarterLabel(date), periodDate = date, value = ni / sh)
         }
-        val aEps = aNi.keys.intersect(aShares.keys).sorted().takeLast(3).mapNotNull { date ->
+        val aEps = aNi.keys.intersect(aShares.keys).sorted().takeLast(5).mapNotNull { date ->
             val ni = aNi[date] ?: return@mapNotNull null
             val sh = aShares[date] ?: return@mapNotNull null
             if (sh <= 0.0) return@mapNotNull null
@@ -1893,7 +1927,7 @@ private data class TwRealtimeQuote(
 
         return byYear.entries
             .sortedBy { it.key }
-            .takeLast(3)
+            .takeLast(5)
             .map { (yr, acc) ->
                 val sortedPayouts = acc.payouts.sortedBy { it.exDate }
                 AnnualDividendSummary(
@@ -1938,7 +1972,7 @@ private data class TwRealtimeQuote(
 
         return byYear.entries
             .sortedBy { it.key }
-            .takeLast(3)
+            .takeLast(5)
             .map { (yr, acc) ->
                 val sortedPayouts = acc.payouts.sortedBy { it.exDate }
                 AnnualDividendSummary(
@@ -1955,7 +1989,7 @@ private data class TwRealtimeQuote(
         val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
         val nowSec = currentEpochSeconds()
         val currentYear = formatEpochSecToDate(nowSec, 28800L).take(4).toIntOrNull() ?: 2026
-        val startDate = "${currentYear - 3}-01-01"
+        val startDate = "${currentYear - 5}-01-01"
         val yahooTypes = listOf(
             "quarterlyOperatingRevenue",
             "annualOperatingRevenue",
@@ -2004,8 +2038,8 @@ private data class TwRealtimeQuote(
                 // Fallback to Yahoo fundamentals-timeseries if FinMind financial statements unavailable
                 if (metrics.grossMargins.isEmpty() && metrics.epsSeries.isEmpty()) {
                     try {
-                        val fourYearsAgo = nowSec - (4L * 365L * 86400L)
-                        val yStr = api.getYahooFundamentals(symbol, yahooTypes, fourYearsAgo, nowSec)
+                        val sixYearsAgo = nowSec - (6L * 365L * 86400L)
+                        val yStr = api.getYahooFundamentals(symbol, yahooTypes, sixYearsAgo, nowSec)
                         metrics = parseYahooFundamentals(yStr, isTwMarket = true)
                     } catch (e: CancellationException) {
                         throw e
@@ -2017,7 +2051,7 @@ private data class TwRealtimeQuote(
                 // Fallback to Yahoo chart dividends if FinMind dividend data unavailable
                 if (dividends.isEmpty()) {
                     try {
-                        val divStr = api.getChartWithDividends(symbol, range = "5y", interval = "1d")
+                        val divStr = api.getChartWithDividends(symbol, range = "10y", interval = "1d")
                         dividends = parseYahooDividends(divStr, defaultTzOffsetSec = 28800L)
                     } catch (e: CancellationException) {
                         throw e
@@ -2044,9 +2078,9 @@ private data class TwRealtimeQuote(
                     errorMessage = if (!hasAny) "目前查無此標的之基本面財報資料" else null
                 )
             } else {
-                val fourYearsAgo = nowSec - (4L * 365L * 86400L)
+                val sixYearsAgo = nowSec - (6L * 365L * 86400L)
                 val metrics = try {
-                    val yStr = api.getYahooFundamentals(symbol, yahooTypes, fourYearsAgo, nowSec)
+                    val yStr = api.getYahooFundamentals(symbol, yahooTypes, sixYearsAgo, nowSec)
                     parseYahooFundamentals(yStr, isTwMarket = false)
                 } catch (e: CancellationException) {
                     throw e
@@ -2055,7 +2089,7 @@ private data class TwRealtimeQuote(
                 }
 
                 val dividends = try {
-                    val divStr = api.getChartWithDividends(symbol, range = "5y", interval = "1d")
+                    val divStr = api.getChartWithDividends(symbol, range = "10y", interval = "1d")
                     parseYahooDividends(divStr, defaultTzOffsetSec = -18000L)
                 } catch (e: CancellationException) {
                     throw e

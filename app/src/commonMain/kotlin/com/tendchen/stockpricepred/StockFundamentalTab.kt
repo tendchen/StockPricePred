@@ -5,7 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -28,7 +30,13 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val YearPaletteOldest = Color(0xFF90A4AE)
+private val YearPalette5 = listOf(
+    Color(0xFF90A4AE), // oldest
+    Color(0xFF8E24AA),
+    Color(0xFF00897B),
+    Color(0xFFFB8C00),
+    Color(0xFF1E88E5)  // latest
+)
 private val YearPaletteMid = Color(0xFFFB8C00)
 private val YearPaletteLatest = Color(0xFF1E88E5)
 private val GrossMarginColor = Color(0xFF00897B)
@@ -83,15 +91,15 @@ fun FundamentalTabContent(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // 1. Revenue Chart: 3-Year Monthly (1~12月) for TW, or Quarterly Revenue for US
+        // 1. Revenue Chart: 5-Year Monthly (1~12月) for TW, or Quarterly Revenue for US
         if (fundamentalData.monthlyRevenues.isNotEmpty()) {
-            MonthlyRevenue3YearCard(
+            MonthlyRevenue5YearCard(
                 revenues = fundamentalData.monthlyRevenues,
                 currency = fundamentalData.currency
             )
         } else if (fundamentalData.quarterlyRevenues.isNotEmpty()) {
             MetricTrendCard(
-                title = if (effectiveIsTw) "近三年季營收走勢圖" else "營收走勢圖（季報）",
+                title = if (effectiveIsTw) "近五年季營收走勢圖" else "營收走勢圖（季報）",
                 subtitle = if (!effectiveIsTw) "美股採季報制" else null,
                 points = fundamentalData.quarterlyRevenues,
                 lineColor = YearPaletteLatest,
@@ -100,7 +108,7 @@ fun FundamentalTabContent(
             )
         } else {
             EmptyFundamentalCard(
-                title = "近三年月營收走勢圖 (1~12月)",
+                title = "近五年月營收走勢圖 (1~12月)",
                 message = "目前無月營收資料"
             )
         }
@@ -108,7 +116,7 @@ fun FundamentalTabContent(
         // 2. Gross Margin Chart (%)
         if (fundamentalData.grossMargins.isNotEmpty()) {
             MetricTrendCard(
-                title = "近三年毛利率走勢圖 (%)",
+                title = "近五年毛利率走勢圖 (%)",
                 subtitle = "逐季毛利率",
                 points = fundamentalData.grossMargins,
                 lineColor = GrossMarginColor,
@@ -117,12 +125,12 @@ fun FundamentalTabContent(
             )
         } else {
             EmptyFundamentalCard(
-                title = "近三年毛利率走勢圖 (%)",
+                title = "近五年毛利率走勢圖 (%)",
                 message = "目前無毛利率資料"
             )
         }
 
-        // 3. EPS Chart + 3-Year Annual Summary
+        // 3. EPS Chart + 5-Year Annual Summary
         if (fundamentalData.epsSeries.isNotEmpty() || fundamentalData.annualEpsSummaries.isNotEmpty()) {
             EpsTrendCard(
                 epsSeries = fundamentalData.epsSeries,
@@ -131,22 +139,22 @@ fun FundamentalTabContent(
             )
         } else {
             EmptyFundamentalCard(
-                title = "近三年 EPS 走勢圖",
+                title = "近五年 EPS 走勢圖",
                 message = "目前無 EPS 資料"
             )
         }
 
-        // 4. 3-Year Dividend Data
+        // 4. 5-Year Dividend Data
         if (fundamentalData.annualDividends.isNotEmpty()) {
-            Dividend3YearCard(
+            Dividend5YearCard(
                 dividends = fundamentalData.annualDividends,
                 currency = fundamentalData.currency,
                 isTwMarket = effectiveIsTw
             )
         } else {
             EmptyFundamentalCard(
-                title = "近三年股利資料",
-                message = "近三年無股利發放紀錄"
+                title = "近五年股利資料",
+                message = "近五年無股利發放紀錄"
             )
         }
 
@@ -163,21 +171,14 @@ fun FundamentalTabContent(
 }
 
 @Composable
-private fun MonthlyRevenue3YearCard(
+private fun MonthlyRevenue5YearCard(
     revenues: List<MonthlyRevenuePoint>,
     currency: String
 ) {
-    val years = remember(revenues) { revenues.map { it.year }.distinct().sorted().takeLast(3) }
+    val years = remember(revenues) { revenues.map { it.year }.distinct().sorted().takeLast(5) }
     val yearColors = remember(years) {
-        when (years.size) {
-            1 -> mapOf(years[0] to YearPaletteLatest)
-            2 -> mapOf(years[0] to YearPaletteMid, years[1] to YearPaletteLatest)
-            else -> mapOf(
-                years[0] to YearPaletteOldest,
-                years[1] to YearPaletteMid,
-                years[2] to YearPaletteLatest
-            )
-        }
+        val palette = YearPalette5.takeLast(years.size)
+        years.mapIndexed { idx, yr -> yr to (palette.getOrNull(idx) ?: YearPaletteLatest) }.toMap()
     }
     val byYearMonth = remember(revenues) {
         revenues.associateBy { it.year to it.month }
@@ -217,13 +218,16 @@ private fun MonthlyRevenue3YearCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "近三年月營收走勢圖 (1~12月)",
+                    text = "近五年月營收走勢圖 (1~12月)",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     years.forEach { yr ->
@@ -249,7 +253,7 @@ private fun MonthlyRevenue3YearCard(
                 }
             }
 
-            // Selected Month Comparison Readout
+            // Selected Month Comparison Readout (3 items per row so 5 years never wrap)
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -257,7 +261,7 @@ private fun MonthlyRevenue3YearCard(
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = "${selectedMonth}月營收比較",
@@ -265,27 +269,44 @@ private fun MonthlyRevenue3YearCard(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        years.forEach { yr ->
-                            val value = byYearMonth[yr to selectedMonth]?.revenue
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(yearColors[yr] ?: YearPaletteLatest)
+                    val yearRows = remember(years) { years.chunked(3) }
+                    yearRows.forEach { rowYears ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowYears.forEach { yr ->
+                                val value = byYearMonth[yr to selectedMonth]?.revenue
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(yearColors[yr] ?: YearPaletteLatest)
+                                        )
+                                        Text(
+                                            text = "${yr}年",
+                                            fontSize = 11.sp,
+                                            color = Color.Gray,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Text(
+                                        text = value?.let { formatRevenueValue(it, currency) } ?: "-",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
-                                    Text("${yr}年", fontSize = 11.sp, color = Color.Gray)
                                 }
-                                Text(
-                                    text = value?.let { formatRevenueValue(it, currency) } ?: "-",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                            }
+                            repeat(3 - rowYears.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -640,7 +661,7 @@ private fun EpsTrendCard(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (epsSeries.isNotEmpty()) {
             MetricTrendCard(
-                title = "近三年 EPS 走勢圖",
+                title = "近五年 EPS 走勢圖",
                 subtitle = "單位：$currency / 股",
                 points = epsSeries,
                 lineColor = EpsPositiveColor,
@@ -650,6 +671,7 @@ private fun EpsTrendCard(
         }
 
         if (annualSummaries.isNotEmpty()) {
+            val summaryRows = remember(annualSummaries) { annualSummaries.takeLast(5).chunked(3) }
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -659,32 +681,41 @@ private fun EpsTrendCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "近三年年度 EPS 累計",
+                        text = "近五年年度 EPS 累計",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        annualSummaries.takeLast(3).forEach { summary ->
-                            val sub = if (summary.quarterCount < 4) "(${summary.quarterCount}季)" else "(全年)"
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${summary.year} $sub",
-                                    fontSize = 11.sp,
-                                    color = Color.Gray
-                                )
-                                Text(
-                                    text = formatPriceText(summary.totalEps),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (summary.totalEps >= 0.0) EpsPositiveColor else EpsNegativeColor
-                                )
+                    summaryRows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { summary ->
+                                val sub = if (summary.quarterCount < 4) "(${summary.quarterCount}季)" else "(全年)"
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${summary.year} $sub",
+                                        fontSize = 11.sp,
+                                        color = Color.Gray,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Text(
+                                        text = formatPriceText(summary.totalEps),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (summary.totalEps >= 0.0) EpsPositiveColor else EpsNegativeColor,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            repeat(3 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -695,12 +726,12 @@ private fun EpsTrendCard(
 }
 
 @Composable
-private fun Dividend3YearCard(
+private fun Dividend5YearCard(
     dividends: List<AnnualDividendSummary>,
     currency: String,
     isTwMarket: Boolean
 ) {
-    val displayList = remember(dividends) { dividends.sortedByDescending { it.year }.take(3) }
+    val displayList = remember(dividends) { dividends.sortedByDescending { it.year }.take(5) }
     val latestMultiYear = remember(displayList) { displayList.firstOrNull { it.payouts.size > 1 }?.year }
     var expandedYears by remember(displayList) {
         mutableStateOf(if (latestMultiYear != null) setOf(latestMultiYear) else emptySet())
@@ -727,7 +758,7 @@ private fun Dividend3YearCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "近三年股利資料（年度累計）",
+                        text = "近五年股利資料（年度累計）",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
