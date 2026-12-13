@@ -255,7 +255,14 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                             }
                             viewModel.search(it)
                         },
-                        label = { Text(if (isTwMarket) "搜尋" else "Search", maxLines = 1, softWrap = false) },
+                        label = {
+                            Text(
+                                text = if (isTwMarket) "搜尋" else "Search",
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .onPreviewKeyEvent { keyEvent ->
@@ -285,8 +292,8 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                             focusedContainerColor = MaterialTheme.colorScheme.surface,
                             unfocusedContainerColor = MaterialTheme.colorScheme.surface
                         ),
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
                                 IconButton(onClick = {
                                     searchQuery = ""
                                     expanded = false
@@ -296,6 +303,8 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                     Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(15.dp))
                                 }
                             }
+                        } else {
+                            null
                         }
                     )
 
@@ -344,8 +353,10 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 Button(
                     onClick = { submitFirstSearchMatch() },
                     enabled = searchQuery.isNotBlank(),
-                    modifier = Modifier.height(44.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    modifier = Modifier
+                        .height(44.dp)
+                        .width(48.dp),
+                    contentPadding = PaddingValues(0.dp)
                 ) {
                     Text(
                         text = if (isTwMarket) "加入" else "Add",
@@ -358,7 +369,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
 
                 Spacer(modifier = Modifier.width(2.dp))
 
-                IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.size(34.dp)) {
                     Icon(
                         imageVector = Icons.Default.Settings,
                         contentDescription = if (isTwMarket) "設定" else "Settings",
@@ -372,7 +383,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                         viewModel.refreshVisitStats()
                         showInfoScreen = true
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Info,
@@ -898,7 +909,6 @@ fun StockItem(
                             }
 
                             val prefix = when (strategy) {
-                                0 -> "Trend "
                                 2 -> "BB "
                                 3 -> "MA48 "
                                 4 -> "Align "
