@@ -8,7 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -169,9 +169,18 @@ fun StockDetailScreen(
                                 referencePrice = referencePrice,
                                 isLoading = detail?.isLoading == true
                             )
+
+                            // 3. TW Intraday Price-Volume Distribution (分價量表) - Only for TW Market
+                            TwPriceVolumeCard(
+                                symbol = symbol,
+                                priceVolumes = detail?.priceVolumes.orEmpty(),
+                                currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
+                                referencePrice = referencePrice,
+                                isLoading = detail?.isLoading == true
+                            )
                         }
 
-                        // 3. Last 10 Trades (前十筆成交明細)
+                        // 4. Last 10 Trades (前十筆成交明細)
                         RecentTradesCard(
                             trades = detail?.recentTrades.orEmpty(),
                             referencePrice = referencePrice,
@@ -473,6 +482,249 @@ private fun TwOrderBookCard(
             }
         }
     }
+}
+
+@Composable
+private fun TwPriceVolumeCard(
+    symbol: String,
+    priceVolumes: List<PriceVolumeLevel>,
+    currentPrice: Double?,
+    referencePrice: Double?,
+    isLoading: Boolean
+) {
+    var expanded by remember(symbol) { mutableStateOf(false) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val totalVol = priceVolumes.sumOf { it.volumeLots }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "分價量表",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (totalVol > 0L) "總量：${formatWithCommas(totalVol)} 張" else "單位：張",
+                    fontSize = 12.sp,
+                    color = Color.Gray
+                )
+            }
+
+            if (isLoading && priceVolumes.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                }
+            } else if (priceVolumes.isEmpty()) {
+                Text(
+                    text = "目前無分價量表資料",
+                    fontSize = 13.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            } else {
+                val maxLevel = priceVolumes.maxByOrNull { it.volumeLots }!!
+                val maxVol = maxLevel.volumeLots.coerceAtLeast(1L)
+                val safeTotal = totalVol.coerceAtLeast(1L)
+                val maxPct = (maxLevel.volumeLots.toDouble() / safeTotal.toDouble()) * 100.0
+
+                // Highlight max-volume price (POC / 最大量價位)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "最大量價位",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${maxLevel.priceLabel}（${formatWithCommas(maxLevel.volumeLots)} 張 · ${formatPercentText(maxPct)}）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = priceColorAgainstRef(maxLevel.price, referencePrice, isTwMarket = true)
+                    )
+                }
+
+                // Column Headers
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "價位",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        modifier = Modifier.weight(0.95f)
+                    )
+                    Text(
+                        text = "成交量（張）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        modifier = Modifier.weight(1.65f)
+                    )
+                    Text(
+                        text = "佔比",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.Gray,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(0.65f)
+                    )
+                }
+
+                val defaultLimit = 15
+                val displayedLevels = if (expanded || priceVolumes.size <= defaultLimit) {
+                    priceVolumes
+                } else {
+                    val anchorIdx = currentPrice?.let { cur ->
+                        priceVolumes.indexOfFirst { abs(it.price - cur) < 0.001 }.takeIf { it >= 0 }
+                    } ?: priceVolumes.indexOf(maxLevel).coerceAtLeast(0)
+                    val half = defaultLimit / 2
+                    val maxStart = (priceVolumes.size - defaultLimit).coerceAtLeast(0)
+                    val startIdx = (anchorIdx - half).coerceIn(0, maxStart)
+                    priceVolumes.subList(startIdx, (startIdx + defaultLimit).coerceAtMost(priceVolumes.size))
+                }
+
+                displayedLevels.forEach { level ->
+                    val isCurrent = currentPrice != null && abs(level.price - currentPrice) < 0.001
+                    val isMax = level.price == maxLevel.price && level.volumeLots == maxLevel.volumeLots
+                    val barFraction = (level.volumeLots.toFloat() / maxVol.toFloat()).coerceIn(0.03f, 1f)
+                    val pct = (level.volumeLots.toDouble() / safeTotal.toDouble()) * 100.0
+                    val priceColor = priceColorAgainstRef(level.price, referencePrice, isTwMarket = true)
+                    val baseBarColor = when {
+                        referencePrice != null && referencePrice > 0.0 && level.price - referencePrice > 0.0001 -> Color(0xFFE53935)
+                        referencePrice != null && referencePrice > 0.0 && level.price - referencePrice < -0.0001 -> Color(0xFF43A047)
+                        else -> Color(0xFF1E88E5)
+                    }
+                    val rowBg = if (isCurrent) {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                    } else {
+                        Color.Transparent
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(rowBg, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(0.95f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = level.priceLabel,
+                                fontSize = 13.sp,
+                                fontWeight = if (isCurrent || isMax) FontWeight.Bold else FontWeight.SemiBold,
+                                color = priceColor
+                            )
+                            if (isCurrent) {
+                                Text(
+                                    text = "現",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier
+                                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(3.dp))
+                                        .padding(horizontal = 3.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1.65f)
+                                .height(24.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(barFraction)
+                                    .background(baseBarColor.copy(alpha = if (isMax) 0.32f else 0.18f))
+                            )
+                            Text(
+                                text = formatWithCommas(level.volumeLots),
+                                fontSize = 12.sp,
+                                fontWeight = if (isMax) FontWeight.Bold else FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 6.dp)
+                            )
+                        }
+
+                        Text(
+                            text = formatPercentText(pct),
+                            fontSize = 12.sp,
+                            fontWeight = if (isMax) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isMax) priceColor else Color.Gray,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(0.65f)
+                        )
+                    }
+                }
+
+                if (priceVolumes.size > defaultLimit) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        TextButton(
+                            onClick = { expanded = !expanded },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (expanded) "收合顯示" else "展開全部（共 ${priceVolumes.size} 檔）",
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "資料來源：Yahoo 奇摩股市當日分價量表（單位：張）",
+                    fontSize = 11.sp,
+                    color = Color.Gray,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun formatPercentText(percent: Double): String {
+    val tenths = (percent.coerceAtLeast(0.0) * 10.0).roundToLong()
+    return "${tenths / 10}.${tenths % 10}%"
 }
 
 @Composable

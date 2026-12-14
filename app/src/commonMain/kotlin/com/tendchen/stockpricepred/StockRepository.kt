@@ -1438,6 +1438,27 @@ private data class TwRealtimeQuote(
         return result
     }
 
+    internal fun parseTwPriceVolumes(jsonStr: String): List<PriceVolumeLevel> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val arr = root["priceByVolumes"]?.jsonArray ?: return emptyList()
+        return arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val rawPriceStr = obj["price"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val price = rawPriceStr.toDoubleOrNull() ?: return@mapNotNull null
+            val volLots = obj["volumeK"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.replace(",", "")
+                ?.toDoubleOrNull()
+                ?.roundToLong()
+                ?: return@mapNotNull null
+            if (price <= 0.0 || volLots <= 0L) return@mapNotNull null
+            PriceVolumeLevel(
+                price = price,
+                priceLabel = rawPriceStr.ifBlank { formatDetailPrice(price) },
+                volumeLots = volLots
+            )
+        }.sortedByDescending { it.price }
+    }
+
     fun getStockDetailFlow(symbol: String, isTwMarket: Boolean): Flow<StockDetail> = flow {
         val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
         emit(StockDetail(symbol = symbol, isTwMarket = isTw, isLoading = true))
@@ -1445,6 +1466,7 @@ private data class TwRealtimeQuote(
         val liveTwTicks = mutableListOf<TradeTick>()
         var lastLiveTickSignature: String? = null
         var cachedYahooTrades: List<TradeTick> = emptyList()
+        var cachedPriceVolumes: List<PriceVolumeLevel> = emptyList()
         var cachedReferencePrice: Double? = null
         var pollIndex = 0
 
@@ -1539,6 +1561,21 @@ private data class TwRealtimeQuote(
                         }
                     }
 
+                    // 3. Refresh TW intraday price-volume distribution (分價量表) on first load & periodically
+                    if (pollIndex % 3 == 0 || cachedPriceVolumes.isEmpty()) {
+                        try {
+                            val pvStr = api.getTwPriceVolumes(symbol)
+                            val parsedPv = parseTwPriceVolumes(pvStr)
+                            if (parsedPv.isNotEmpty()) {
+                                cachedPriceVolumes = parsedPv
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Keep existing cached price-volume table if transient error occurs
+                        }
+                    }
+
                     val mergedTrades = mergeTwTrades(liveTwTicks, cachedYahooTrades, limit = 10)
                     if (lastUpdated.isBlank()) {
                         lastUpdated = mergedTrades.firstOrNull()?.time.orEmpty()
@@ -1551,9 +1588,10 @@ private data class TwRealtimeQuote(
                             referencePrice = cachedReferencePrice,
                             recentTrades = mergedTrades,
                             orderBook = orderBook,
+                            priceVolumes = cachedPriceVolumes,
                             lastUpdated = lastUpdated,
                             isLoading = false,
-                            errorMessage = if (mergedTrades.isEmpty() && orderBook == null) "目前無法取得成交與五檔資料" else null
+                            errorMessage = if (mergedTrades.isEmpty() && orderBook == null && cachedPriceVolumes.isEmpty()) "目前無法取得成交與五檔資料" else null
                         )
                     )
                 } else {

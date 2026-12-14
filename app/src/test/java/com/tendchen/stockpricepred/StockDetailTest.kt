@@ -549,4 +549,24 @@ class StockDetailTest {
         assertTrue(byName.isNotEmpty())
         assertEquals("2303.TW", byName.first().symbol)
     }
+
+    @Test
+    fun parseTwPriceVolumes_parsesAndSortsDescendingByPrice() {
+        val json = """
+            {
+              "date": "2026-12-14T00:00:00+08:00",
+              "priceByVolumes": [
+                {"price": "2065", "volumeK": "1484"},
+                {"price": "2080", "volumeK": "83"},
+                {"price": "2070", "volumeK": "2904"},
+                {"price": "2060", "volumeK": "0"}
+              ]
+            }
+        """.trimIndent()
+
+        val levels = repository.parseTwPriceVolumes(json)
+        assertEquals(3, levels.size)
+        assertEquals(listOf("2080", "2070", "2065"), levels.map { it.priceLabel })
+        assertEquals(listOf(83L, 2904L, 1484L), levels.map { it.volumeLots })
+    }
 }

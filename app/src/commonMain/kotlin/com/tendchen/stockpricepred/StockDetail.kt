@@ -36,12 +36,19 @@ data class TwOrderBook(
     val asks: List<OrderBookLevel>
 )
 
+data class PriceVolumeLevel(
+    val price: Double,
+    val priceLabel: String,
+    val volumeLots: Long
+)
+
 data class StockDetail(
     val symbol: String,
     val isTwMarket: Boolean,
     val referencePrice: Double? = null,
     val recentTrades: List<TradeTick> = emptyList(),
     val orderBook: TwOrderBook? = null,
+    val priceVolumes: List<PriceVolumeLevel> = emptyList(),
     val lastUpdated: String = "",
     val isLoading: Boolean = true,
     val errorMessage: String? = null
