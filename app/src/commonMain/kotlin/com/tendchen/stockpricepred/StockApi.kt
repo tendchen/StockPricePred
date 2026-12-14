@@ -63,6 +63,12 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         return client.get(wrapUrl(fullUrl)).body()
     }
 
+    suspend fun getUsStockNewsRss(symbol: String): String {
+        val normalized = symbol.uppercase().trim().encodeURLQueryComponent()
+        val fullUrl = "https://feeds.finance.yahoo.com/rss/2.0/headline?s=$normalized&region=US&lang=en-US"
+        return client.get(wrapUrl(fullUrl)).body()
+    }
+
     suspend fun getNewsArticleHtml(articleUrl: String): String {
         return client.get(wrapUrl(articleUrl)).body()
     }

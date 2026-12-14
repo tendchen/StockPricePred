@@ -4142,11 +4142,36 @@ internal data class TwRealtimeQuote(
             "相關股票",
             "看更多相關新聞",
             "更多Yahoo奇摩新聞報導",
-            "延伸閱讀"
+            "延伸閱讀",
+            "The above button links to",
+            "Yahoo Finance is not a broker-dealer",
+            "Story Continues",
+            "See what 10M+ investors",
+            "Read Next:",
+            "Click here for the latest",
+            "Read the latest financial"
+        )
+        val stopMarkers = setOf(
+            "related:",
+            "recommended stories",
+            "more from yahoo finance"
         )
 
+        val allMatches = pRegex.findAll(bodyHtml).toList()
+        // Modern Yahoo Finance US pages mark real body paragraphs with class="... text-block paragraph ..."
+        val hasYahooUsBodyClasses = atomsIdx < 0 && caasIdx < 0 &&
+            allMatches.any { it.groupValues[1].contains("text-block", ignoreCase = true) }
+        val filteredMatches = if (hasYahooUsBodyClasses) {
+            allMatches.filter {
+                val a = it.groupValues[1]
+                a.contains("text-block", ignoreCase = true) || a.contains("paragraph", ignoreCase = true)
+            }
+        } else {
+            allMatches
+        }
+
         val paragraphs = mutableListOf<String>()
-        for (pm in pRegex.findAll(bodyHtml)) {
+        for (pm in filteredMatches) {
             val attrs = pm.groupValues[1]
             if (attrs.contains("read-more-vendor", ignoreCase = true)) continue
             val innerHtml = pm.groupValues[2]
@@ -4155,7 +4180,8 @@ internal data class TwRealtimeQuote(
                 .replace(Regex(" {2,}"), " ")
                 .trim()
             if (plain.length < 2) continue
-            if (skipPrefixes.any { plain.startsWith(it) }) continue
+            if (plain.lowercase() in stopMarkers) break
+            if (skipPrefixes.any { plain.startsWith(it, ignoreCase = true) }) continue
             if (paragraphs.lastOrNull() == plain) continue
             paragraphs.add(plain)
         }
@@ -4177,6 +4203,195 @@ internal data class TwRealtimeQuote(
             isLoading = false,
             errorMessage = if (finalParagraphs.isEmpty()) "無法解析此新聞內文，請點擊下方按鈕以瀏覽器開啟原文" else null
         )
+    }
+
+    internal data class UsRssEntry(
+        val guid: String,
+        val item: StockNewsItem
+    )
+
+    internal fun parseUsStockNewsRssEntries(xmlStr: String): List<UsRssEntry> {
+        if (xmlStr.isBlank()) return emptyList()
+        val itemRegex = Regex("<item>([\\s\\S]*?)</item>", RegexOption.IGNORE_CASE)
+        val tagRegexCache = mapOf(
+            "title" to Regex("<title>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE),
+            "link" to Regex("<link>([\\s\\S]*?)</link>", RegexOption.IGNORE_CASE),
+            "pubDate" to Regex("<pubDate>([\\s\\S]*?)</pubDate>", RegexOption.IGNORE_CASE),
+            "description" to Regex("<description>([\\s\\S]*?)</description>", RegexOption.IGNORE_CASE),
+            "guid" to Regex("<guid[^>]*>([\\s\\S]*?)</guid>", RegexOption.IGNORE_CASE)
+        )
+        val htmlTagRegex = Regex("<[^>]+>")
+
+        fun extractTag(block: String, name: String): String {
+            val raw = tagRegexCache[name]?.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+            val unwrapped = if (raw.startsWith("<![CDATA[") && raw.endsWith("]]>")) {
+                raw.removePrefix("<![CDATA[").removeSuffix("]]>").trim()
+            } else {
+                raw
+            }
+            val stripped = htmlTagRegex.replace(unwrapped, "")
+            return decodeHtmlEntities(stripped).replace(Regex("\\s+"), " ").trim()
+        }
+
+        val seenKeys = mutableSetOf<String>()
+        val results = mutableListOf<UsRssEntry>()
+        for (match in itemRegex.findAll(xmlStr)) {
+            val block = match.groupValues[1]
+            val title = extractTag(block, "title")
+            val link = extractTag(block, "link")
+            if (title.isBlank() || link.isBlank()) continue
+            val guid = extractTag(block, "guid")
+            val dedupKey = guid.ifBlank { link }
+            if (!seenKeys.add(dedupKey)) continue
+
+            val summary = extractTag(block, "description")
+            val pubRaw = extractTag(block, "pubDate")
+            val publishedAt = parseRfc2822ToTaipeiTime(pubRaw)
+
+            results.add(
+                UsRssEntry(
+                    guid = guid,
+                    item = StockNewsItem(
+                        title = title,
+                        summary = summary,
+                        link = link,
+                        publishedAt = publishedAt,
+                        source = "Yahoo Finance"
+                    )
+                )
+            )
+        }
+        return results
+    }
+
+    internal fun parseUsStockNewsRss(xmlStr: String): List<StockNewsItem> =
+        parseUsStockNewsRssEntries(xmlStr).map { it.item }
+
+    internal fun parseYahooSearchNews(
+        jsonStr: String,
+        symbol: String,
+        rssSummaryByGuid: Map<String, String> = emptyMap(),
+        rssSummaryByTitle: Map<String, String> = emptyMap()
+    ): List<StockNewsItem> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val newsArray = root["news"]?.jsonArray ?: return emptyList()
+        val targetSym = symbol.uppercase().trim()
+
+        val matchedTickerItems = mutableListOf<StockNewsItem>()
+        val otherItems = mutableListOf<StockNewsItem>()
+        val seenKeys = mutableSetOf<String>()
+
+        for (elem in newsArray) {
+            val obj = elem as? JsonObject ?: continue
+            val title = decodeHtmlEntities(obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty())
+            val link = obj["link"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (title.isBlank() || link.isBlank()) continue
+            val uuid = obj["uuid"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val dedupKey = uuid.ifBlank { link }
+            if (!seenKeys.add(dedupKey)) continue
+
+            val publisher = obj["publisher"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotBlank() } ?: "Yahoo Finance"
+            val publishSec = obj["providerPublishTime"]?.jsonPrimitive?.longOrNull
+            val publishedAt = if (publishSec != null && publishSec > 0L) {
+                val dateStr = formatEpochSecToDate(publishSec, tzOffsetSec = 28800L).replace("-", "/")
+                val hhmm = formatEpochSecToHHmm(publishSec, tzOffsetSec = 28800L)
+                "$dateStr $hhmm"
+            } else {
+                ""
+            }
+            val summary = rssSummaryByGuid[uuid]
+                ?: rssSummaryByTitle[title.lowercase()]
+                ?: ""
+
+            val relatedTickers = obj["relatedTickers"]?.jsonArray
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.uppercase()?.trim() }
+                .orEmpty()
+
+            val item = StockNewsItem(
+                title = title,
+                summary = summary,
+                link = link,
+                publishedAt = publishedAt,
+                source = publisher
+            )
+            if (targetSym.isNotBlank() && relatedTickers.contains(targetSym)) {
+                matchedTickerItems.add(item)
+            } else {
+                otherItems.add(item)
+            }
+        }
+
+        return matchedTickerItems + otherItems
+    }
+
+    suspend fun fetchUsStockNews(symbol: String): StockNewsData = coroutineScope {
+        val searchDef = async {
+            runCatching { api.searchSymbolJson(symbol, quotesCount = 1, newsCount = 25) }.getOrNull()
+        }
+        val rssDef = async {
+            runCatching { api.getUsStockNewsRss(symbol) }.getOrNull()
+        }
+
+        val searchJson = searchDef.await()
+        val rssXml = rssDef.await()
+
+        val rssEntries = if (!rssXml.isNullOrBlank()) parseUsStockNewsRssEntries(rssXml) else emptyList()
+        val summaryByGuid = buildMap {
+            rssEntries.forEach { entry ->
+                if (entry.guid.isNotBlank() && entry.item.summary.isNotBlank()) {
+                    put(entry.guid, entry.item.summary)
+                }
+            }
+        }
+        val summaryByTitle = buildMap {
+            rssEntries.forEach { entry ->
+                if (entry.item.title.isNotBlank() && entry.item.summary.isNotBlank()) {
+                    put(entry.item.title.lowercase(), entry.item.summary)
+                }
+            }
+        }
+
+        val searchItems = if (!searchJson.isNullOrBlank()) {
+            parseYahooSearchNews(searchJson, symbol, summaryByGuid, summaryByTitle)
+        } else {
+            emptyList()
+        }
+
+        val merged = mutableListOf<StockNewsItem>()
+        val seenTitles = mutableSetOf<String>()
+        for (item in searchItems) {
+            if (seenTitles.add(item.title.lowercase())) {
+                merged.add(item)
+            }
+        }
+        // Append extra unique RSS items (or serve as full fallback if search API failed)
+        for (entry in rssEntries) {
+            if (merged.size >= 30) break
+            if (seenTitles.add(entry.item.title.lowercase())) {
+                merged.add(entry.item)
+            }
+        }
+
+        if (merged.isNotEmpty()) {
+            StockNewsData(
+                symbol = symbol,
+                items = merged,
+                isLoading = false,
+                errorMessage = null
+            )
+        } else {
+            StockNewsData(
+                symbol = symbol,
+                items = emptyList(),
+                isLoading = false,
+                errorMessage = "目前無法取得美股個股新聞，請稍後再試"
+            )
+        }
+    }
+
+    suspend fun fetchStockNews(symbol: String, isTwMarket: Boolean): StockNewsData {
+        return if (isTwMarket) fetchTwStockNews(symbol) else fetchUsStockNews(symbol)
     }
 
     suspend fun fetchTwStockNews(symbol: String): StockNewsData {

@@ -392,7 +392,7 @@ class StockViewModel {
         _selectedTechnicalData.value = TechnicalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedFundamentalData.value = FundamentalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedAfterHoursData.value = if (isTw) AfterHoursData(symbol = target, isLoading = true) else null
-        _selectedNewsData.value = if (isTw) StockNewsData(symbol = target, isLoading = true) else null
+        _selectedNewsData.value = StockNewsData(symbol = target, isLoading = true)
         _activeNewsArticle.value = null
 
         detailJob?.cancel()
@@ -418,21 +418,18 @@ class StockViewModel {
                 _selectedAfterHoursData.value = repository.fetchAfterHoursData(target)
             }
         } else null
-        newsJob = if (isTw) {
-            viewModelScope.launch {
-                _selectedNewsData.value = repository.fetchTwStockNews(target)
-            }
-        } else null
+        newsJob = viewModelScope.launch {
+            _selectedNewsData.value = repository.fetchStockNews(target, isTw)
+        }
     }
 
     fun refreshStockNews() {
         val target = _selectedSymbol.value ?: return
         val isTw = _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
-        if (!isTw) return
         newsJob?.cancel()
         _selectedNewsData.value = StockNewsData(symbol = target, isLoading = true)
         newsJob = viewModelScope.launch {
-            _selectedNewsData.value = repository.fetchTwStockNews(target)
+            _selectedNewsData.value = repository.fetchStockNews(target, isTw)
         }
     }
 

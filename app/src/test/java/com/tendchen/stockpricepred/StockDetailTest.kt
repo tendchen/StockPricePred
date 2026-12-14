@@ -1022,4 +1022,115 @@ class StockDetailTest {
         assertEquals(2045.0, afterClose.last().price, 0.001)
         assertEquals(2054.0, afterClose.last().vwap, 0.001)
     }
+
+    @Test
+    fun parseUsStockNewsRss_extractsItemsGuidsAndSummaries() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0">
+              <channel>
+                <item>
+                  <guid isPermaLink="false">uuid-nvda-1</guid>
+                  <title>Nvidia AI Chip Demand Surges Into 2027</title>
+                  <link>https://finance.yahoo.com/news/nvidia-ai-chip-demand.html</link>
+                  <pubDate>Mon, 14 Dec 2026 06:26:40 +0000</pubDate>
+                  <description>Nomura expects AI chip supply to grow 52% next year.</description>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+
+        val entries = repository.parseUsStockNewsRssEntries(xml)
+        assertEquals(1, entries.size)
+        assertEquals("uuid-nvda-1", entries[0].guid)
+        assertEquals("Nvidia AI Chip Demand Surges Into 2027", entries[0].item.title)
+        assertEquals("Nomura expects AI chip supply to grow 52% next year.", entries[0].item.summary)
+        assertEquals("Yahoo Finance", entries[0].item.source)
+        assertEquals("2026/12/14 14:26", entries[0].item.publishedAt)
+
+        val flat = repository.parseUsStockNewsRss(xml)
+        assertEquals(1, flat.size)
+        assertEquals(entries[0].item, flat[0])
+    }
+
+    @Test
+    fun parseYahooSearchNews_prioritizesTargetTickerAndMergesRssSummary() {
+        val json = """
+            {
+              "news": [
+                {
+                  "uuid": "uuid-other",
+                  "title": "Broad Market Update",
+                  "publisher": "Reuters",
+                  "link": "https://finance.yahoo.com/news/broad-market.html",
+                  "providerPublishTime": 1797229500,
+                  "relatedTickers": ["SPY"]
+                },
+                {
+                  "uuid": "uuid-nvda-1",
+                  "title": "Nvidia AI Chip Demand Surges",
+                  "publisher": "Stocktwits",
+                  "link": "https://finance.yahoo.com/markets/stocks/articles/nvda-1.html",
+                  "providerPublishTime": 1797229600,
+                  "relatedTickers": ["NVDA", "AAPL"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val items = repository.parseYahooSearchNews(
+            jsonStr = json,
+            symbol = "NVDA",
+            rssSummaryByGuid = mapOf("uuid-nvda-1" to "Merged RSS summary for NVDA.")
+        )
+        assertEquals(2, items.size)
+        assertEquals("Nvidia AI Chip Demand Surges", items[0].title)
+        assertEquals("Stocktwits", items[0].source)
+        assertEquals("Merged RSS summary for NVDA.", items[0].summary)
+        assertEquals("2026/12/14 14:26", items[0].publishedAt)
+        assertEquals("Broad Market Update", items[1].title)
+    }
+
+    @Test
+    fun parseYahooNewsArticleHtml_extractsUsYahooFinanceArticleAndSkipsPromoAndRelated() {
+        val html = """
+            <html>
+            <head>
+              <script type="application/ld+json">
+                {
+                  "@type": "NewsArticle",
+                  "headline": "Nvidia Valuation Hits 13-Year Low",
+                  "author": {"name": "Stocktwits"},
+                  "datePublished": "2026-12-14T06:26:40.000Z"
+                }
+              </script>
+            </head>
+            <body>
+              <article>
+                <p class="text neo-mb-6">The above button links to Coinbase. Yahoo Finance is not a broker-dealer.</p>
+                <p class="text text-block paragraph">First real paragraph about Nvidia earnings growth.</p>
+                <p class="text text-block paragraph">See what 10M+ investors are talking about.</p>
+                <p class="text text-block paragraph">Second real paragraph about AI infrastructure demand.</p>
+                <p class="text text-block paragraph">Related:</p>
+                <p class="text text-block paragraph">Unrelated headline that should be excluded.</p>
+              </article>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val parsed = repository.parseYahooNewsArticleHtml(
+            html = html,
+            fallbackTitle = "Fallback",
+            fallbackTime = "",
+            fallbackSummary = "",
+            url = "https://finance.yahoo.com/markets/stocks/articles/nvda.html"
+        )
+        assertEquals("Nvidia Valuation Hits 13-Year Low", parsed.title)
+        assertEquals("Stocktwits", parsed.source)
+        assertEquals("2026/12/14 14:26", parsed.publishedAt)
+        assertEquals(2, parsed.paragraphs.size)
+        assertEquals("First real paragraph about Nvidia earnings growth.", parsed.paragraphs[0])
+        assertEquals("Second real paragraph about AI infrastructure demand.", parsed.paragraphs[1])
+        assertNull(parsed.errorMessage)
+    }
 }

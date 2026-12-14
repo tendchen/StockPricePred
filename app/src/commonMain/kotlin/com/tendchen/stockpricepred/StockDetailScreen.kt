@@ -166,12 +166,8 @@ fun StockDetailScreen(
                 }
             }
 
-            // Tabs: 交易面 / 技術面 / 基本面 (+ 消息面 for TW)
-            val tabs = if (effectiveIsTw) {
-                listOf(DetailTab.TRADING, DetailTab.TECHNICAL, DetailTab.FUNDAMENTAL, DetailTab.NEWS)
-            } else {
-                listOf(DetailTab.TRADING, DetailTab.TECHNICAL, DetailTab.FUNDAMENTAL)
-            }
+            // Tabs: 交易面 / 技術面 / 基本面 / 消息面 (TW & US)
+            val tabs = listOf(DetailTab.TRADING, DetailTab.TECHNICAL, DetailTab.FUNDAMENTAL, DetailTab.NEWS)
             val effectiveSelectedTab = if (selectedTab in tabs) selectedTab else DetailTab.TRADING
             PrimaryTabRow(
                 selectedTabIndex = tabs.indexOf(effectiveSelectedTab).coerceAtLeast(0),
