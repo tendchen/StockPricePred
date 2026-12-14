@@ -140,6 +140,11 @@ class StockViewModel {
     private val _usIndexQuotes = MutableStateFlow<Map<UsMarketIndex, StockQuote>>(emptyMap())
     val usIndexQuotes: StateFlow<Map<UsMarketIndex, StockQuote>> = _usIndexQuotes.asStateFlow()
 
+    private val _stockCardDetailed = MutableStateFlow(
+        storage.getString("stock_card_detailed", "true") != "false"
+    )
+    val stockCardDetailed: StateFlow<Boolean> = _stockCardDetailed.asStateFlow()
+
     private val _visitStats = MutableStateFlow(VisitStats(isLoading = true))
     val visitStats: StateFlow<VisitStats> = _visitStats.asStateFlow()
 
@@ -234,6 +239,13 @@ class StockViewModel {
         if (_selectedUsCardIndex.value != index) {
             _selectedUsCardIndex.value = index
             storage.putString("us_selected_card_index", index.symbol)
+        }
+    }
+
+    fun setStockCardDetailed(detailed: Boolean) {
+        if (_stockCardDetailed.value != detailed) {
+            _stockCardDetailed.value = detailed
+            storage.putString("stock_card_detailed", detailed.toString())
         }
     }
 

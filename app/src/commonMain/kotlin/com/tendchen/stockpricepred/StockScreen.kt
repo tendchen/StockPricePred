@@ -118,6 +118,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val enabledUsIndices by viewModel.enabledUsIndices.collectAsState()
     val selectedUsCardIndex by viewModel.selectedUsCardIndex.collectAsState()
     val usIndexQuotes by viewModel.usIndexQuotes.collectAsState()
+    val stockCardDetailed by viewModel.stockCardDetailed.collectAsState()
     val visitStats by viewModel.visitStats.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
@@ -586,6 +587,16 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                     }
                 }
 
+                if (dragDropState.displaySymbols.isNotEmpty()) {
+                    item(key = "__stock_card_mode_bar__") {
+                        StockCardModeSelectorBar(
+                            count = dragDropState.displaySymbols.size,
+                            isDetailed = stockCardDetailed,
+                            onSelectDetailed = { viewModel.setStockCardDetailed(it) }
+                        )
+                    }
+                }
+
                 itemsIndexed(dragDropState.displaySymbols, key = { _, it -> it }) { _, symbol ->
                     val isDragging = symbol == dragDropState.draggingItemKey
                     val zIndex = if (isDragging) 1f else 0f
@@ -612,6 +623,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                         forecastDays = forecastDays,
                         strategy = strategy,
                         isLandscape = isLandscape,
+                        showDetailedPrediction = stockCardDetailed,
                         onClick = {
                             if (dragDropState.draggingItemKey == null) {
                                 viewModel.openStockDetail(symbol)
@@ -943,6 +955,7 @@ fun StockItem(
     forecastDays: Int,
     strategy: Int,
     isLandscape: Boolean,
+    showDetailedPrediction: Boolean = true,
     onClick: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -1105,106 +1118,108 @@ fun StockItem(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-                    if (strategy in 0..8) {
-                        if (!quote.hasBacktestData) {
-                            Text(
-                                text = if (isTwMarket) "歷史無足夠相符樣本可預測" else "No matched data to predict.",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color.Gray,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        } else {
-                            val isWin = quote.backtestProbability >= 0.5f
-                            val label = if (isWin) "Win" else "Loss"
-                            val probPercent = if (isWin) (quote.backtestProbability * 100).toInt() else ((1f - quote.backtestProbability) * 100).toInt()
-                            val returnPercent = ((abs(quote.backtestReturn) * 100 * 10).toInt()) / 10.0
-                            val returnSign = if (quote.backtestReturn >= 0) "+" else "-"
-                            val probColor = if (isWin) {
-                                if (isTwMarket) Color(0xFFE53935) else Color(0xFF4CAF50)
+                    if (showDetailedPrediction) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        if (strategy in 0..8) {
+                            if (!quote.hasBacktestData) {
+                                Text(
+                                    text = if (isTwMarket) "歷史無足夠相符樣本可預測" else "No matched data to predict.",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color.Gray,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             } else {
-                                if (isTwMarket) Color(0xFF43A047) else Color(0xFFF44336)
-                            }
+                                val isWin = quote.backtestProbability >= 0.5f
+                                val label = if (isWin) "Win" else "Loss"
+                                val probPercent = if (isWin) (quote.backtestProbability * 100).toInt() else ((1f - quote.backtestProbability) * 100).toInt()
+                                val returnPercent = ((abs(quote.backtestReturn) * 100 * 10).toInt()) / 10.0
+                                val returnSign = if (quote.backtestReturn >= 0) "+" else "-"
+                                val probColor = if (isWin) {
+                                    if (isTwMarket) Color(0xFFE53935) else Color(0xFF4CAF50)
+                                } else {
+                                    if (isTwMarket) Color(0xFF43A047) else Color(0xFFF44336)
+                                }
 
-                            val prefix = when (strategy) {
-                                2 -> "BB "
-                                3 -> "MA48 "
-                                4 -> "Align "
-                                5 -> "Slope "
-                                6 -> "KNN "
-                                7 -> if (isTwMarket) "量價 " else "VolMom "
-                                8 -> if (isTwMarket) "綜合 " else "Ens "
-                                else -> ""
-                            }
-                            Text(
-                                text = "$prefix${forecastDays}d $label: $probPercent% | Exp: $returnSign$returnPercent%",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = probColor,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                                val prefix = when (strategy) {
+                                    2 -> "BB "
+                                    3 -> "MA48 "
+                                    4 -> "Align "
+                                    5 -> "Slope "
+                                    6 -> "KNN "
+                                    7 -> if (isTwMarket) "量價 " else "VolMom "
+                                    8 -> if (isTwMarket) "綜合 " else "Ens "
+                                    else -> ""
+                                }
+                                Text(
+                                    text = "$prefix${forecastDays}d $label: $probPercent% | Exp: $returnSign$returnPercent%",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = probColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
 
-                            if (quote.backtestSampleCount > 0) {
-                                val metaParts = mutableListOf<String>()
-                                metaParts.add(if (isTwMarket) "樣本 ${quote.backtestSampleCount}" else "N=${quote.backtestSampleCount}")
-                                val rr = quote.backtestPayoffRatio
-                                if (rr != null) {
-                                    val rrStr = if (rr >= 9.95f) ">9.9" else (((rr * 10f).toInt()) / 10.0).toString()
-                                    metaParts.add(if (isTwMarket) "盈虧比 $rrStr" else "R/R $rrStr")
-                                }
-                                val worst = quote.backtestMaxDrawdown
-                                if (worst != null && worst < -0.0005f && (rr == null || isLandscape)) {
-                                    val worstPct = ((abs(worst) * 100 * 10).toInt()) / 10.0
-                                    metaParts.add(if (isTwMarket) "最差 -$worstPct%" else "Worst -$worstPct%")
-                                }
-                                val confText = when (quote.backtestConfidence) {
-                                    BacktestConfidence.HIGH -> if (isTwMarket) "信心高" else "High"
-                                    BacktestConfidence.MEDIUM -> if (isTwMarket) "信心中" else "Med"
-                                    BacktestConfidence.LOW -> if (isTwMarket) "信心低" else "Low"
-                                    BacktestConfidence.NONE -> ""
-                                }
-                                val confColor = when (quote.backtestConfidence) {
-                                    BacktestConfidence.HIGH -> Color(0xFF1565C0)
-                                    BacktestConfidence.MEDIUM -> Color(0xFFEF6C00)
-                                    BacktestConfidence.LOW, BacktestConfidence.NONE -> Color.Gray
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = metaParts.joinToString(" · "),
-                                        fontSize = 10.sp,
-                                        color = Color.Gray,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (confText.isNotEmpty()) {
+                                if (quote.backtestSampleCount > 0) {
+                                    val metaParts = mutableListOf<String>()
+                                    metaParts.add(if (isTwMarket) "樣本 ${quote.backtestSampleCount}" else "N=${quote.backtestSampleCount}")
+                                    val rr = quote.backtestPayoffRatio
+                                    if (rr != null) {
+                                        val rrStr = if (rr >= 9.95f) ">9.9" else (((rr * 10f).toInt()) / 10.0).toString()
+                                        metaParts.add(if (isTwMarket) "盈虧比 $rrStr" else "R/R $rrStr")
+                                    }
+                                    val worst = quote.backtestMaxDrawdown
+                                    if (worst != null && worst < -0.0005f && (rr == null || isLandscape)) {
+                                        val worstPct = ((abs(worst) * 100 * 10).toInt()) / 10.0
+                                        metaParts.add(if (isTwMarket) "最差 -$worstPct%" else "Worst -$worstPct%")
+                                    }
+                                    val confText = when (quote.backtestConfidence) {
+                                        BacktestConfidence.HIGH -> if (isTwMarket) "信心高" else "High"
+                                        BacktestConfidence.MEDIUM -> if (isTwMarket) "信心中" else "Med"
+                                        BacktestConfidence.LOW -> if (isTwMarket) "信心低" else "Low"
+                                        BacktestConfidence.NONE -> ""
+                                    }
+                                    val confColor = when (quote.backtestConfidence) {
+                                        BacktestConfidence.HIGH -> Color(0xFF1565C0)
+                                        BacktestConfidence.MEDIUM -> Color(0xFFEF6C00)
+                                        BacktestConfidence.LOW, BacktestConfidence.NONE -> Color.Gray
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
                                         Text(
-                                            text = "· $confText",
+                                            text = metaParts.joinToString(" · "),
                                             fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = confColor,
+                                            color = Color.Gray,
                                             maxLines = 1,
-                                            softWrap = false
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
+                                        if (confText.isNotEmpty()) {
+                                            Text(
+                                                text = "· $confText",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = confColor,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                 }
                             }
+                        } else {
+                            Text(
+                                text = "Strategy $strategy (Reserved)",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.Gray
+                            )
                         }
-                    } else {
-                        Text(
-                            text = "Strategy $strategy (Reserved)",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.Gray
-                        )
                     }
                 }
             }
@@ -1301,6 +1316,63 @@ private fun marketIndexTrendColor(change: Double, isTwMarket: Boolean): Color = 
     change > 0.0 -> if (isTwMarket) Color(0xFFE53935) else Color(0xFF4CAF50)
     change < 0.0 -> if (isTwMarket) Color(0xFF43A047) else Color(0xFFF44336)
     else -> MaterialTheme.colorScheme.onSurface
+}
+
+@Composable
+private fun StockCardModeSelectorBar(
+    count: Int,
+    isDetailed: Boolean,
+    onSelectDetailed: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "個股名片 ($count)",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.Gray,
+            maxLines = 1,
+            softWrap = false
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(false to "精簡", true to "詳細").forEach { (detailedOption, label) ->
+                val selected = isDetailed == detailedOption
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelectDetailed(detailedOption) }
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
