@@ -92,6 +92,9 @@ class StockViewModel {
     private val _selectedNewsData = MutableStateFlow<StockNewsData?>(null)
     val selectedNewsData: StateFlow<StockNewsData?> = _selectedNewsData.asStateFlow()
 
+    private val _selectedAnalystData = MutableStateFlow<AnalystInsightsData?>(null)
+    val selectedAnalystData: StateFlow<AnalystInsightsData?> = _selectedAnalystData.asStateFlow()
+
     private val _activeNewsArticle = MutableStateFlow<NewsArticleContent?>(null)
     val activeNewsArticle: StateFlow<NewsArticleContent?> = _activeNewsArticle.asStateFlow()
 
@@ -112,6 +115,7 @@ class StockViewModel {
     private var fundamentalJob: Job? = null
     private var afterHoursJob: Job? = null
     private var newsJob: Job? = null
+    private var analystJob: Job? = null
     private var articleJob: Job? = null
     private var taiexJob: Job? = null
     private var visitJob: Job? = null
@@ -393,6 +397,7 @@ class StockViewModel {
         _selectedFundamentalData.value = FundamentalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedAfterHoursData.value = if (isTw) AfterHoursData(symbol = target, isLoading = true) else null
         _selectedNewsData.value = StockNewsData(symbol = target, isLoading = true)
+        _selectedAnalystData.value = AnalystInsightsData(symbol = target, isLoading = true)
         _activeNewsArticle.value = null
 
         detailJob?.cancel()
@@ -400,6 +405,7 @@ class StockViewModel {
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
         newsJob?.cancel()
+        analystJob?.cancel()
         articleJob?.cancel()
 
         detailJob = viewModelScope.launch {
@@ -421,15 +427,23 @@ class StockViewModel {
         newsJob = viewModelScope.launch {
             _selectedNewsData.value = repository.fetchStockNews(target, isTw)
         }
+        analystJob = viewModelScope.launch {
+            _selectedAnalystData.value = repository.fetchAnalystInsights(target)
+        }
     }
 
     fun refreshStockNews() {
         val target = _selectedSymbol.value ?: return
         val isTw = _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
         newsJob?.cancel()
+        analystJob?.cancel()
         _selectedNewsData.value = StockNewsData(symbol = target, isLoading = true)
+        _selectedAnalystData.value = AnalystInsightsData(symbol = target, isLoading = true)
         newsJob = viewModelScope.launch {
             _selectedNewsData.value = repository.fetchStockNews(target, isTw)
+        }
+        analystJob = viewModelScope.launch {
+            _selectedAnalystData.value = repository.fetchAnalystInsights(target)
         }
     }
 
@@ -469,12 +483,14 @@ class StockViewModel {
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
         newsJob?.cancel()
+        analystJob?.cancel()
         articleJob?.cancel()
         detailJob = null
         technicalJob = null
         fundamentalJob = null
         afterHoursJob = null
         newsJob = null
+        analystJob = null
         articleJob = null
         _selectedSymbol.value = null
         _selectedStockDetail.value = null
@@ -482,6 +498,7 @@ class StockViewModel {
         _selectedFundamentalData.value = null
         _selectedAfterHoursData.value = null
         _selectedNewsData.value = null
+        _selectedAnalystData.value = null
         _activeNewsArticle.value = null
     }
 

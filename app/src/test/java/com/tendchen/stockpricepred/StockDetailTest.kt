@@ -1133,4 +1133,52 @@ class StockDetailTest {
         assertEquals("Second real paragraph about AI infrastructure demand.", parsed.paragraphs[1])
         assertNull(parsed.errorMessage)
     }
+
+    @Test
+    fun parseYahooAnalysisHtml_extractsRecommendationTrendTargetsAndRatings() {
+        val innerJson = """
+            {"quoteSummary":{"result":[{"recommendationTrend":{"trend":[{"period":"0m","strongBuy":11,"buy":40,"hold":12,"sell":2,"strongSell":0},{"period":"-1m","strongBuy":10,"buy":39,"hold":12,"sell":2,"strongSell":0},{"period":"-2m","strongBuy":9,"buy":45,"hold":3,"sell":1,"strongSell":0}]},"financialData":{"currentPrice":{"raw":127.53},"targetLowPrice":{"raw":135.0},"targetMeanPrice":{"raw":233.16},"targetMedianPrice":{"raw":230.0},"targetHighPrice":{"raw":350.0},"numberOfAnalystOpinions":{"raw":58},"recommendationMean":{"raw":1.66},"recommendationKey":"buy"},"upgradeDowngradeHistory":{"history":[{"epochGradeDate":1794507445,"firm":"Melius Research","toGrade":"Hold","fromGrade":"Buy","action":"down","priceTargetAction":"Lowers","currentPriceTarget":185.0,"priorPriceTarget":315.0},{"epochGradeDate":1794507187,"firm":"DA Davidson","toGrade":"Buy","fromGrade":"","action":"init","priceTargetAction":"Announces","currentPriceTarget":200.0,"priorPriceTarget":0.0}]}}]}}
+        """.trimIndent().replace("\\", "\\\\").replace("\"", "\\\"")
+
+        val html = """
+            <html><body>
+            <script type="application/json" data-sveltekit-fetched data-url="https://query1.finance.yahoo.com/v10/finance/quoteSummary/NVDA?modules=financialData%2CrecommendationTrend%2CupgradeDowngradeHistory">
+              {"status":200,"body":"$innerJson"}
+            </script>
+            </body></html>
+        """.trimIndent()
+
+        val result = repository.parseYahooAnalysisHtml(html, "NVDA")
+        assertTrue(result.hasAnyData)
+        assertNull(result.errorMessage)
+
+        // Chronological order: -2m, -1m, 0m
+        assertEquals(3, result.trendPeriods.size)
+        assertEquals("-2m", result.trendPeriods[0].period)
+        assertEquals("0m", result.trendPeriods[2].period)
+        assertEquals(11, result.trendPeriods[2].strongBuy)
+        assertEquals(40, result.trendPeriods[2].buy)
+        assertEquals(65, result.trendPeriods[2].total)
+
+        // Target prices
+        val targets = result.targetSummary!!
+        assertEquals(127.53, targets.currentPrice!!, 0.001)
+        assertEquals(135.0, targets.targetLow!!, 0.001)
+        assertEquals(233.16, targets.targetMean!!, 0.001)
+        assertEquals(350.0, targets.targetHigh!!, 0.001)
+        assertEquals(58, targets.numberOfAnalysts)
+        assertEquals("buy", targets.recommendationKey)
+
+        // Recent rating events (newest first)
+        assertEquals(2, result.recentRatings.size)
+        assertEquals("Melius Research", result.recentRatings[0].firm)
+        assertEquals("down", result.recentRatings[0].action)
+        assertEquals("Buy", result.recentRatings[0].fromGrade)
+        assertEquals("Hold", result.recentRatings[0].toGrade)
+        assertEquals(315.0, result.recentRatings[0].priorPriceTarget!!, 0.001)
+        assertEquals(185.0, result.recentRatings[0].currentPriceTarget!!, 0.001)
+        assertEquals("init", result.recentRatings[1].action)
+        assertNull(result.recentRatings[1].priorPriceTarget)
+        assertEquals(200.0, result.recentRatings[1].currentPriceTarget!!, 0.001)
+    }
 }

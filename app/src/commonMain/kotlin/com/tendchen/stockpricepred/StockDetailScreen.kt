@@ -35,6 +35,7 @@ fun StockDetailScreen(
     fundamentalData: FundamentalData?,
     afterHoursData: AfterHoursData? = null,
     newsData: StockNewsData? = null,
+    analystData: AnalystInsightsData? = null,
     activeNewsArticle: NewsArticleContent? = null,
     onOpenNewsArticle: (StockNewsItem) -> Unit = {},
     onCloseNewsArticle: () -> Unit = {},
@@ -304,6 +305,9 @@ fun StockDetailScreen(
                     DetailTab.NEWS -> {
                         NewsTabContent(
                             newsData = newsData,
+                            analystData = analystData,
+                            currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
+                            isTwMarket = effectiveIsTw,
                             onOpenArticle = onOpenNewsArticle,
                             onRefresh = onRefreshNews
                         )

@@ -4468,4 +4468,168 @@ internal data class TwRealtimeQuote(
             )
         }
     }
+
+    internal fun parseYahooAnalysisHtml(html: String, symbol: String, ratingsLimit: Int = 20): AnalystInsightsData {
+        val scriptRegex = Regex(
+            """<script[^>]*data-url="[^"]*quoteSummary[^"]*"[^>]*>([\s\S]*?)</script>""",
+            RegexOption.IGNORE_CASE
+        )
+
+        var quoteSummaryResult: JsonObject? = null
+        for (match in scriptRegex.findAll(html)) {
+            val outer = safeParseJson(match.groupValues[1].trim())?.jsonObject ?: continue
+            val bodyStr = outer["body"]?.jsonPrimitive?.contentOrNull ?: continue
+            val inner = safeParseJson(bodyStr)?.jsonObject ?: continue
+            val res = inner["quoteSummary"]?.jsonObject
+                ?.get("result")?.jsonArray
+                ?.firstOrNull() as? JsonObject
+            if (res != null && (res["recommendationTrend"] != null || res["financialData"] != null || res["upgradeDowngradeHistory"] != null)) {
+                quoteSummaryResult = res
+                break
+            }
+        }
+
+        // Fallback: if raw quoteSummary JSON was provided directly
+        if (quoteSummaryResult == null) {
+            val direct = safeParseJson(html)?.jsonObject
+            quoteSummaryResult = direct?.get("quoteSummary")?.jsonObject
+                ?.get("result")?.jsonArray
+                ?.firstOrNull() as? JsonObject
+        }
+
+        if (quoteSummaryResult == null) {
+            return AnalystInsightsData(
+                symbol = symbol,
+                isLoading = false,
+                errorMessage = "目前查無此標的之分析師評級資料"
+            )
+        }
+
+        fun extractRawDouble(obj: JsonObject?, key: String): Double? {
+            val elem = obj?.get(key) ?: return null
+            return when (elem) {
+                is JsonObject -> elem["raw"]?.jsonPrimitive?.doubleOrNull
+                is JsonPrimitive -> elem.doubleOrNull
+                else -> null
+            }?.takeIf { it.isFinite() }
+        }
+
+        fun extractRawInt(obj: JsonObject?, key: String): Int? {
+            val elem = obj?.get(key) ?: return null
+            return when (elem) {
+                is JsonObject -> elem["raw"]?.jsonPrimitive?.intOrNull
+                is JsonPrimitive -> elem.intOrNull
+                else -> null
+            }
+        }
+
+        // 1. Recommendation Trend (chronological: -3m -> -2m -> -1m -> 0m)
+        val periodOrder = mapOf("-3m" to 0, "-2m" to 1, "-1m" to 2, "0m" to 3)
+        val trendArray = quoteSummaryResult["recommendationTrend"]?.jsonObject
+            ?.get("trend")?.jsonArray
+        val trendPeriods = trendArray?.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val period = obj["period"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (period.isBlank()) return@mapNotNull null
+            AnalystTrendPeriod(
+                period = period,
+                strongBuy = extractRawInt(obj, "strongBuy") ?: 0,
+                buy = extractRawInt(obj, "buy") ?: 0,
+                hold = extractRawInt(obj, "hold") ?: 0,
+                sell = extractRawInt(obj, "sell") ?: 0,
+                strongSell = extractRawInt(obj, "strongSell") ?: 0
+            )
+        }?.sortedBy { periodOrder[it.period] ?: 99 }.orEmpty()
+
+        // 2. Price Targets & Overall Consensus (financialData)
+        val finData = quoteSummaryResult["financialData"]?.jsonObject
+        val targetLow = extractRawDouble(finData, "targetLowPrice")?.takeIf { it > 0.0 }
+        val targetMean = extractRawDouble(finData, "targetMeanPrice")?.takeIf { it > 0.0 }
+        val targetMedian = extractRawDouble(finData, "targetMedianPrice")?.takeIf { it > 0.0 }
+        val targetHigh = extractRawDouble(finData, "targetHighPrice")?.takeIf { it > 0.0 }
+        val currentPrice = extractRawDouble(finData, "currentPrice")?.takeIf { it > 0.0 }
+        val analystCount = extractRawInt(finData, "numberOfAnalystOpinions")?.takeIf { it > 0 }
+        val recMean = extractRawDouble(finData, "recommendationMean")?.takeIf { it > 0.0 }
+        val recKey = finData?.get("recommendationKey")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+
+        val targetSummary = if (
+            targetLow != null || targetMean != null || targetHigh != null || recMean != null || recKey.isNotBlank()
+        ) {
+            AnalystTargetSummary(
+                currentPrice = currentPrice,
+                targetLow = targetLow,
+                targetMean = targetMean,
+                targetMedian = targetMedian,
+                targetHigh = targetHigh,
+                numberOfAnalysts = analystCount,
+                recommendationMean = recMean,
+                recommendationKey = recKey
+            )
+        } else {
+            null
+        }
+
+        // 3. Recent Upgrade/Downgrade History
+        val historyArray = quoteSummaryResult["upgradeDowngradeHistory"]?.jsonObject
+            ?.get("history")?.jsonArray
+        val recentRatings = historyArray?.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val firm = obj["firm"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (firm.isBlank()) return@mapNotNull null
+            val epochSec = obj["epochGradeDate"]?.jsonPrimitive?.longOrNull ?: 0L
+            val dateStr = if (epochSec > 0L) {
+                formatEpochSecToDate(epochSec, tzOffsetSec = 28800L).replace("-", "/")
+            } else {
+                ""
+            }
+            val action = obj["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+            val fromGrade = obj["fromGrade"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val toGrade = obj["toGrade"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val ptAction = obj["priceTargetAction"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val priorPt = extractRawDouble(obj, "priorPriceTarget")?.takeIf { it > 0.0 }
+            val currPt = extractRawDouble(obj, "currentPriceTarget")?.takeIf { it > 0.0 }
+            epochSec to AnalystRatingEvent(
+                date = dateStr,
+                firm = firm,
+                action = action,
+                fromGrade = fromGrade,
+                toGrade = toGrade,
+                priceTargetAction = ptAction,
+                priorPriceTarget = priorPt,
+                currentPriceTarget = currPt
+            )
+        }?.sortedByDescending { it.first }
+            ?.take(ratingsLimit)
+            ?.map { it.second }
+            .orEmpty()
+
+        val result = AnalystInsightsData(
+            symbol = symbol,
+            trendPeriods = trendPeriods,
+            targetSummary = targetSummary,
+            recentRatings = recentRatings,
+            isLoading = false,
+            errorMessage = null
+        )
+        return if (result.hasAnyData) {
+            result
+        } else {
+            result.copy(errorMessage = "目前查無此標的之分析師評級資料")
+        }
+    }
+
+    suspend fun fetchAnalystInsights(symbol: String): AnalystInsightsData {
+        return try {
+            val html = api.getYahooAnalysisHtml(symbol)
+            parseYahooAnalysisHtml(html, symbol)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            AnalystInsightsData(
+                symbol = symbol,
+                isLoading = false,
+                errorMessage = "暫時無法取得分析師看法，請稍後再試"
+            )
+        }
+    }
 }

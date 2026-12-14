@@ -257,3 +257,50 @@ data class NewsArticleContent(
     val isLoading: Boolean = false,
     val errorMessage: String? = null
 )
+
+data class AnalystTrendPeriod(
+    val period: String,
+    val strongBuy: Int,
+    val buy: Int,
+    val hold: Int,
+    val sell: Int,
+    val strongSell: Int
+) {
+    val total: Int get() = strongBuy + buy + hold + sell + strongSell
+}
+
+data class AnalystRatingEvent(
+    val date: String,
+    val firm: String,
+    val action: String,
+    val fromGrade: String = "",
+    val toGrade: String = "",
+    val priceTargetAction: String = "",
+    val priorPriceTarget: Double? = null,
+    val currentPriceTarget: Double? = null
+)
+
+data class AnalystTargetSummary(
+    val currentPrice: Double? = null,
+    val targetLow: Double? = null,
+    val targetMean: Double? = null,
+    val targetMedian: Double? = null,
+    val targetHigh: Double? = null,
+    val numberOfAnalysts: Int? = null,
+    val recommendationMean: Double? = null,
+    val recommendationKey: String = ""
+)
+
+data class AnalystInsightsData(
+    val symbol: String,
+    val trendPeriods: List<AnalystTrendPeriod> = emptyList(),
+    val targetSummary: AnalystTargetSummary? = null,
+    val recentRatings: List<AnalystRatingEvent> = emptyList(),
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null
+) {
+    val hasAnyData: Boolean
+        get() = trendPeriods.any { it.total > 0 } ||
+            (targetSummary != null && (targetSummary.targetMean != null || targetSummary.targetHigh != null || targetSummary.targetLow != null)) ||
+            recentRatings.isNotEmpty()
+}

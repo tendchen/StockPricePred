@@ -1,40 +1,66 @@
 package com.tendchen.stockpricepred
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 internal fun NewsTabContent(
     newsData: StockNewsData?,
+    analystData: AnalystInsightsData? = null,
+    currentPrice: Double? = null,
+    isTwMarket: Boolean = false,
     onOpenArticle: (StockNewsItem) -> Unit,
     onRefresh: () -> Unit
 ) {
+    var analystExpanded by remember(analystData?.symbol) { mutableStateOf(true) }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header Row with count & refresh button
+        // 1. Analyst Insights Card (推薦走勢 / 目標價 vs 目前價位 / 近期評級)
+        AnalystInsightsCard(
+            analystData = analystData,
+            liveCurrentPrice = currentPrice,
+            isTwMarket = isTwMarket,
+            isExpanded = analystExpanded,
+            onToggleExpanded = { analystExpanded = !analystExpanded }
+        )
+
+        // 2. News Header Row with count & refresh button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -426,6 +452,741 @@ internal fun NewsArticleReaderScreen(
                     ) {
                         Text(text = "在瀏覽器開啟原文", fontSize = 14.sp)
                     }
+                }
+            }
+        }
+    }
+}
+
+private val RatingStrongBuyColor = Color(0xFF1B5E20)
+private val RatingBuyColor = Color(0xFF43A047)
+private val RatingHoldColor = Color(0xFFF9A825)
+private val RatingSellColor = Color(0xFFFB8C00)
+private val RatingStrongSellColor = Color(0xFFE53935)
+private val CurrentPricePinColor = Color(0xFFFF6F00)
+private val TargetMeanColor = Color(0xFF1565C0)
+
+@Composable
+private fun AnalystInsightsCard(
+    analystData: AnalystInsightsData?,
+    liveCurrentPrice: Double?,
+    isTwMarket: Boolean,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit
+) {
+    val summary = analystData?.targetSummary
+    val consensusInfo = remember(summary?.recommendationKey, summary?.recommendationMean) {
+        consensusLabelAndColor(summary?.recommendationKey.orEmpty(), summary?.recommendationMean)
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Card Header (collapsible)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "分析師看法",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (consensusInfo != null) {
+                        val (label, badgeColor) = consensusInfo
+                        val scoreText = summary?.recommendationMean?.let { mean ->
+                            " ${((mean * 10.0).roundToInt() / 10.0)}"
+                        }.orEmpty()
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = badgeColor.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "$label$scoreText",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = badgeColor,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+                Icon(
+                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (isExpanded) "收折分析師看法" else "展開分析師看法",
+                    tint = Color.Gray
+                )
+            }
+
+            if (isExpanded) {
+                when {
+                    analystData == null || analystData.isLoading -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 14.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(text = "正在載入分析師目標價與評級...", fontSize = 12.sp, color = Color.Gray)
+                        }
+                    }
+
+                    !analystData.hasAnyData -> {
+                        Text(
+                            text = analystData.errorMessage ?: "目前查無此標的之分析師評級資料",
+                            fontSize = 13.sp,
+                            color = Color.Gray,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    }
+
+                    else -> {
+                        val effectiveCurrent = liveCurrentPrice ?: summary?.currentPrice
+
+                        // Section A: Target Price Range vs Current Price
+                        if (summary != null && (summary.targetLow != null || summary.targetMean != null || summary.targetHigh != null)) {
+                            AnalystTargetPriceSection(
+                                summary = summary,
+                                currentPrice = effectiveCurrent,
+                                isTwMarket = isTwMarket
+                            )
+                        }
+
+                        // Section B: Recommendation Trend (4 months stacked bar)
+                        val validTrends = analystData.trendPeriods.filter { it.total > 0 }
+                        if (validTrends.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            AnalystRecommendationTrendSection(trends = validTrends)
+                        }
+
+                        // Section C: Recent Upgrade/Downgrade History
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        AnalystRecentRatingsSection(
+                            ratings = analystData.recentRatings,
+                            isTwMarket = isTwMarket
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun consensusLabelAndColor(key: String, mean: Double?): Pair<String, Color>? {
+    return when (key.lowercase()) {
+        "strong_buy", "strongbuy" -> "積極買進" to RatingStrongBuyColor
+        "buy" -> "買進" to RatingBuyColor
+        "hold" -> "持有" to RatingHoldColor
+        "underperform", "sell" -> "賣出" to RatingSellColor
+        "strong_sell", "strongsell" -> "積極賣出" to RatingStrongSellColor
+        else -> when {
+            mean == null -> null
+            mean <= 1.5 -> "積極買進" to RatingStrongBuyColor
+            mean <= 2.5 -> "買進" to RatingBuyColor
+            mean <= 3.5 -> "持有" to RatingHoldColor
+            mean <= 4.3 -> "賣出" to RatingSellColor
+            else -> "積極賣出" to RatingStrongSellColor
+        }
+    }
+}
+
+private fun analystTrendColor(isPositive: Boolean, isTwMarket: Boolean): Color {
+    return if (isTwMarket) {
+        if (isPositive) Color(0xFFE53935) else Color(0xFF43A047)
+    } else {
+        if (isPositive) Color(0xFF4CAF50) else Color(0xFFF44336)
+    }
+}
+
+private fun formatDiffPct(target: Double, current: Double?): Pair<String, Boolean>? {
+    if (current == null || current <= 0.0) return null
+    val pct = (target - current) / current * 100.0
+    val rounded = (abs(pct) * 10.0).roundToInt() / 10.0
+    val sign = if (pct >= 0.0) "+" else "-"
+    return "$sign$rounded%" to (pct >= 0.0)
+}
+
+@Composable
+private fun AnalystTargetPriceSection(
+    summary: AnalystTargetSummary,
+    currentPrice: Double?,
+    isTwMarket: Boolean
+) {
+    val low = summary.targetLow
+    val mean = summary.targetMean
+    val high = summary.targetHigh
+    val pricePrefix = if (isTwMarket) "" else "$"
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "分析師目標價 vs 目前價位",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (summary.numberOfAnalysts != null) {
+                Text(
+                    text = "共 ${summary.numberOfAnalysts} 位分析師",
+                    fontSize = 11.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        // Visual Price Target Range Gauge
+        val allPoints = listOfNotNull(low, mean, high, currentPrice)
+        if (allPoints.size >= 2) {
+            val minVal = allPoints.min()
+            val maxVal = allPoints.max()
+            val span = (maxVal - minVal).takeIf { it > 0.0 } ?: 1.0
+            val padMin = minVal - span * 0.06
+            val padMax = maxVal + span * 0.06
+            val padSpan = (padMax - padMin).coerceAtLeast(1e-6)
+            val trackColor = MaterialTheme.colorScheme.surfaceVariant
+            val surfaceColor = MaterialTheme.colorScheme.surface
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+            ) {
+                val hPad = 14.dp.toPx()
+                val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
+                val centerY = size.height / 2f
+                val trackH = 7.dp.toPx()
+
+                fun xFor(v: Double): Float {
+                    val ratio = ((v - padMin) / padSpan).toFloat().coerceIn(0f, 1f)
+                    return hPad + usableW * ratio
+                }
+
+                // Full background track
+                drawRoundRect(
+                    color = trackColor,
+                    topLeft = Offset(hPad, centerY - trackH / 2f),
+                    size = Size(usableW, trackH),
+                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
+                )
+
+                // Target [Low..High] range fill
+                if (low != null && high != null && high >= low) {
+                    val xLow = xFor(low)
+                    val xHigh = xFor(high)
+                    drawRoundRect(
+                        color = TargetMeanColor.copy(alpha = 0.28f),
+                        topLeft = Offset(xLow, centerY - trackH / 2f),
+                        size = Size((xHigh - xLow).coerceAtLeast(4f), trackH),
+                        cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
+                    )
+                    // Low & High end ticks
+                    drawCircle(color = TargetMeanColor.copy(alpha = 0.7f), radius = 4.dp.toPx(), center = Offset(xLow, centerY))
+                    drawCircle(color = TargetMeanColor.copy(alpha = 0.7f), radius = 4.dp.toPx(), center = Offset(xHigh, centerY))
+                }
+
+                // Average Target marker (blue vertical tick + circle)
+                if (mean != null) {
+                    val xMean = xFor(mean)
+                    drawLine(
+                        color = TargetMeanColor,
+                        start = Offset(xMean, centerY - 11.dp.toPx()),
+                        end = Offset(xMean, centerY + 11.dp.toPx()),
+                        strokeWidth = 2.5.dp.toPx()
+                    )
+                    drawCircle(color = surfaceColor, radius = 5.5.dp.toPx(), center = Offset(xMean, centerY))
+                    drawCircle(color = TargetMeanColor, radius = 4.dp.toPx(), center = Offset(xMean, centerY))
+                }
+
+                // Current Price marker (prominent amber-orange pin)
+                if (currentPrice != null) {
+                    val xCur = xFor(currentPrice)
+                    drawCircle(color = surfaceColor, radius = 7.5.dp.toPx(), center = Offset(xCur, centerY))
+                    drawCircle(color = CurrentPricePinColor, radius = 5.5.dp.toPx(), center = Offset(xCur, centerY))
+                }
+            }
+        }
+
+        // 4 Summary Columns: 最低 / 平均 / 最高 / 目前
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TargetPriceMetricTile(
+                label = "最低",
+                priceText = low?.let { "$pricePrefix${formatPriceText(it)}" } ?: "--",
+                diffInfo = low?.let { formatDiffPct(it, currentPrice) },
+                isTwMarket = isTwMarket,
+                accentColor = null,
+                modifier = Modifier.weight(1f)
+            )
+            TargetPriceMetricTile(
+                label = "平均",
+                priceText = mean?.let { "$pricePrefix${formatPriceText(it)}" } ?: "--",
+                diffInfo = mean?.let { formatDiffPct(it, currentPrice) },
+                isTwMarket = isTwMarket,
+                accentColor = TargetMeanColor,
+                modifier = Modifier.weight(1f)
+            )
+            TargetPriceMetricTile(
+                label = "最高",
+                priceText = high?.let { "$pricePrefix${formatPriceText(it)}" } ?: "--",
+                diffInfo = high?.let { formatDiffPct(it, currentPrice) },
+                isTwMarket = isTwMarket,
+                accentColor = null,
+                modifier = Modifier.weight(1f)
+            )
+            TargetPriceMetricTile(
+                label = "目前",
+                priceText = currentPrice?.let { "$pricePrefix${formatPriceText(it)}" } ?: "--",
+                diffInfo = null,
+                isTwMarket = isTwMarket,
+                accentColor = CurrentPricePinColor,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TargetPriceMetricTile(
+    label: String,
+    priceText: String,
+    diffInfo: Pair<String, Boolean>?,
+    isTwMarket: Boolean,
+    accentColor: Color?,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                if (accentColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                }
+                Text(
+                    text = label,
+                    fontSize = 11.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Text(
+                text = priceText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = accentColor ?: MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (diffInfo != null) {
+                Text(
+                    text = diffInfo.first,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = analystTrendColor(diffInfo.second, isTwMarket),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            } else {
+                Text(
+                    text = if (label == "目前") "現價" else " ",
+                    fontSize = 10.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalystRecommendationTrendSection(
+    trends: List<AnalystTrendPeriod>
+) {
+    val maxTotal = (trends.maxOfOrNull { it.total } ?: 1).coerceAtLeast(1)
+    val latest = trends.last()
+    val maxBarHeight = 88.dp
+
+    fun periodLabel(period: String): String = when (period) {
+        "-3m" -> "3個月前"
+        "-2m" -> "2個月前"
+        "-1m" -> "上個月"
+        "0m" -> "本月"
+        else -> period
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "推薦走勢 (近 ${trends.size} 個月)",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "本月共 ${latest.total} 位",
+                fontSize = 11.sp,
+                color = Color.Gray,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        // Stacked vertical bars
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            trends.forEach { item ->
+                val barTotalHeight = maxBarHeight * (item.total.toFloat() / maxTotal.toFloat()).coerceIn(0.12f, 1f)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = item.total.toString(),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Box(
+                        modifier = Modifier
+                            .height(maxBarHeight)
+                            .width(30.dp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(26.dp)
+                                .height(barTotalHeight)
+                                .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                        ) {
+                            // Top to bottom: StrongSell -> Sell -> Hold -> Buy -> StrongBuy
+                            val segments = listOf(
+                                item.strongSell to RatingStrongSellColor,
+                                item.sell to RatingSellColor,
+                                item.hold to RatingHoldColor,
+                                item.buy to RatingBuyColor,
+                                item.strongBuy to RatingStrongBuyColor
+                            )
+                            segments.forEach { (count, segColor) ->
+                                if (count > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(count.toFloat())
+                                            .background(segColor)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = periodLabel(item.period),
+                        fontSize = 11.sp,
+                        fontWeight = if (item.period == "0m") FontWeight.Bold else FontWeight.Normal,
+                        color = if (item.period == "0m") MaterialTheme.colorScheme.onSurface else Color.Gray,
+                        maxLines = 1,
+                        softWrap = false,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+
+        // Compact 2-row legend with latest month counts
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                RatingLegendChip("積極買進", latest.strongBuy, RatingStrongBuyColor)
+                RatingLegendChip("買進", latest.buy, RatingBuyColor)
+                RatingLegendChip("持有", latest.hold, RatingHoldColor)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                RatingLegendChip("賣出", latest.sell, RatingSellColor)
+                RatingLegendChip("積極賣出", latest.strongSell, RatingStrongSellColor)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RatingLegendChip(
+    label: String,
+    count: Int,
+    color: Color
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = "$label $count",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun AnalystRecentRatingsSection(
+    ratings: List<AnalystRatingEvent>,
+    isTwMarket: Boolean
+) {
+    var showAll by remember(ratings) { mutableStateOf(false) }
+    val pricePrefix = if (isTwMarket) "" else "$"
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "近期機構評級",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (ratings.isNotEmpty()) {
+                Text(
+                    text = "近 ${ratings.size} 筆",
+                    fontSize = 11.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        if (ratings.isEmpty()) {
+            Text(
+                text = "暫無近期機構個別評級異動紀錄",
+                fontSize = 12.sp,
+                color = Color.Gray
+            )
+        } else {
+            val visibleRatings = if (showAll) ratings else ratings.take(5)
+            visibleRatings.forEachIndexed { idx, event ->
+                if (idx > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                }
+                AnalystRatingEventRow(
+                    event = event,
+                    pricePrefix = pricePrefix,
+                    isTwMarket = isTwMarket
+                )
+            }
+
+            if (ratings.size > 5) {
+                TextButton(
+                    onClick = { showAll = !showAll },
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (showAll) "收折評級列表" else "展開更多 (共 ${ratings.size} 筆)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalystRatingEventRow(
+    event: AnalystRatingEvent,
+    pricePrefix: String,
+    isTwMarket: Boolean
+) {
+    val (actionLabel, actionColor) = when (event.action) {
+        "init" -> "首次評級" to Color(0xFF1565C0)
+        "up" -> "升評" to analystTrendColor(isPositive = true, isTwMarket = isTwMarket)
+        "down" -> "降評" to analystTrendColor(isPositive = false, isTwMarket = isTwMarket)
+        "reit" -> "重申" to Color(0xFF607D8B)
+        "main" -> "持平" to Color(0xFF607D8B)
+        else -> "評級" to Color.Gray
+    }
+
+    val gradeText = when {
+        event.fromGrade.isNotBlank() && event.toGrade.isNotBlank() && event.fromGrade != event.toGrade ->
+            "${event.fromGrade} → ${event.toGrade}"
+        event.toGrade.isNotBlank() -> event.toGrade
+        else -> event.fromGrade
+    }
+
+    val ptCurr = event.currentPriceTarget
+    val ptPrior = event.priorPriceTarget
+    val ptText = when {
+        ptCurr != null && ptPrior != null && abs(ptCurr - ptPrior) > 0.001 ->
+            "目標價 $pricePrefix${formatPriceText(ptPrior)} → $pricePrefix${formatPriceText(ptCurr)}"
+        ptCurr != null ->
+            "目標價 $pricePrefix${formatPriceText(ptCurr)}"
+        else -> ""
+    }
+    val ptColor = when {
+        ptCurr != null && ptPrior != null && ptCurr > ptPrior ->
+            analystTrendColor(isPositive = true, isTwMarket = isTwMarket)
+        ptCurr != null && ptPrior != null && ptCurr < ptPrior ->
+            analystTrendColor(isPositive = false, isTwMarket = isTwMarket)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = actionColor.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = actionLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = actionColor,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Text(
+                    text = event.firm,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (event.date.isNotBlank()) {
+                Text(
+                    text = event.date,
+                    fontSize = 11.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        if (gradeText.isNotBlank() || ptText.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = gradeText,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                )
+                if (ptText.isNotBlank()) {
+                    Text(
+                        text = ptText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = ptColor,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }

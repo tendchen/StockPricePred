@@ -106,6 +106,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val selectedFundamentalData by viewModel.selectedFundamentalData.collectAsState()
     val selectedAfterHoursData by viewModel.selectedAfterHoursData.collectAsState()
     val selectedNewsData by viewModel.selectedNewsData.collectAsState()
+    val selectedAnalystData by viewModel.selectedAnalystData.collectAsState()
     val activeNewsArticle by viewModel.activeNewsArticle.collectAsState()
     val taiexDisplayMode by viewModel.taiexDisplayMode.collectAsState()
     val taiexQuote by viewModel.taiexQuote.collectAsState()
@@ -224,6 +225,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 fundamentalData = selectedFundamentalData,
                 afterHoursData = selectedAfterHoursData,
                 newsData = selectedNewsData,
+                analystData = selectedAnalystData,
                 activeNewsArticle = activeNewsArticle,
                 onOpenNewsArticle = { viewModel.openNewsArticle(it) },
                 onCloseNewsArticle = { viewModel.closeNewsArticle() },
