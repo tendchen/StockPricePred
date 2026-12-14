@@ -265,17 +265,24 @@ private fun InstitutionalDetailContent(days: List<InstitutionalDayRecord>) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${selectedRec.displayDate}（點選或拖曳圖表查看每日）",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        text = selectedRec.displayDate,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         selectedRec.closePrice?.let { price ->
                             Text(
                                 text = "收盤 ${formatPriceText(price)}",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = ChartPriceAmber
+                                color = ChartPriceAmber,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         selectedRec.changePercent?.let { pct ->
@@ -283,7 +290,9 @@ private fun InstitutionalDetailContent(days: List<InstitutionalDayRecord>) {
                                 text = formatSignedPercent(pct),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = signedDoubleTwColor(pct)
+                                color = signedDoubleTwColor(pct),
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -514,42 +523,57 @@ private fun MainForceDetailContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${selectedRec.displayDate}（點選或拖曳圖表查看每日）",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        text = selectedRec.displayDate,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        selectedRec.changePercent?.let { pct ->
-                            Text(
-                                text = "漲跌幅 ${formatSignedPercent(pct)}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = signedDoubleTwColor(pct)
-                            )
-                        }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         selectedRec.closePrice?.let { price ->
                             Text(
-                                text = formatPriceText(price),
+                                text = "收盤 ${formatPriceText(price)}",
                                 fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                fontWeight = FontWeight.Bold,
+                                color = ChartPriceAmber,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        selectedRec.changePercent?.let { pct ->
+                            Text(
+                                text = formatSignedPercent(pct),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = signedDoubleTwColor(pct),
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "主力增減 ${formatSignedLots(selectedRec.netLots)} 張",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = signedTwColor(selectedRec.netLots)
+                        color = signedTwColor(selectedRec.netLots),
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Text(
-                        text = "買超前15: ${formatWithCommas(selectedRec.overbuyLots)} / 賣超前15: ${formatWithCommas(selectedRec.oversellLots)}",
+                        text = "買15: ${formatWithCommas(selectedRec.overbuyLots)} / 賣15: ${formatWithCommas(selectedRec.oversellLots)}",
                         fontSize = 11.sp,
-                        color = Color.Gray
+                        color = Color.Gray,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -620,11 +644,11 @@ private fun MainForceDetailContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 DetailHeaderCell("日期", Modifier.weight(0.95f), TextAlign.Start)
-                DetailHeaderCell("主力增減", Modifier.weight(1.1f), TextAlign.End)
-                DetailHeaderCell("前15買超", Modifier.weight(0.95f), TextAlign.End)
-                DetailHeaderCell("前15賣超", Modifier.weight(0.95f), TextAlign.End)
-                DetailHeaderCell("漲跌幅", Modifier.weight(0.95f), TextAlign.End)
-                DetailHeaderCell("收盤", Modifier.weight(0.9f), TextAlign.End)
+                DetailHeaderCell("主力增減", Modifier.weight(1.05f), TextAlign.End)
+                DetailHeaderCell("前15買超", Modifier.weight(0.9f), TextAlign.End)
+                DetailHeaderCell("前15賣超", Modifier.weight(0.9f), TextAlign.End)
+                DetailHeaderCell("收盤", Modifier.weight(0.95f), TextAlign.End)
+                DetailHeaderCell("漲跌幅", Modifier.weight(1f), TextAlign.End)
             }
 
             days.forEachIndexed { idx, rec ->
@@ -648,21 +672,37 @@ private fun MainForceDetailContent(
                         fontSize = 11.sp,
                         color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.weight(0.95f)
                     )
-                    DetailSignedCell(rec.netLots, Modifier.weight(1.1f), bold = true)
+                    DetailSignedCell(rec.netLots, Modifier.weight(1.05f), bold = true)
                     Text(
                         text = formatWithCommas(rec.overbuyLots),
                         fontSize = 11.sp,
                         color = ChartRed,
                         textAlign = TextAlign.End,
-                        modifier = Modifier.weight(0.95f)
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(0.9f)
                     )
                     Text(
                         text = formatWithCommas(rec.oversellLots),
                         fontSize = 11.sp,
                         color = ChartGreen,
                         textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(0.9f)
+                    )
+                    Text(
+                        text = rec.closePrice?.let { formatPriceText(it) } ?: "-",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = ChartPriceAmber,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.weight(0.95f)
                     )
                     Text(
@@ -671,13 +711,9 @@ private fun MainForceDetailContent(
                         fontWeight = FontWeight.Medium,
                         color = rec.changePercent?.let { signedDoubleTwColor(it) } ?: Color.Gray,
                         textAlign = TextAlign.End,
-                        modifier = Modifier.weight(0.95f)
-                    )
-                    Text(
-                        text = rec.closePrice?.let { formatPriceText(it) } ?: "-",
-                        fontSize = 11.sp,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.weight(0.9f)
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }

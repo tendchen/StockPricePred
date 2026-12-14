@@ -409,9 +409,9 @@ private fun MainForceInlineContent(
         verticalAlignment = Alignment.CenterVertically
     ) {
         TableHeaderCell("日期", Modifier.weight(0.9f), TextAlign.Start)
-        TableHeaderCell("主力增減（張）", Modifier.weight(1.45f), TextAlign.End)
-        TableHeaderCell("漲跌幅", Modifier.weight(0.95f), TextAlign.End)
+        TableHeaderCell("主力增減（張）", Modifier.weight(1.4f), TextAlign.End)
         TableHeaderCell("收盤", Modifier.weight(0.9f), TextAlign.End)
+        TableHeaderCell("漲跌幅", Modifier.weight(1f), TextAlign.End)
     }
 
     val maxAbs = days.maxOfOrNull { abs(it.netLots) }?.coerceAtLeast(1L) ?: 1L
@@ -428,11 +428,13 @@ private fun MainForceInlineContent(
                 text = formatShortDate(rec.date),
                 fontSize = 12.sp,
                 color = Color.Gray,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.weight(0.9f)
             )
             Box(
                 modifier = Modifier
-                    .weight(1.45f)
+                    .weight(1.4f)
                     .height(22.dp),
                 contentAlignment = Alignment.CenterEnd
             ) {
@@ -447,23 +449,29 @@ private fun MainForceInlineContent(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = barColor,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(end = 4.dp)
                 )
             }
+            Text(
+                text = rec.closePrice?.let { formatPriceText(it) } ?: "-",
+                fontSize = 12.sp,
+                textAlign = TextAlign.End,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.weight(0.9f)
+            )
             Text(
                 text = rec.changePercent?.let { formatSignedPercent(it) } ?: "-",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.End,
                 color = rec.changePercent?.let { signedDoubleTwColor(it) } ?: Color.Gray,
-                modifier = Modifier.weight(0.95f)
-            )
-            Text(
-                text = rec.closePrice?.let { formatPriceText(it) } ?: "-",
-                fontSize = 12.sp,
-                textAlign = TextAlign.End,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(0.9f)
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.weight(1f)
             )
         }
     }
