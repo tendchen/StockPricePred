@@ -887,4 +887,93 @@ class StockDetailTest {
         val usLabel = repository.formatEpochSecToHHmm(1782912600L, -14400L)
         assertEquals("09:30", usLabel)
     }
+
+    @Test
+    fun parseTwStockNewsRss_parsesItemsAndConvertsGmtToTaipeiTime() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <rss version="2.0"><channel>
+              <item>
+                <title><![CDATA[台積電早盤強彈 &amp; 營收創高]]></title>
+                <link>https://tw.stock.yahoo.com/news/tsmc-1.html</link>
+                <pubDate>Mon, 14 Dec 2026 02:51:13 GMT</pubDate>
+                <description><![CDATA[台積電今日早盤開高走高，法人看好後市。]]></description>
+              </item>
+              <item>
+                <title><![CDATA[夜盤轉強帶動半導體]]></title>
+                <link>https://tw.stock.yahoo.com/news/tsmc-2.html</link>
+                <pubDate>Sun, 13 Dec 2026 23:30:00 GMT</pubDate>
+                <description><![CDATA[美股收紅激勵亞股表現。]]></description>
+              </item>
+            </channel></rss>
+        """.trimIndent()
+
+        val items = repository.parseTwStockNewsRss(xml)
+        assertEquals(2, items.size)
+        assertEquals("台積電早盤強彈 & 營收創高", items[0].title)
+        assertEquals("2026/12/14 10:51", items[0].publishedAt)
+        assertEquals("台積電今日早盤開高走高，法人看好後市。", items[0].summary)
+        // 23:30 GMT + 8h rolls over to next day 07:30 Taipei
+        assertEquals("2026/12/14 07:30", items[1].publishedAt)
+    }
+
+    @Test
+    fun parseYahooNewsArticleHtml_extractsMetadataAndCleanBodyParagraphs() {
+        val html = """
+            <html>
+            <head>
+              <script type="application/ld+json">
+                {"@type":"NewsArticle","headline":"台積電法說聚焦先進製程","author":{"@type":"Person","name":"民視財經網"},"datePublished":"2026-12-14T02:51:13Z"}
+              </script>
+            </head>
+            <body>
+              <article>
+                <picture><img src="cover.jpg"/></picture>
+                <svg><path d="M0 0h10v10z"/></svg>
+                <p>將 Yahoo 加入 Google 優先推薦來源</p>
+                <div class="atoms">
+                  <p class="mb-module-gap text-batcave">第一段：台積電（2330）受惠 AI 需求強勁，先進製程產能滿載。</p>
+                  <p class="mb-module-gap text-batcave">第二段：法人預期今年資本支出將維持高檔水準。</p>
+                  <p class="read-more-vendor">點我看更多民視報導</p>
+                </div>
+              </article>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val parsed = repository.parseYahooNewsArticleHtml(
+            html = html,
+            fallbackTitle = "fallback",
+            fallbackTime = "",
+            fallbackSummary = "summary",
+            url = "https://tw.stock.yahoo.com/news/test.html"
+        )
+        assertEquals("台積電法說聚焦先進製程", parsed.title)
+        assertEquals("民視財經網", parsed.source)
+        assertEquals("2026/12/14 10:51", parsed.publishedAt)
+        assertEquals(2, parsed.paragraphs.size)
+        assertEquals("第一段：台積電（2330）受惠 AI 需求強勁，先進製程產能滿載。", parsed.paragraphs[0])
+        assertEquals("第二段：法人預期今年資本支出將維持高檔水準。", parsed.paragraphs[1])
+        assertNull(parsed.errorMessage)
+    }
+
+    @Test
+    fun parseFinMindStockNews_parsesAndDeduplicatesNewestFirst() {
+        val json = """
+            {
+              "msg": "success",
+              "status": 200,
+              "data": [
+                {"date": "2026-12-13 09:00:00", "stock_id": "2330", "link": "https://example.com/1", "source": "經濟日報", "title": "台積電舊聞 - 經濟日報"},
+                {"date": "2026-12-14 10:15:00", "stock_id": "2330", "link": "https://example.com/2", "source": "工商時報", "title": "台積電最新消息 - 工商時報"}
+              ]
+            }
+        """.trimIndent()
+
+        val items = repository.parseFinMindStockNews(json)
+        assertEquals(2, items.size)
+        assertEquals("台積電最新消息", items[0].title)
+        assertEquals("工商時報", items[0].source)
+        assertEquals("2026/12/14 10:15", items[0].publishedAt)
+    }
 }

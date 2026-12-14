@@ -14,7 +14,8 @@ expect fun platformDisplayName(): String
 enum class DetailTab(val title: String) {
     TRADING("交易面"),
     TECHNICAL("技術面"),
-    FUNDAMENTAL("基本面")
+    FUNDAMENTAL("基本面"),
+    NEWS("消息面")
 }
 
 data class TradeTick(
@@ -229,5 +230,30 @@ data class AfterHoursData(
     val topBrokers: List<BrokerTradeRecord> = emptyList(),
     val calendarEvents: List<StockCalendarEvent> = emptyList(),
     val isLoading: Boolean = true,
+    val errorMessage: String? = null
+)
+
+data class StockNewsItem(
+    val title: String,
+    val summary: String,
+    val link: String,
+    val publishedAt: String,
+    val source: String = ""
+)
+
+data class StockNewsData(
+    val symbol: String,
+    val items: List<StockNewsItem> = emptyList(),
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null
+)
+
+data class NewsArticleContent(
+    val url: String,
+    val title: String,
+    val source: String = "",
+    val publishedAt: String = "",
+    val paragraphs: List<String> = emptyList(),
+    val isLoading: Boolean = false,
     val errorMessage: String? = null
 )

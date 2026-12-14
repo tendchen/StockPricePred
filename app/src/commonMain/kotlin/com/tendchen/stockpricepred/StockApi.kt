@@ -57,6 +57,16 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         return client.get(wrapUrl(fullUrl)).body()
     }
 
+    suspend fun getTwStockNewsRss(symbol: String): String {
+        val normalized = symbol.uppercase().trim().encodeURLQueryComponent()
+        val fullUrl = "https://tw.stock.yahoo.com/rss?s=$normalized"
+        return client.get(wrapUrl(fullUrl)).body()
+    }
+
+    suspend fun getNewsArticleHtml(articleUrl: String): String {
+        return client.get(wrapUrl(articleUrl)).body()
+    }
+
     suspend fun getChartWithDividends(symbol: String, range: String = "5y", interval: String = "1d"): String {
         val encodedSymbol = symbol.encodeURLPathPart()
         val fullUrl = "https://query2.finance.yahoo.com/v8/finance/chart/$encodedSymbol?range=$range&interval=$interval&events=div"

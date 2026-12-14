@@ -89,6 +89,12 @@ class StockViewModel {
     private val _selectedAfterHoursData = MutableStateFlow<AfterHoursData?>(null)
     val selectedAfterHoursData: StateFlow<AfterHoursData?> = _selectedAfterHoursData.asStateFlow()
 
+    private val _selectedNewsData = MutableStateFlow<StockNewsData?>(null)
+    val selectedNewsData: StateFlow<StockNewsData?> = _selectedNewsData.asStateFlow()
+
+    private val _activeNewsArticle = MutableStateFlow<NewsArticleContent?>(null)
+    val activeNewsArticle: StateFlow<NewsArticleContent?> = _activeNewsArticle.asStateFlow()
+
     private val _taiexDisplayMode = MutableStateFlow(
         TaiexDisplayMode.fromCode(storage.getString("taiex_display_mode", "2").toIntOrNull() ?: 2)
     )
@@ -105,9 +111,12 @@ class StockViewModel {
     private var technicalJob: Job? = null
     private var fundamentalJob: Job? = null
     private var afterHoursJob: Job? = null
+    private var newsJob: Job? = null
+    private var articleJob: Job? = null
     private var taiexJob: Job? = null
     private var visitJob: Job? = null
     private val pollingJobs = mutableMapOf<String, Job>()
+    private val newsArticleCache = mutableMapOf<String, NewsArticleContent>()
 
     init {
         viewModelScope.launch {
@@ -383,11 +392,15 @@ class StockViewModel {
         _selectedTechnicalData.value = TechnicalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedFundamentalData.value = FundamentalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedAfterHoursData.value = if (isTw) AfterHoursData(symbol = target, isLoading = true) else null
+        _selectedNewsData.value = if (isTw) StockNewsData(symbol = target, isLoading = true) else null
+        _activeNewsArticle.value = null
 
         detailJob?.cancel()
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
+        newsJob?.cancel()
+        articleJob?.cancel()
 
         detailJob = viewModelScope.launch {
             repository.getStockDetailFlow(target, isTw).collect { detail ->
@@ -405,6 +418,52 @@ class StockViewModel {
                 _selectedAfterHoursData.value = repository.fetchAfterHoursData(target)
             }
         } else null
+        newsJob = if (isTw) {
+            viewModelScope.launch {
+                _selectedNewsData.value = repository.fetchTwStockNews(target)
+            }
+        } else null
+    }
+
+    fun refreshStockNews() {
+        val target = _selectedSymbol.value ?: return
+        val isTw = _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
+        if (!isTw) return
+        newsJob?.cancel()
+        _selectedNewsData.value = StockNewsData(symbol = target, isLoading = true)
+        newsJob = viewModelScope.launch {
+            _selectedNewsData.value = repository.fetchTwStockNews(target)
+        }
+    }
+
+    fun openNewsArticle(item: StockNewsItem) {
+        articleJob?.cancel()
+        val cached = newsArticleCache[item.link]
+        if (cached != null) {
+            _activeNewsArticle.value = cached
+            return
+        }
+        _activeNewsArticle.value = NewsArticleContent(
+            url = item.link,
+            title = item.title,
+            source = item.source,
+            publishedAt = item.publishedAt,
+            paragraphs = emptyList(),
+            isLoading = true
+        )
+        articleJob = viewModelScope.launch {
+            val loaded = repository.fetchNewsArticleContent(item)
+            if (loaded.paragraphs.isNotEmpty() && loaded.errorMessage == null) {
+                newsArticleCache[item.link] = loaded
+            }
+            _activeNewsArticle.value = loaded
+        }
+    }
+
+    fun closeNewsArticle() {
+        articleJob?.cancel()
+        articleJob = null
+        _activeNewsArticle.value = null
     }
 
     fun closeStockDetail() {
@@ -412,15 +471,21 @@ class StockViewModel {
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
+        newsJob?.cancel()
+        articleJob?.cancel()
         detailJob = null
         technicalJob = null
         fundamentalJob = null
         afterHoursJob = null
+        newsJob = null
+        articleJob = null
         _selectedSymbol.value = null
         _selectedStockDetail.value = null
         _selectedTechnicalData.value = null
         _selectedFundamentalData.value = null
         _selectedAfterHoursData.value = null
+        _selectedNewsData.value = null
+        _activeNewsArticle.value = null
     }
 
     fun refreshVisitStats() {
@@ -444,6 +509,8 @@ class StockViewModel {
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
+        newsJob?.cancel()
+        articleJob?.cancel()
         taiexJob?.cancel()
         visitJob?.cancel()
         viewModelScope.cancel()

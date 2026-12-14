@@ -3464,4 +3464,377 @@ internal data class TwRealtimeQuote(
             errorMessage = if (!hasAny) "目前查無此標的之盤後資訊" else null
         )
     }
+
+    internal fun decodeHtmlEntities(input: String): String {
+        if (!input.contains('&')) return input
+        val entityRegex = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
+        return entityRegex.replace(input) { match ->
+            val token = match.groupValues[1]
+            when {
+                token.startsWith("#x", ignoreCase = true) -> {
+                    val code = token.substring(2).toIntOrNull(16)
+                    if (code != null && code in 1..0xFFFF) code.toChar().toString() else match.value
+                }
+                token.startsWith("#") -> {
+                    val code = token.substring(1).toIntOrNull()
+                    if (code != null && code in 1..0xFFFF) code.toChar().toString() else match.value
+                }
+                else -> when (token) {
+                    "amp" -> "&"
+                    "lt" -> "<"
+                    "gt" -> ">"
+                    "quot" -> "\""
+                    "apos" -> "'"
+                    "nbsp" -> " "
+                    "mdash" -> "—"
+                    "ndash" -> "–"
+                    "hellip" -> "…"
+                    "ldquo" -> "“"
+                    "rdquo" -> "”"
+                    "lsquo" -> "‘"
+                    "rsquo" -> "’"
+                    else -> match.value
+                }
+            }
+        }
+    }
+
+    private fun daysFromCivil(year: Int, month: Int, day: Int): Long {
+        val y = if (month <= 2) year - 1 else year
+        val era = (if (y >= 0) y else y - 399) / 400
+        val yoe = y - era * 400
+        val doy = (153 * (month + if (month > 2) -3 else 9) + 2) / 5 + day - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146097L + doe - 719468L
+    }
+
+    internal fun parseRfc2822ToTaipeiTime(pubDate: String): String {
+        val cleaned = pubDate.trim()
+        if (cleaned.isEmpty()) return ""
+        val regex = Regex("""(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?""")
+        val m = regex.find(cleaned) ?: return cleaned
+        val day = m.groupValues[1].toIntOrNull() ?: return cleaned
+        val monthStr = m.groupValues[2].lowercase()
+        val month = when (monthStr) {
+            "jan" -> 1; "feb" -> 2; "mar" -> 3; "apr" -> 4
+            "may" -> 5; "jun" -> 6; "jul" -> 7; "aug" -> 8
+            "sep" -> 9; "oct" -> 10; "nov" -> 11; "dec" -> 12
+            else -> return cleaned
+        }
+        val year = m.groupValues[3].toIntOrNull() ?: return cleaned
+        val hour = m.groupValues[4].toIntOrNull() ?: return cleaned
+        val minute = m.groupValues[5].toIntOrNull() ?: return cleaned
+        val second = m.groupValues[6].toIntOrNull() ?: 0
+
+        val epochSecUtc = daysFromCivil(year, month, day) * 86400L + hour * 3600L + minute * 60L + second
+        val dateStr = formatEpochSecToDate(epochSecUtc, tzOffsetSec = 28800L).replace("-", "/")
+        val hhmm = formatEpochSecToHHmm(epochSecUtc, tzOffsetSec = 28800L)
+        return "$dateStr $hhmm"
+    }
+
+    internal fun parseIsoUtcToTaipeiTime(isoDate: String): String {
+        val cleaned = isoDate.trim()
+        val regex = Regex("""(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?""")
+        val m = regex.find(cleaned) ?: return cleaned
+        val year = m.groupValues[1].toIntOrNull() ?: return cleaned
+        val month = m.groupValues[2].toIntOrNull() ?: return cleaned
+        val day = m.groupValues[3].toIntOrNull() ?: return cleaned
+        val hour = m.groupValues[4].toIntOrNull() ?: return cleaned
+        val minute = m.groupValues[5].toIntOrNull() ?: return cleaned
+        val second = m.groupValues[6].toIntOrNull() ?: 0
+        val tz = m.groupValues[7]
+
+        val sourceOffsetSec = when {
+            tz.isEmpty() || tz == "Z" -> 0L
+            else -> {
+                val sign = if (tz.startsWith("-")) -1L else 1L
+                val digits = tz.substring(1).replace(":", "")
+                val offH = digits.take(2).toLongOrNull() ?: 0L
+                val offM = digits.drop(2).take(2).toLongOrNull() ?: 0L
+                sign * (offH * 3600L + offM * 60L)
+            }
+        }
+        val epochSecUtc = daysFromCivil(year, month, day) * 86400L + hour * 3600L + minute * 60L + second - sourceOffsetSec
+        val dateStr = formatEpochSecToDate(epochSecUtc, tzOffsetSec = 28800L).replace("-", "/")
+        val hhmm = formatEpochSecToHHmm(epochSecUtc, tzOffsetSec = 28800L)
+        return "$dateStr $hhmm"
+    }
+
+    internal fun parseTwStockNewsRss(xmlStr: String): List<StockNewsItem> {
+        if (xmlStr.isBlank()) return emptyList()
+        val itemRegex = Regex("<item>([\\s\\S]*?)</item>", RegexOption.IGNORE_CASE)
+        val tagRegexCache = mapOf(
+            "title" to Regex("<title>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE),
+            "link" to Regex("<link>([\\s\\S]*?)</link>", RegexOption.IGNORE_CASE),
+            "pubDate" to Regex("<pubDate>([\\s\\S]*?)</pubDate>", RegexOption.IGNORE_CASE),
+            "description" to Regex("<description>([\\s\\S]*?)</description>", RegexOption.IGNORE_CASE)
+        )
+        val htmlTagRegex = Regex("<[^>]+>")
+
+        fun extractTag(block: String, name: String): String {
+            val raw = tagRegexCache[name]?.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+            val unwrapped = if (raw.startsWith("<![CDATA[") && raw.endsWith("]]>")) {
+                raw.removePrefix("<![CDATA[").removeSuffix("]]>").trim()
+            } else {
+                raw
+            }
+            val stripped = htmlTagRegex.replace(unwrapped, "")
+            return decodeHtmlEntities(stripped).replace(Regex("\\s+"), " ").trim()
+        }
+
+        val seenKeys = mutableSetOf<String>()
+        val results = mutableListOf<StockNewsItem>()
+        for (match in itemRegex.findAll(xmlStr)) {
+            val block = match.groupValues[1]
+            val title = extractTag(block, "title")
+            val link = extractTag(block, "link")
+            if (title.isBlank() || link.isBlank()) continue
+            val dedupKey = link.ifBlank { title }
+            if (!seenKeys.add(dedupKey)) continue
+
+            val summary = extractTag(block, "description")
+            val pubRaw = extractTag(block, "pubDate")
+            val publishedAt = parseRfc2822ToTaipeiTime(pubRaw)
+
+            results.add(
+                StockNewsItem(
+                    title = title,
+                    summary = summary,
+                    link = link,
+                    publishedAt = publishedAt,
+                    source = "Yahoo股市"
+                )
+            )
+        }
+        return results
+    }
+
+    internal fun parseFinMindStockNews(jsonStr: String, limit: Int = 25): List<StockNewsItem> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val data = root["data"]?.jsonArray ?: return emptyList()
+        val seen = mutableSetOf<String>()
+        val items = mutableListOf<StockNewsItem>()
+        for (i in data.lastIndex downTo 0) {
+            val obj = data[i] as? JsonObject ?: continue
+            val rawTitle = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val link = obj["link"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val source = obj["source"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val dateRaw = obj["date"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (rawTitle.isBlank() || link.isBlank()) continue
+
+            val cleanTitle = if (source.isNotBlank() && rawTitle.endsWith(" - $source")) {
+                rawTitle.removeSuffix(" - $source").trim()
+            } else {
+                rawTitle
+            }
+            if (!seen.add(cleanTitle)) continue
+
+            val displayTime = if (dateRaw.length >= 16) {
+                dateRaw.substring(0, 16).replace("-", "/")
+            } else {
+                dateRaw.replace("-", "/")
+            }
+
+            items.add(
+                StockNewsItem(
+                    title = cleanTitle,
+                    summary = "",
+                    link = link,
+                    publishedAt = displayTime,
+                    source = source
+                )
+            )
+            if (items.size >= limit) break
+        }
+        return items
+    }
+
+    internal fun parseYahooNewsArticleHtml(
+        html: String,
+        fallbackTitle: String,
+        fallbackTime: String,
+        fallbackSummary: String,
+        url: String
+    ): NewsArticleContent {
+        var title = fallbackTitle
+        var source = ""
+        var publishedAt = fallbackTime
+
+        // 1. Extract metadata from JSON-LD (NewsArticle)
+        val ldRegex = Regex(
+            """<script[^>]*type=["']application/ld\+json["'][^>]*>([\s\S]*?)</script>""",
+            RegexOption.IGNORE_CASE
+        )
+        for (match in ldRegex.findAll(html)) {
+            val ldText = match.groupValues[1].trim()
+            val parsed = safeParseJson(ldText)
+            val obj = when (parsed) {
+                is JsonObject -> parsed
+                is JsonArray -> parsed.firstOrNull {
+                    (it as? JsonObject)?.get("@type")?.jsonPrimitive?.contentOrNull?.contains("Article", ignoreCase = true) == true
+                } as? JsonObject
+                else -> null
+            } ?: continue
+            val typeStr = obj["@type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (typeStr.contains("Article", ignoreCase = true) || obj["headline"] != null) {
+                obj["headline"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let {
+                    title = decodeHtmlEntities(it)
+                }
+                val authorName = when (val a = obj["author"]) {
+                    is JsonObject -> a["name"]?.jsonPrimitive?.contentOrNull?.trim()
+                    is JsonArray -> (a.firstOrNull() as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull?.trim()
+                    is JsonPrimitive -> a.contentOrNull?.trim()
+                    else -> null
+                }
+                val publisherName = (obj["publisher"] as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull?.trim()
+                val chosenSource = authorName?.takeIf { it.isNotBlank() }
+                    ?: publisherName?.takeIf { it.isNotBlank() }
+                if (!chosenSource.isNullOrBlank()) {
+                    source = decodeHtmlEntities(chosenSource)
+                }
+                obj["datePublished"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let {
+                    val formatted = parseIsoUtcToTaipeiTime(it)
+                    if (formatted.isNotBlank()) publishedAt = formatted
+                }
+                break
+            }
+        }
+
+        // 2. Extract full article paragraphs from <article> -> class="atoms" / caas-body
+        val articleMatch = Regex(
+            """<article[^>]*>([\s\S]*?)</article>""",
+            RegexOption.IGNORE_CASE
+        ).find(html)
+        val articleHtml = articleMatch?.groupValues?.get(1) ?: html
+
+        val atomsIdx = articleHtml.indexOf("""class="atoms"""")
+        val caasIdx = if (atomsIdx < 0) articleHtml.indexOf("caas-body") else -1
+        val bodyHtml = when {
+            atomsIdx >= 0 -> articleHtml.substring(atomsIdx)
+            caasIdx >= 0 -> articleHtml.substring(caasIdx)
+            else -> articleHtml
+        }
+
+        val pRegex = Regex(
+            """<p(\s[^>]*)?>([\s\S]*?)</p>""",
+            RegexOption.IGNORE_CASE
+        )
+        val tagStripRegex = Regex("<[^>]+>")
+        val skipPrefixes = listOf(
+            "將 Yahoo",
+            "加入為 Google",
+            "相關股票",
+            "看更多相關新聞",
+            "更多Yahoo奇摩新聞報導",
+            "延伸閱讀"
+        )
+
+        val paragraphs = mutableListOf<String>()
+        for (pm in pRegex.findAll(bodyHtml)) {
+            val attrs = pm.groupValues[1]
+            if (attrs.contains("read-more-vendor", ignoreCase = true)) continue
+            val innerHtml = pm.groupValues[2]
+            val plain = decodeHtmlEntities(tagStripRegex.replace(innerHtml, ""))
+                .replace(Regex("[\\r\\n\\t]+"), " ")
+                .replace(Regex(" {2,}"), " ")
+                .trim()
+            if (plain.length < 2) continue
+            if (skipPrefixes.any { plain.startsWith(it) }) continue
+            if (paragraphs.lastOrNull() == plain) continue
+            paragraphs.add(plain)
+        }
+
+        val finalParagraphs = if (paragraphs.isNotEmpty()) {
+            paragraphs
+        } else if (fallbackSummary.isNotBlank()) {
+            listOf(fallbackSummary)
+        } else {
+            emptyList()
+        }
+
+        return NewsArticleContent(
+            url = url,
+            title = title,
+            source = source,
+            publishedAt = publishedAt,
+            paragraphs = finalParagraphs,
+            isLoading = false,
+            errorMessage = if (finalParagraphs.isEmpty()) "無法解析此新聞內文，請點擊下方按鈕以瀏覽器開啟原文" else null
+        )
+    }
+
+    suspend fun fetchTwStockNews(symbol: String): StockNewsData {
+        val stockId = symbol.uppercase().trim().removeSuffix(".TW").removeSuffix(".TWO")
+        try {
+            val rssXml = api.getTwStockNewsRss(symbol)
+            val rssItems = parseTwStockNewsRss(rssXml)
+            if (rssItems.isNotEmpty()) {
+                return StockNewsData(
+                    symbol = symbol,
+                    items = rssItems,
+                    isLoading = false,
+                    errorMessage = null
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Fall through to FinMind backup
+        }
+
+        // Fallback to FinMind TaiwanStockNews (recent ~30 days)
+        if (stockId.isNotBlank()) {
+            try {
+                val startSec = currentEpochSeconds() - 30L * 86400L
+                val startDate = formatEpochSecToDate(startSec, tzOffsetSec = 28800L)
+                val finMindJson = api.getFinMindData("TaiwanStockNews", stockId, startDate)
+                val finMindItems = parseFinMindStockNews(finMindJson, limit = 25)
+                if (finMindItems.isNotEmpty()) {
+                    return StockNewsData(
+                        symbol = symbol,
+                        items = finMindItems,
+                        isLoading = false,
+                        errorMessage = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Ignore
+            }
+        }
+
+        return StockNewsData(
+            symbol = symbol,
+            items = emptyList(),
+            isLoading = false,
+            errorMessage = "目前無法取得個股新聞，請稍後再試"
+        )
+    }
+
+    suspend fun fetchNewsArticleContent(item: StockNewsItem): NewsArticleContent {
+        return try {
+            val html = api.getNewsArticleHtml(item.link)
+            parseYahooNewsArticleHtml(
+                html = html,
+                fallbackTitle = item.title,
+                fallbackTime = item.publishedAt,
+                fallbackSummary = item.summary,
+                url = item.link
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            val fallbackList = if (item.summary.isNotBlank()) listOf(item.summary) else emptyList()
+            NewsArticleContent(
+                url = item.link,
+                title = item.title,
+                source = item.source,
+                publishedAt = item.publishedAt,
+                paragraphs = fallbackList,
+                isLoading = false,
+                errorMessage = if (fallbackList.isEmpty()) "無法載入新聞全文，請點擊下方按鈕以瀏覽器開啟原文" else "暫無法載入全文，以下顯示摘要（可點擊開啟原文）"
+            )
+        }
+    }
 }

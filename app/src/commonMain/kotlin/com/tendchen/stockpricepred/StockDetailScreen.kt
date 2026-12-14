@@ -34,6 +34,11 @@ fun StockDetailScreen(
     technicalData: TechnicalData?,
     fundamentalData: FundamentalData?,
     afterHoursData: AfterHoursData? = null,
+    newsData: StockNewsData? = null,
+    activeNewsArticle: NewsArticleContent? = null,
+    onOpenNewsArticle: (StockNewsItem) -> Unit = {},
+    onCloseNewsArticle: () -> Unit = {},
+    onRefreshNews: () -> Unit = {},
     selectedTab: DetailTab,
     onSelectTab: (DetailTab) -> Unit,
     isTwMarket: Boolean,
@@ -45,6 +50,7 @@ fun StockDetailScreen(
     val tradingScrollState = rememberScrollState()
     val technicalScrollState = rememberScrollState()
     val fundamentalScrollState = rememberScrollState()
+    val newsScrollState = rememberScrollState()
     val settingsStorage = remember { SettingsStorage() }
     var showDetailedSummary by remember {
         mutableStateOf(settingsStorage.getString("trading_summary_detailed", "false") == "true")
@@ -55,6 +61,17 @@ fun StockDetailScreen(
     var recentTradesExpanded by remember { mutableStateOf(true) }
     var afterHoursExpanded by remember { mutableStateOf(true) }
     var activeAfterHoursDetail by remember(symbol) { mutableStateOf<AfterHoursDetailType?>(null) }
+
+    if (activeNewsArticle != null) {
+        NewsArticleReaderScreen(
+            symbol = symbol,
+            displayName = displayName,
+            article = activeNewsArticle,
+            onBack = onCloseNewsArticle,
+            modifier = modifier
+        )
+        return
+    }
 
     val detailView = activeAfterHoursDetail
     if (detailView != null) {
@@ -144,31 +161,39 @@ fun StockDetailScreen(
                 }
             }
 
-            // 3 Tabs: 交易面 / 技術面 / 基本面
-            val tabs = DetailTab.entries
+            // Tabs: 交易面 / 技術面 / 基本面 (+ 消息面 for TW)
+            val tabs = if (effectiveIsTw) {
+                listOf(DetailTab.TRADING, DetailTab.TECHNICAL, DetailTab.FUNDAMENTAL, DetailTab.NEWS)
+            } else {
+                listOf(DetailTab.TRADING, DetailTab.TECHNICAL, DetailTab.FUNDAMENTAL)
+            }
+            val effectiveSelectedTab = if (selectedTab in tabs) selectedTab else DetailTab.TRADING
             PrimaryTabRow(
-                selectedTabIndex = tabs.indexOf(selectedTab).coerceAtLeast(0),
+                selectedTabIndex = tabs.indexOf(effectiveSelectedTab).coerceAtLeast(0),
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
                 tabs.forEach { tab ->
                     Tab(
-                        selected = selectedTab == tab,
+                        selected = effectiveSelectedTab == tab,
                         onClick = { onSelectTab(tab) },
                         text = {
                             Text(
                                 text = tab.title,
                                 fontSize = 14.sp,
-                                fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium
+                                fontWeight = if (effectiveSelectedTab == tab) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     )
                 }
             }
 
-            val activeScrollState = when (selectedTab) {
+            val activeScrollState = when (effectiveSelectedTab) {
                 DetailTab.TRADING -> tradingScrollState
                 DetailTab.TECHNICAL -> technicalScrollState
                 DetailTab.FUNDAMENTAL -> fundamentalScrollState
+                DetailTab.NEWS -> newsScrollState
             }
 
             Column(
@@ -179,7 +204,7 @@ fun StockDetailScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                when (selectedTab) {
+                when (effectiveSelectedTab) {
                     DetailTab.TRADING -> {
                         // 1. Price Summary Card (精簡 / 詳細)
                         if (quote != null && quote.currentPrice >= 0.0) {
@@ -262,6 +287,14 @@ fun StockDetailScreen(
                         FundamentalTabContent(
                             fundamentalData = fundamentalData,
                             isTwMarket = effectiveIsTw
+                        )
+                    }
+
+                    DetailTab.NEWS -> {
+                        NewsTabContent(
+                            newsData = newsData,
+                            onOpenArticle = onOpenNewsArticle,
+                            onRefresh = onRefreshNews
                         )
                     }
                 }
