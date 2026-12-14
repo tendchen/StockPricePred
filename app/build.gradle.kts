@@ -1,9 +1,40 @@
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
 plugins {
     alias(libs.plugins.android.application)
     id("org.jetbrains.kotlin.multiplatform")
     id("org.jetbrains.kotlin.plugin.serialization")
     id("org.jetbrains.compose")
     alias(libs.plugins.compose.compiler)
+}
+
+val appVersionName: String = providers.gradleProperty("appVersion").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?: ZonedDateTime.now(ZoneId.of("Asia/Taipei"))
+        .format(DateTimeFormatter.ofPattern("'1.0.'yyMMdd.HHmm"))
+
+val appVersionOutputDir = layout.buildDirectory.dir("generated/source/appVersion/commonMain/kotlin")
+
+val generateAppVersionInfo = tasks.register("generateAppVersionInfo") {
+    inputs.property("appVersionName", appVersionName)
+    outputs.dir(appVersionOutputDir)
+    doLast {
+        val outputFile = appVersionOutputDir.get().asFile
+            .resolve("com/tendchen/stockpricepred/AppVersionInfo.kt")
+        outputFile.parentFile.mkdirs()
+        outputFile.writeText(
+            """
+            package com.tendchen.stockpricepred
+
+            object AppVersionInfo {
+                const val VERSION_NAME: String = "$appVersionName"
+                const val DISPLAY_VERSION: String = "v$appVersionName"
+            }
+            """.trimIndent() + "\n"
+        )
+    }
 }
 
 kotlin {
@@ -38,6 +69,7 @@ kotlin {
 
     sourceSets {
         val commonMain = getByName("commonMain") {
+            kotlin.srcDir(generateAppVersionInfo)
             dependencies {
                 implementation(compose.runtime)
                 implementation(compose.foundation)
@@ -93,7 +125,7 @@ android {
         minSdk = 24
         targetSdk = 34
         versionCode = 1
-        versionName = "1.0"
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -122,4 +154,36 @@ dependencies {
     androidTestImplementation(libs.androidx.ui.test.junit4)
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
+}
+
+tasks.matching { it.name == "composeCompatibilityBrowserDistribution" }.configureEach {
+    inputs.property("appVersionName", appVersionName)
+    doLast {
+        val distDir = layout.buildDirectory
+            .dir("dist/composeWebCompatibility/productionExecutable")
+            .get().asFile
+        val indexFile = distDir.resolve("index.html")
+        if (indexFile.exists()) {
+            val updatedIndex = indexFile.readText(Charsets.UTF_8)
+                .replace(
+                    Regex("""src="StockPricePred\.js(\?v=[^"]*)?""""),
+                    """src="StockPricePred.js?v=$appVersionName""""
+                )
+                .replace("__APP_VERSION__", "v$appVersionName")
+            indexFile.writeText(updatedIndex, Charsets.UTF_8)
+        }
+        val loaderFile = distDir.resolve("StockPricePred.js")
+        if (loaderFile.exists()) {
+            val updatedLoader = loaderFile.readText(Charsets.UTF_8)
+                .replace(
+                    Regex(""""originWasmStockPricePred\.js(\?v=[^"]*)?""""),
+                    """"originWasmStockPricePred.js?v=$appVersionName""""
+                )
+                .replace(
+                    Regex(""""originJsStockPricePred\.js(\?v=[^"]*)?""""),
+                    """"originJsStockPricePred.js?v=$appVersionName""""
+                )
+            loaderFile.writeText(updatedLoader, Charsets.UTF_8)
+        }
+    }
 }

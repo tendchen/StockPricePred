@@ -30,8 +30,15 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
 
+      - name: Compute App Version (UTC+8)
+        id: version
+        run: |
+          APP_VERSION="1.0.$(TZ='Asia/Taipei' date +'%y%m%d.%H%M')"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Building StockPricePred v${APP_VERSION}"
+
       - name: Build Wasm + JS Compatibility Distribution
-        run: ./gradlew :app:composeCompatibilityBrowserDistribution
+        run: ./gradlew :app:composeCompatibilityBrowserDistribution -PappVersion="${{ steps.version.outputs.app_version }}"
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3

@@ -57,7 +57,7 @@ fun StockInfoScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "台美股票報價與歷史回測 · ${platformDisplayName()}",
+                        text = "台美股票報價與歷史回測 · ${platformDisplayName()} · ${AppVersionInfo.DISPLAY_VERSION}",
                         fontSize = 12.sp,
                         color = Color.Gray
                     )

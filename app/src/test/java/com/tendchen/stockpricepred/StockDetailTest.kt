@@ -442,4 +442,13 @@ class StockDetailTest {
         assertEquals(0, parsed[3].payoutCount)
         assertEquals(0.5, parsed[4].totalDividend, 0.001)
     }
+
+    @Test
+    fun appVersionInfo_matchesExpectedTimestampFormat() {
+        assertTrue(
+            "Expected 1.0.YYMMDD.HHMM but got ${AppVersionInfo.VERSION_NAME}",
+            Regex("""^1\.0\.\d{6}\.\d{4}$""").matches(AppVersionInfo.VERSION_NAME)
+        )
+        assertEquals("v${AppVersionInfo.VERSION_NAME}", AppVersionInfo.DISPLAY_VERSION)
+    }
 }

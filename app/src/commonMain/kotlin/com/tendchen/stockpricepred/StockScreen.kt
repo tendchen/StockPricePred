@@ -472,6 +472,21 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                         onRemove = { viewModel.removeSymbol(symbol) }
                     )
                 }
+
+                item(key = "__app_version_footer__") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = AppVersionInfo.DISPLAY_VERSION,
+                            fontSize = 11.sp,
+                            color = Color.Gray
+                        )
+                    }
+                }
             }
         }
         }
