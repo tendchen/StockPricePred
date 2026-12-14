@@ -45,13 +45,18 @@ internal fun NewsTabContent(
     onOpenArticle: (StockNewsItem) -> Unit,
     onRefresh: () -> Unit
 ) {
+    val settingsStorage = remember { SettingsStorage() }
     var analystExpanded by remember(analystData?.symbol) { mutableStateOf(true) }
+    var newsExpanded by remember(newsData?.symbol) { mutableStateOf(true) }
+    var showAllNews by remember {
+        mutableStateOf(settingsStorage.getString("news_display_all", "false") == "true")
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Analyst Insights Card (推薦走勢 / 目標價 vs 目前價位 / 近期評級)
+        // 1. Analyst Insights Card (推薦走勢 / 目標價 vs 目前價位 / 近期評級) - Collapsible
         AnalystInsightsCard(
             analystData = analystData,
             liveCurrentPrice = currentPrice,
@@ -60,102 +65,36 @@ internal fun NewsTabContent(
             onToggleExpanded = { analystExpanded = !analystExpanded }
         )
 
-        // 2. News Header Row with count & refresh button
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val count = newsData?.items?.size ?: 0
-            Text(
-                text = if (count > 0) "最新個股新聞 (共 $count 則)" else "最新個股新聞",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold
-            )
-            TextButton(
-                onClick = onRefresh,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "重新整理新聞",
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(text = "重新整理", fontSize = 12.sp)
-            }
-        }
-
-        when {
-            newsData == null || newsData.isLoading -> {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(200.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                            Text(text = "正在載入個股新聞...", fontSize = 13.sp, color = Color.Gray)
-                        }
-                    }
-                }
-            }
-
-            newsData.items.isEmpty() -> {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = newsData.errorMessage ?: "目前查無此個股之相關新聞",
-                            fontSize = 14.sp,
-                            color = Color.Gray
-                        )
-                        OutlinedButton(onClick = onRefresh) {
-                            Text("重試")
-                        }
-                    }
-                }
-            }
-
-            else -> {
-                newsData.items.forEach { item ->
-                    NewsListItemCard(
-                        item = item,
-                        onClick = { onOpenArticle(item) }
-                    )
-                }
-            }
-        }
+        // 2. Stock News Card (最新個股新聞 - 可展開/收折 + 切換最近5則/全部)
+        StockNewsSectionCard(
+            newsData = newsData,
+            isExpanded = newsExpanded,
+            onToggleExpanded = { newsExpanded = !newsExpanded },
+            showAllNews = showAllNews,
+            onSetShowAllNews = { all ->
+                showAllNews = all
+                settingsStorage.putString("news_display_all", all.toString())
+            },
+            onOpenArticle = onOpenArticle,
+            onRefresh = onRefresh
+        )
     }
 }
 
 @Composable
-private fun NewsListItemCard(
-    item: StockNewsItem,
-    onClick: () -> Unit
+private fun StockNewsSectionCard(
+    newsData: StockNewsData?,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    showAllNews: Boolean,
+    onSetShowAllNews: (Boolean) -> Unit,
+    onOpenArticle: (StockNewsItem) -> Unit,
+    onRefresh: () -> Unit
 ) {
+    val totalCount = newsData?.items?.size ?: 0
+
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(12.dp)
@@ -163,77 +102,272 @@ private fun NewsListItemCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Card Header (collapsible) + Refresh
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    if (item.source.isNotBlank()) {
-                        Surface(
-                            modifier = Modifier.weight(1f, fill = false),
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                        ) {
-                            Text(
-                                text = item.source,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (item.publishedAt.isNotBlank()) {
+                    Text(
+                        text = "最新個股新聞",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (totalCount > 0) {
                         Text(
-                            text = item.publishedAt,
-                            fontSize = 11.sp,
+                            text = "($totalCount 則)",
+                            fontSize = 12.sp,
                             color = Color.Gray,
                             maxLines = 1,
                             softWrap = false
                         )
                     }
                 }
-                Text(
-                    text = "全文 ›",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "重新整理消息面",
+                            modifier = Modifier.size(17.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isExpanded) "收折個股新聞" else "展開個股新聞",
+                        tint = Color.Gray
+                    )
+                }
             }
 
+            if (isExpanded) {
+                when {
+                    newsData == null || newsData.isLoading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(26.dp))
+                                Text(text = "正在載入個股新聞...", fontSize = 13.sp, color = Color.Gray)
+                            }
+                        }
+                    }
+
+                    newsData.items.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = newsData.errorMessage ?: "目前查無此個股之相關新聞",
+                                fontSize = 13.sp,
+                                color = Color.Gray
+                            )
+                            OutlinedButton(onClick = onRefresh) {
+                                Text("重試")
+                            }
+                        }
+                    }
+
+                    else -> {
+                        // Segmented toggle: 最近5則 | 全部
+                        if (totalCount > 5) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (showAllNews) "顯示全部 $totalCount 則" else "顯示最近 5 則",
+                                    fontSize = 11.sp,
+                                    color = Color.Gray,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                ) {
+                                    Row(modifier = Modifier.padding(2.dp)) {
+                                        NewsLimitChip(
+                                            text = "最近5則",
+                                            selected = !showAllNews,
+                                            onClick = { onSetShowAllNews(false) }
+                                        )
+                                        NewsLimitChip(
+                                            text = "全部",
+                                            selected = showAllNews,
+                                            onClick = { onSetShowAllNews(true) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val visibleItems = if (showAllNews) newsData.items else newsData.items.take(5)
+                        visibleItems.forEachIndexed { idx, item ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            }
+                            NewsListItemRow(
+                                item = item,
+                                onClick = { onOpenArticle(item) }
+                            )
+                        }
+
+                        if (!showAllNews && totalCount > 5) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            TextButton(
+                                onClick = { onSetShowAllNews(true) },
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "顯示全部 $totalCount 則新聞",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewsLimitChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(6.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun NewsListItemRow(
+    item: StockNewsItem,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (item.source.isNotBlank()) {
+                    Surface(
+                        modifier = Modifier.weight(1f, fill = false),
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    ) {
+                        Text(
+                            text = item.source,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (item.publishedAt.isNotBlank()) {
+                    Text(
+                        text = item.publishedAt,
+                        fontSize = 11.sp,
+                        color = Color.Gray,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
             Text(
-                text = item.title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 22.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 3,
+                text = "全文 ›",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        Text(
+            text = item.title,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = 21.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        if (item.summary.isNotBlank()) {
+            Text(
+                text = item.summary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-
-            if (item.summary.isNotBlank()) {
-                Text(
-                    text = item.summary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
     }
 }
