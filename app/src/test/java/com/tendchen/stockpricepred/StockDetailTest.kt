@@ -1181,4 +1181,96 @@ class StockDetailTest {
         assertNull(result.recentRatings[1].priorPriceTarget)
         assertEquals(200.0, result.recentRatings[1].currentPriceTarget!!, 0.001)
     }
+
+    @Test
+    fun computeSupportResistanceSummary_detectsRangeBoundZonesAndOrdering() {
+        // Construct a 150-day oscillating series between floor ~100 and ceiling ~120,
+        // with heavier volume near 100 and 120, ending right in the middle at 110.
+        val points = (0 until 150).map { i ->
+            val phase = i % 20
+            val close = when {
+                phase <= 10 -> 100.0 + phase * 2.0      // 100 -> 120
+                else -> 120.0 - (phase - 10) * 2.0      // 120 -> 100
+            }
+            val vol = if (close <= 103.0 || close >= 117.0) 5000.0 else 1500.0
+            TechnicalPoint(
+                date = "2026-01-${(i % 28) + 1}",
+                close = close,
+                ma5 = null,
+                ma20 = null,
+                volume = vol,
+                rsi14 = null,
+                isUp = phase in 1..10,
+                open = close - 0.5,
+                high = close + 1.0,
+                low = close - 1.0
+            )
+        } + TechnicalPoint(
+            date = "2026-12-14",
+            close = 110.0,
+            ma5 = 110.0,
+            ma20 = 110.0,
+            volume = 2000.0,
+            rsi14 = 50.0,
+            isUp = true,
+            open = 109.5,
+            high = 110.5,
+            low = 109.0
+        )
+
+        val summary = computeSupportResistanceSummary(points)!!
+        assertEquals(110.0, summary.currentPrice, 0.001)
+
+        listOf(summary.shortTerm, summary.mediumTerm, summary.longTerm).forEach { horizon ->
+            assertTrue("Expected at least 1 resistance for ${horizon.timeframe}", horizon.resistances.isNotEmpty())
+            assertTrue("Expected at least 1 support for ${horizon.timeframe}", horizon.supports.isNotEmpty())
+            assertTrue(horizon.resistances.first().center > 110.0)
+            assertTrue(horizon.supports.first().center < 110.0)
+            if (horizon.resistances.size == 2) {
+                assertTrue(horizon.resistances[1].center > horizon.resistances[0].center)
+            }
+            if (horizon.supports.size == 2) {
+                assertTrue(horizon.supports[1].center < horizon.supports[0].center)
+            }
+        }
+
+        // Medium term should accurately identify the ~120 ceiling and ~100 floor with strong confluence
+        val medR1 = summary.mediumTerm.resistances.first()
+        val medS1 = summary.mediumTerm.supports.first()
+        assertTrue("Expected medium R1 near 120, got ${medR1.center}", medR1.center in 115.0..124.0)
+        assertTrue("Expected medium S1 near 100, got ${medS1.center}", medS1.center in 96.0..105.0)
+        assertTrue("Expected strong or medium ceiling zone", medR1.strength != SrStrength.WEAK)
+        assertTrue("Expected strong or medium floor zone", medS1.strength != SrStrength.WEAK)
+    }
+
+    @Test
+    fun computeSupportResistanceSummary_breakoutUsesFibonacciFallbackAndLivePrice() {
+        // 80-day series trading between 90 and 100, then live price rockets to 125 (far above all history)
+        val points = (0 until 80).map { i ->
+            val close = 95.0 + (if (i % 6 < 3) 3.0 else -3.0)
+            TechnicalPoint(
+                date = "2026-06-${(i % 28) + 1}",
+                close = close,
+                ma5 = null,
+                ma20 = null,
+                volume = 2000.0,
+                rsi14 = null,
+                isUp = i % 2 == 0,
+                open = close - 0.4,
+                high = close + 1.5,
+                low = close - 1.5
+            )
+        }
+
+        val summary = computeSupportResistanceSummary(points, livePrice = 125.0)!!
+        assertEquals(125.0, summary.currentPrice, 0.001)
+
+        // Breakout above all history -> projected Fibonacci resistances above 125 (WEAK) + real supports below 125
+        val shortH = summary.shortTerm
+        assertEquals(2, shortH.resistances.size)
+        assertTrue(shortH.resistances.all { it.center > 125.0 && it.strength == SrStrength.WEAK })
+        assertTrue(shortH.resistances.any { r -> r.reasons.any { it.contains("費波") || it.contains("ATR") } })
+        assertTrue(shortH.supports.isNotEmpty())
+        assertTrue(shortH.supports.first().center < 125.0)
+    }
 }

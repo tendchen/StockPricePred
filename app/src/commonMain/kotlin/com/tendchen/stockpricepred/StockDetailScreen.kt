@@ -291,7 +291,8 @@ fun StockDetailScreen(
                     DetailTab.TECHNICAL -> {
                         TechnicalTabContent(
                             technicalData = technicalData,
-                            isTwMarket = effectiveIsTw
+                            isTwMarket = effectiveIsTw,
+                            currentPrice = quote?.currentPrice?.takeIf { it > 0.0 }
                         )
                     }
 
