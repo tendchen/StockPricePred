@@ -1,12 +1,16 @@
 package com.tendchen.stockpricepred
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,6 +46,9 @@ fun StockDetailScreen(
     val tradingScrollState = rememberScrollState()
     val technicalScrollState = rememberScrollState()
     val fundamentalScrollState = rememberScrollState()
+    var orderBookExpanded by remember { mutableStateOf(true) }
+    var priceVolumeExpanded by remember { mutableStateOf(true) }
+    var recentTradesExpanded by remember { mutableStateOf(true) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -167,7 +174,9 @@ fun StockDetailScreen(
                             TwOrderBookCard(
                                 orderBook = detail?.orderBook,
                                 referencePrice = referencePrice,
-                                isLoading = detail?.isLoading == true
+                                isLoading = detail?.isLoading == true,
+                                isExpanded = orderBookExpanded,
+                                onToggleExpanded = { orderBookExpanded = !orderBookExpanded }
                             )
 
                             // 3. TW Intraday Price-Volume Distribution (分價量表) - Only for TW Market
@@ -176,7 +185,9 @@ fun StockDetailScreen(
                                 priceVolumes = detail?.priceVolumes.orEmpty(),
                                 currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
                                 referencePrice = referencePrice,
-                                isLoading = detail?.isLoading == true
+                                isLoading = detail?.isLoading == true,
+                                isExpanded = priceVolumeExpanded,
+                                onToggleExpanded = { priceVolumeExpanded = !priceVolumeExpanded }
                             )
                         }
 
@@ -186,7 +197,9 @@ fun StockDetailScreen(
                             referencePrice = referencePrice,
                             isTwMarket = effectiveIsTw,
                             isLoading = detail?.isLoading == true,
-                            errorMessage = detail?.errorMessage
+                            errorMessage = detail?.errorMessage,
+                            isExpanded = recentTradesExpanded,
+                            onToggleExpanded = { recentTradesExpanded = !recentTradesExpanded }
                         )
                     }
 
@@ -267,10 +280,52 @@ private fun PriceSummaryCard(
 }
 
 @Composable
+private fun CollapsibleSectionHeader(
+    title: String,
+    subtitle: String,
+    isExpanded: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onToggle)
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                color = Color.Gray
+            )
+            Icon(
+                imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = if (isExpanded) "收折" else "展開",
+                tint = Color.Gray,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun TwOrderBookCard(
     orderBook: TwOrderBook?,
     referencePrice: Double?,
-    isLoading: Boolean
+    isLoading: Boolean,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -280,25 +335,22 @@ private fun TwOrderBookCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "上下五檔委買委賣",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "單位：張",
-                    fontSize = 12.sp,
-                    color = Color.Gray
-                )
-            }
+            CollapsibleSectionHeader(
+                title = "上下五檔委買委賣",
+                subtitle = "單位：張",
+                isExpanded = isExpanded,
+                onToggle = onToggleExpanded
+            )
+
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
 
             if (isLoading && orderBook == null) {
                 Box(
@@ -480,6 +532,8 @@ private fun TwOrderBookCard(
                     )
                 }
             }
+                }
+            }
         }
     }
 }
@@ -490,9 +544,11 @@ private fun TwPriceVolumeCard(
     priceVolumes: List<PriceVolumeLevel>,
     currentPrice: Double?,
     referencePrice: Double?,
-    isLoading: Boolean
+    isLoading: Boolean,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit
 ) {
-    var expanded by remember(symbol) { mutableStateOf(false) }
+    var showAllLevels by remember(symbol) { mutableStateOf(false) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -502,26 +558,23 @@ private fun TwPriceVolumeCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(14.dp)
         ) {
             val totalVol = priceVolumes.sumOf { it.volumeLots }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "分價量表",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (totalVol > 0L) "總量：${formatWithCommas(totalVol)} 張" else "單位：張",
-                    fontSize = 12.sp,
-                    color = Color.Gray
-                )
-            }
+            CollapsibleSectionHeader(
+                title = "分價量表",
+                subtitle = if (totalVol > 0L) "總量：${formatWithCommas(totalVol)} 張" else "單位：張",
+                isExpanded = isExpanded,
+                onToggle = onToggleExpanded
+            )
+
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
 
             if (isLoading && priceVolumes.isEmpty()) {
                 Box(
@@ -600,7 +653,7 @@ private fun TwPriceVolumeCard(
                 }
 
                 val defaultLimit = 15
-                val displayedLevels = if (expanded || priceVolumes.size <= defaultLimit) {
+                val displayedLevels = if (showAllLevels || priceVolumes.size <= defaultLimit) {
                     priceVolumes
                 } else {
                     val anchorIdx = currentPrice?.let { cur ->
@@ -700,11 +753,11 @@ private fun TwPriceVolumeCard(
                         contentAlignment = Alignment.Center
                     ) {
                         TextButton(
-                            onClick = { expanded = !expanded },
+                            onClick = { showAllLevels = !showAllLevels },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = if (expanded) "收合顯示" else "展開全部（共 ${priceVolumes.size} 檔）",
+                                text = if (showAllLevels) "收合顯示" else "展開全部（共 ${priceVolumes.size} 檔）",
                                 fontSize = 12.sp
                             )
                         }
@@ -717,6 +770,8 @@ private fun TwPriceVolumeCard(
                     color = Color.Gray,
                     modifier = Modifier.padding(top = 2.dp)
                 )
+            }
+                }
             }
         }
     }
@@ -733,7 +788,9 @@ private fun RecentTradesCard(
     referencePrice: Double?,
     isTwMarket: Boolean,
     isLoading: Boolean,
-    errorMessage: String?
+    errorMessage: String?,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit
 ) {
     val unitLabel = if (isTwMarket) "張" else "股"
 
@@ -745,25 +802,22 @@ private fun RecentTradesCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "前十筆成交明細",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "單位：$unitLabel",
-                    fontSize = 12.sp,
-                    color = Color.Gray
-                )
-            }
+            CollapsibleSectionHeader(
+                title = "前十筆成交明細",
+                subtitle = "單位：$unitLabel",
+                isExpanded = isExpanded,
+                onToggle = onToggleExpanded
+            )
+
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
 
             if (isLoading && trades.isEmpty()) {
                 Box(
@@ -863,6 +917,8 @@ private fun RecentTradesCard(
                     color = Color.Gray,
                     modifier = Modifier.padding(top = 2.dp)
                 )
+            }
+                }
             }
         }
     }
