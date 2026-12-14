@@ -185,6 +185,15 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
         prevSymbols = symbols
     }
 
+    var prevTaiexMode by remember { mutableStateOf(taiexDisplayMode) }
+    LaunchedEffect(taiexDisplayMode) {
+        if (taiexDisplayMode != prevTaiexMode && taiexDisplayMode != TaiexDisplayMode.HIDDEN) {
+            withFrameNanos { }
+            listState.animateScrollToItem(0)
+        }
+        prevTaiexMode = taiexDisplayMode
+    }
+
     val dragDropState = rememberDragDropState(
         symbols = symbols,
         onCommit = { newList ->
