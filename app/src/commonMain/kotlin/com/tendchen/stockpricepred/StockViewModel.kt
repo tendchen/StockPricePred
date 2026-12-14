@@ -103,8 +103,21 @@ class StockViewModel {
     )
     val taiexDisplayMode: StateFlow<TaiexDisplayMode> = _taiexDisplayMode.asStateFlow()
 
-    private val _taiexQuote = MutableStateFlow<StockQuote?>(null)
-    val taiexQuote: StateFlow<StockQuote?> = _taiexQuote.asStateFlow()
+    private val _enabledTwIndices = MutableStateFlow(
+        TwMarketIndex.parseStoredList(storage.getString("tw_enabled_indices", ""))
+    )
+    val enabledTwIndices: StateFlow<List<TwMarketIndex>> = _enabledTwIndices.asStateFlow()
+
+    private val _selectedTwCardIndex = MutableStateFlow(
+        TwMarketIndex.fromSymbol(storage.getString("tw_selected_card_index", "^TWII"))
+            ?.takeIf { it in _enabledTwIndices.value }
+            ?: _enabledTwIndices.value.firstOrNull()
+            ?: TwMarketIndex.TAIEX
+    )
+    val selectedTwCardIndex: StateFlow<TwMarketIndex> = _selectedTwCardIndex.asStateFlow()
+
+    private val _twIndexQuotes = MutableStateFlow<Map<TwMarketIndex, StockQuote>>(emptyMap())
+    val twIndexQuotes: StateFlow<Map<TwMarketIndex, StockQuote>> = _twIndexQuotes.asStateFlow()
 
     private val _usIndexDisplayMode = MutableStateFlow(
         TaiexDisplayMode.fromCode(storage.getString("us_index_display_mode", "1").toIntOrNull() ?: 1)
@@ -164,6 +177,32 @@ class StockViewModel {
         }
     }
 
+    fun toggleTwIndex(index: TwMarketIndex) {
+        val current = _enabledTwIndices.value.toMutableSet()
+        if (index in current) {
+            if (current.size <= 1) return // Keep at least 1 index enabled; use 隱藏 to hide all
+            current.remove(index)
+        } else {
+            current.add(index)
+        }
+        val ordered = TwMarketIndex.entries.filter { it in current }
+        _enabledTwIndices.value = ordered
+        storage.putString("tw_enabled_indices", ordered.joinToString(",") { it.yahooSymbol })
+
+        if (_selectedTwCardIndex.value !in ordered && ordered.isNotEmpty()) {
+            _selectedTwCardIndex.value = ordered.first()
+            storage.putString("tw_selected_card_index", ordered.first().yahooSymbol)
+        }
+        syncTaiexPolling(restart = true)
+    }
+
+    fun selectTwCardIndex(index: TwMarketIndex) {
+        if (_selectedTwCardIndex.value != index) {
+            _selectedTwCardIndex.value = index
+            storage.putString("tw_selected_card_index", index.yahooSymbol)
+        }
+    }
+
     fun setUsIndexDisplayMode(mode: TaiexDisplayMode) {
         if (_usIndexDisplayMode.value != mode) {
             _usIndexDisplayMode.value = mode
@@ -198,13 +237,17 @@ class StockViewModel {
         }
     }
 
-    private fun syncTaiexPolling() {
-        val shouldPoll = _market.value == "TW" && _taiexDisplayMode.value != TaiexDisplayMode.HIDDEN
+    private fun syncTaiexPolling(restart: Boolean = false) {
+        val enabled = _enabledTwIndices.value
+        val shouldPoll = _market.value == "TW" &&
+            _taiexDisplayMode.value != TaiexDisplayMode.HIDDEN &&
+            enabled.isNotEmpty()
         if (shouldPoll) {
-            if (taiexJob?.isActive != true) {
+            if (restart || taiexJob?.isActive != true) {
+                taiexJob?.cancel()
                 taiexJob = viewModelScope.launch {
-                    repository.getTaiexQuoteFlow().collect { quote ->
-                        _taiexQuote.value = quote
+                    repository.getTwIndicesQuoteFlow(enabled).collect { quotes ->
+                        _twIndexQuotes.update { prev -> prev + quotes }
                     }
                 }
             }

@@ -111,7 +111,9 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val selectedAnalystData by viewModel.selectedAnalystData.collectAsState()
     val activeNewsArticle by viewModel.activeNewsArticle.collectAsState()
     val taiexDisplayMode by viewModel.taiexDisplayMode.collectAsState()
-    val taiexQuote by viewModel.taiexQuote.collectAsState()
+    val enabledTwIndices by viewModel.enabledTwIndices.collectAsState()
+    val selectedTwCardIndex by viewModel.selectedTwCardIndex.collectAsState()
+    val twIndexQuotes by viewModel.twIndexQuotes.collectAsState()
     val usIndexDisplayMode by viewModel.usIndexDisplayMode.collectAsState()
     val enabledUsIndices by viewModel.enabledUsIndices.collectAsState()
     val selectedUsCardIndex by viewModel.selectedUsCardIndex.collectAsState()
@@ -467,16 +469,26 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
             }
 
             if (isTwMarket) {
-                TaiexModeSelectorBar(
+                MarketIndicesModeSelectorBar(
+                    title = "台股指數",
                     currentMode = taiexDisplayMode,
-                    onSelectMode = { viewModel.setTaiexDisplayMode(it) }
+                    allIndices = remember { TwMarketIndex.entries.map { it.toUiItem() } },
+                    enabledIds = remember(enabledTwIndices) { enabledTwIndices.map { it.yahooSymbol }.toSet() },
+                    onSelectMode = { viewModel.setTaiexDisplayMode(it) },
+                    onToggleIndexId = { id ->
+                        TwMarketIndex.fromSymbol(id)?.let { viewModel.toggleTwIndex(it) }
+                    }
                 )
             } else {
-                UsIndicesModeSelectorBar(
+                MarketIndicesModeSelectorBar(
+                    title = "美股指數",
                     currentMode = usIndexDisplayMode,
-                    enabledIndices = enabledUsIndices,
+                    allIndices = remember { UsMarketIndex.entries.map { it.toUiItem() } },
+                    enabledIds = remember(enabledUsIndices) { enabledUsIndices.map { it.symbol }.toSet() },
                     onSelectMode = { viewModel.setUsIndexDisplayMode(it) },
-                    onToggleIndex = { viewModel.toggleUsIndex(it) }
+                    onToggleIndexId = { id ->
+                        UsMarketIndex.fromSymbol(id)?.let { viewModel.toggleUsIndex(it) }
+                    }
                 )
             }
 
@@ -516,38 +528,57 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (isTwMarket && taiexDisplayMode != TaiexDisplayMode.HIDDEN) {
+                if (isTwMarket && taiexDisplayMode != TaiexDisplayMode.HIDDEN && enabledTwIndices.isNotEmpty()) {
                     item(key = "__twii_header__") {
+                        val uiItems = remember(enabledTwIndices) { enabledTwIndices.map { it.toUiItem() } }
+                        val quoteById = remember(twIndexQuotes) { twIndexQuotes.mapKeys { it.key.yahooSymbol } }
                         when (taiexDisplayMode) {
-                            TaiexDisplayMode.TEXT -> TaiexTextBar(
-                                quote = taiexQuote,
-                                onClick = { viewModel.setTaiexDisplayMode(TaiexDisplayMode.CARD) }
+                            TaiexDisplayMode.TEXT -> MarketIndicesCompactGridCard(
+                                enabledIndices = uiItems,
+                                quotes = quoteById,
+                                isTwMarket = true,
+                                onSelectIndexAndExpand = { id ->
+                                    TwMarketIndex.fromSymbol(id)?.let { viewModel.selectTwCardIndex(it) }
+                                    viewModel.setTaiexDisplayMode(TaiexDisplayMode.CARD)
+                                }
                             )
-                            TaiexDisplayMode.CARD -> TaiexFullCard(
-                                quote = taiexQuote,
+                            TaiexDisplayMode.CARD -> MarketIndicesTabbedFullCard(
+                                enabledIndices = uiItems,
+                                selectedId = selectedTwCardIndex.yahooSymbol,
+                                quotes = quoteById,
+                                isTwMarket = true,
                                 isLandscape = isLandscape,
-                                onClick = { viewModel.setTaiexDisplayMode(TaiexDisplayMode.TEXT) }
+                                onSelectIndexId = { id ->
+                                    TwMarketIndex.fromSymbol(id)?.let { viewModel.selectTwCardIndex(it) }
+                                },
+                                onCollapseToText = { viewModel.setTaiexDisplayMode(TaiexDisplayMode.TEXT) }
                             )
                             TaiexDisplayMode.HIDDEN -> Unit
                         }
                     }
                 } else if (!isTwMarket && usIndexDisplayMode != TaiexDisplayMode.HIDDEN && enabledUsIndices.isNotEmpty()) {
                     item(key = "__us_indices_header__") {
+                        val uiItems = remember(enabledUsIndices) { enabledUsIndices.map { it.toUiItem() } }
+                        val quoteById = remember(usIndexQuotes) { usIndexQuotes.mapKeys { it.key.symbol } }
                         when (usIndexDisplayMode) {
-                            TaiexDisplayMode.TEXT -> UsIndicesCompactGridCard(
-                                enabledIndices = enabledUsIndices,
-                                quotes = usIndexQuotes,
-                                onSelectIndexAndExpand = { idx ->
-                                    viewModel.selectUsCardIndex(idx)
+                            TaiexDisplayMode.TEXT -> MarketIndicesCompactGridCard(
+                                enabledIndices = uiItems,
+                                quotes = quoteById,
+                                isTwMarket = false,
+                                onSelectIndexAndExpand = { id ->
+                                    UsMarketIndex.fromSymbol(id)?.let { viewModel.selectUsCardIndex(it) }
                                     viewModel.setUsIndexDisplayMode(TaiexDisplayMode.CARD)
                                 }
                             )
-                            TaiexDisplayMode.CARD -> UsIndicesTabbedFullCard(
-                                enabledIndices = enabledUsIndices,
-                                selectedIndex = selectedUsCardIndex,
-                                quotes = usIndexQuotes,
+                            TaiexDisplayMode.CARD -> MarketIndicesTabbedFullCard(
+                                enabledIndices = uiItems,
+                                selectedId = selectedUsCardIndex.symbol,
+                                quotes = quoteById,
+                                isTwMarket = false,
                                 isLandscape = isLandscape,
-                                onSelectIndex = { viewModel.selectUsCardIndex(it) },
+                                onSelectIndexId = { id ->
+                                    UsMarketIndex.fromSymbol(id)?.let { viewModel.selectUsCardIndex(it) }
+                                },
                                 onCollapseToText = { viewModel.setUsIndexDisplayMode(TaiexDisplayMode.TEXT) }
                             )
                             TaiexDisplayMode.HIDDEN -> Unit
@@ -1252,237 +1283,36 @@ class DragDropState(
     }
 }
 
-@Composable
-private fun TaiexModeSelectorBar(
-    currentMode: TaiexDisplayMode,
-    onSelectMode: (TaiexDisplayMode) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = "加權指數",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color.Gray
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TaiexDisplayMode.entries.forEach { mode ->
-                val selected = currentMode == mode
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSelectMode(mode) }
-                ) {
-                    Text(
-                        text = mode.shortLabel,
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-        }
-    }
-}
+private data class MarketIndexUiItem(
+    val id: String,
+    val displayName: String,
+    val shortName: String,
+    val subtitle: String
+)
+
+private fun TwMarketIndex.toUiItem(): MarketIndexUiItem =
+    MarketIndexUiItem(yahooSymbol, displayName, shortName, subtitle)
+
+private fun UsMarketIndex.toUiItem(): MarketIndexUiItem =
+    MarketIndexUiItem(symbol, displayName, shortName, subtitle)
 
 @Composable
-private fun TaiexTextBar(
-    quote: StockQuote?,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "加權指數",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                if (quote != null && quote.lastUpdated.isNotEmpty()) {
-                    Text(
-                        text = "(${quote.lastUpdated})",
-                        fontSize = 11.sp,
-                        color = Color.Gray
-                    )
-                }
-            }
-
-            if (quote == null) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-            } else {
-                val color = taiexTrendColor(quote.change)
-                val sign = if (quote.change > 0.0) "+" else ""
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = formatIndexPoints(quote.currentPrice),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = color
-                    )
-                    Text(
-                        text = "$sign${formatIndexPoints(quote.change)} ($sign${formatPriceText(quote.percentChange)}%)",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = color
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TaiexFullCard(
-    quote: StockQuote?,
-    isLandscape: Boolean,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    text = "加權指數",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "TAIEX · 即時",
-                    fontSize = 12.sp,
-                    color = Color.Gray,
-                    maxLines = 1
-                )
-                if (quote != null && quote.chartPoints.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    StockSparklineWithVolume(
-                        points = quote.chartPoints,
-                        timestamps = quote.chartTimestamps,
-                        volumes = quote.chartVolumes,
-                        previousClose = quote.previousClose,
-                        isPositive = quote.change >= 0.0,
-                        isTwMarket = true,
-                        modifier = Modifier
-                            .width(if (isLandscape) 340.dp else 80.dp)
-                            .height(if (isLandscape) 44.dp else 36.dp)
-                    )
-                }
-            }
-
-            if (quote == null) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp))
-            } else {
-                val color = taiexTrendColor(quote.change)
-                val sign = if (quote.change > 0.0) "+" else ""
-
-                Column(horizontalAlignment = Alignment.End) {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            text = formatIndexPoints(quote.currentPrice),
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = color
-                        )
-                        if (quote.lastUpdated.isNotEmpty()) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "(${quote.lastUpdated})",
-                                fontSize = 11.sp,
-                                color = Color.Gray,
-                                modifier = Modifier.padding(bottom = 2.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = "$sign${formatIndexPoints(quote.change)} ($sign${formatPriceText(quote.percentChange)}%)",
-                        fontSize = 14.sp,
-                        color = color
-                    )
-                    if (quote.dayHigh != null && quote.dayLow != null) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "H: ${formatIndexPoints(quote.dayHigh)}  L: ${formatIndexPoints(quote.dayLow)}",
-                            fontSize = 11.sp,
-                            color = Color.Gray
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun taiexTrendColor(change: Double): Color = when {
-    change > 0.0 -> Color(0xFFE53935)
-    change < 0.0 -> Color(0xFF43A047)
+private fun marketIndexTrendColor(change: Double, isTwMarket: Boolean): Color = when {
+    change > 0.0 -> if (isTwMarket) Color(0xFFE53935) else Color(0xFF4CAF50)
+    change < 0.0 -> if (isTwMarket) Color(0xFF43A047) else Color(0xFFF44336)
     else -> MaterialTheme.colorScheme.onSurface
 }
 
 @Composable
-private fun usIndexTrendColor(change: Double): Color = when {
-    change > 0.0 -> Color(0xFF4CAF50)
-    change < 0.0 -> Color(0xFFF44336)
-    else -> MaterialTheme.colorScheme.onSurface
-}
-
-@Composable
-private fun UsIndicesModeSelectorBar(
+private fun MarketIndicesModeSelectorBar(
+    title: String,
     currentMode: TaiexDisplayMode,
-    enabledIndices: List<UsMarketIndex>,
+    allIndices: List<MarketIndexUiItem>,
+    enabledIds: Set<String>,
     onSelectMode: (TaiexDisplayMode) -> Unit,
-    onToggleIndex: (UsMarketIndex) -> Unit
+    onToggleIndexId: (String) -> Unit
 ) {
-    var showPicker by remember { mutableStateOf(false) }
+    var showPicker by remember(title) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1500,37 +1330,39 @@ private fun UsIndicesModeSelectorBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "美股指數",
+                    text = title,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.Gray,
                     maxLines = 1,
                     softWrap = false
                 )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (showPicker) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                    },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { showPicker = !showPicker }
-                ) {
-                    Text(
-                        text = "自訂 (${enabledIndices.size}/${UsMarketIndex.entries.size}) ${if (showPicker) "▴" else "▾"}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
+                if (allIndices.size > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
                         color = if (showPicker) {
-                            MaterialTheme.colorScheme.primary
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                         },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showPicker = !showPicker }
+                    ) {
+                        Text(
+                            text = "自訂 (${enabledIds.size}/${allIndices.size}) ${if (showPicker) "▴" else "▾"}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (showPicker) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
 
@@ -1569,7 +1401,7 @@ private fun UsIndicesModeSelectorBar(
             }
         }
 
-        AnimatedVisibility(visible = showPicker) {
+        AnimatedVisibility(visible = showPicker && allIndices.size > 1) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1577,8 +1409,8 @@ private fun UsIndicesModeSelectorBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                UsMarketIndex.entries.forEach { idx ->
-                    val isEnabled = idx in enabledIndices
+                allIndices.forEach { idx ->
+                    val isEnabled = idx.id in enabledIds
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = if (isEnabled) {
@@ -1589,7 +1421,7 @@ private fun UsIndicesModeSelectorBar(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onToggleIndex(idx) }
+                            .clickable { onToggleIndexId(idx.id) }
                     ) {
                         Box(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
@@ -1616,18 +1448,19 @@ private fun UsIndicesModeSelectorBar(
 }
 
 @Composable
-private fun UsIndicesCompactGridCard(
-    enabledIndices: List<UsMarketIndex>,
-    quotes: Map<UsMarketIndex, StockQuote>,
-    onSelectIndexAndExpand: (UsMarketIndex) -> Unit
+private fun MarketIndicesCompactGridCard(
+    enabledIndices: List<MarketIndexUiItem>,
+    quotes: Map<String, StockQuote>,
+    isTwMarket: Boolean,
+    onSelectIndexAndExpand: (String) -> Unit
 ) {
     if (enabledIndices.size == 1) {
         val idx = enabledIndices.first()
-        val quote = quotes[idx]
+        val quote = quotes[idx.id]
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onSelectIndexAndExpand(idx) },
+                .clickable { onSelectIndexAndExpand(idx.id) },
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -1663,7 +1496,7 @@ private fun UsIndicesCompactGridCard(
                 if (quote == null) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
-                    val color = usIndexTrendColor(quote.change)
+                    val color = marketIndexTrendColor(quote.change, isTwMarket)
                     val sign = if (quote.change > 0.0) "+" else ""
                     Row(
                         verticalAlignment = Alignment.Bottom,
@@ -1710,14 +1543,14 @@ private fun UsIndicesCompactGridCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     rowItems.forEach { idx ->
-                        val quote = quotes[idx]
+                        val quote = quotes[idx.id]
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f),
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { onSelectIndexAndExpand(idx) }
+                                .clickable { onSelectIndexAndExpand(idx.id) }
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1739,7 +1572,7 @@ private fun UsIndicesCompactGridCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     if (quote != null) {
-                                        val color = usIndexTrendColor(quote.change)
+                                        val color = marketIndexTrendColor(quote.change, isTwMarket)
                                         val sign = if (quote.change > 0.0) "+" else ""
                                         Text(
                                             text = "$sign${formatPriceText(quote.percentChange)}%",
@@ -1765,7 +1598,7 @@ private fun UsIndicesCompactGridCard(
                                         )
                                     }
                                 } else {
-                                    val color = usIndexTrendColor(quote.change)
+                                    val color = marketIndexTrendColor(quote.change, isTwMarket)
                                     val sign = if (quote.change > 0.0) "+" else ""
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1803,16 +1636,17 @@ private fun UsIndicesCompactGridCard(
 }
 
 @Composable
-private fun UsIndicesTabbedFullCard(
-    enabledIndices: List<UsMarketIndex>,
-    selectedIndex: UsMarketIndex,
-    quotes: Map<UsMarketIndex, StockQuote>,
+private fun MarketIndicesTabbedFullCard(
+    enabledIndices: List<MarketIndexUiItem>,
+    selectedId: String,
+    quotes: Map<String, StockQuote>,
+    isTwMarket: Boolean,
     isLandscape: Boolean,
-    onSelectIndex: (UsMarketIndex) -> Unit,
+    onSelectIndexId: (String) -> Unit,
     onCollapseToText: () -> Unit
 ) {
-    val activeIndex = if (selectedIndex in enabledIndices) selectedIndex else enabledIndices.first()
-    val quote = quotes[activeIndex]
+    val activeIndex = enabledIndices.firstOrNull { it.id == selectedId } ?: enabledIndices.first()
+    val quote = quotes[activeIndex.id]
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1831,8 +1665,8 @@ private fun UsIndicesTabbedFullCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     enabledIndices.forEach { idx ->
-                        val isSelected = idx == activeIndex
-                        val idxQuote = quotes[idx]
+                        val isSelected = idx.id == activeIndex.id
+                        val idxQuote = quotes[idx.id]
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = if (isSelected) {
@@ -1843,7 +1677,7 @@ private fun UsIndicesTabbedFullCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { onSelectIndex(idx) }
+                                .clickable { onSelectIndexId(idx.id) }
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1871,7 +1705,7 @@ private fun UsIndicesTabbedFullCard(
                                 val pctColor = when {
                                     isSelected -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.92f)
                                     idxQuote == null -> Color.Gray
-                                    else -> usIndexTrendColor(idxQuote.change)
+                                    else -> marketIndexTrendColor(idxQuote.change, isTwMarket)
                                 }
                                 Text(
                                     text = pctText,
@@ -1918,7 +1752,7 @@ private fun UsIndicesTabbedFullCard(
                             volumes = quote.chartVolumes,
                             previousClose = quote.previousClose,
                             isPositive = quote.change >= 0.0,
-                            isTwMarket = false,
+                            isTwMarket = isTwMarket,
                             modifier = Modifier
                                 .width(if (isLandscape) 340.dp else 80.dp)
                                 .height(if (isLandscape) 44.dp else 36.dp)
@@ -1929,7 +1763,7 @@ private fun UsIndicesTabbedFullCard(
                 if (quote == null) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp))
                 } else {
-                    val color = usIndexTrendColor(quote.change)
+                    val color = marketIndexTrendColor(quote.change, isTwMarket)
                     val sign = if (quote.change > 0.0) "+" else ""
 
                     Column(horizontalAlignment = Alignment.End) {

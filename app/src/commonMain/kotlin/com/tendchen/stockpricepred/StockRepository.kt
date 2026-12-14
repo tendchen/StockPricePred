@@ -1421,120 +1421,7 @@ internal data class TwRealtimeQuote(
     fun getTaiexQuoteFlow(): Flow<StockQuote> = flow {
         while (true) {
             try {
-                val misQuote = try {
-                    parseTaiexMisJson(api.getTwseRealtime("tse_t00.tw"))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    null
-                }
-
-                val chartObj = try {
-                    parseTwRealtimeChartPayload(api.getTwRealtimeChart("^TWII"))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    null
-                } ?: try {
-                    val fallbackStr = api.getChart("^TWII", range = "1d", interval = "1m")
-                    safeParseJson(fallbackStr)?.jsonObject
-                        ?.get("chart")?.jsonObject
-                        ?.get("result")?.jsonArray
-                        ?.firstOrNull()?.jsonObject
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    null
-                }
-
-                val meta = chartObj?.get("meta")?.jsonObject
-                val timestampsRaw = chartObj?.get("timestamp")?.jsonArray?.mapNotNull { it.jsonPrimitive.longOrNull } ?: emptyList()
-                val quoteIndicators = chartObj?.get("indicators")?.jsonObject
-                    ?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
-                val closeArr = quoteIndicators?.get("close")?.jsonArray
-                val highArr = quoteIndicators?.get("high")?.jsonArray
-                val lowArr = quoteIndicators?.get("low")?.jsonArray
-                val volArr = quoteIndicators?.get("volume")?.jsonArray
-
-                val intradayTs = mutableListOf<Long>()
-                val intradayCloses = mutableListOf<Double>()
-                val intradayVols = mutableListOf<Float>()
-                var chartDayHigh: Double? = null
-                var chartDayLow: Double? = null
-
-                for (i in timestampsRaw.indices) {
-                    val c = closeArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull
-                    if (c != null && c.isFinite() && c > 0.0) {
-                        val h = highArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: c
-                        val l = lowArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: c
-                        val v = volArr?.getOrNull(i)?.jsonPrimitive?.floatOrNull?.takeIf { it.isFinite() && it >= 0f } ?: 0f
-                        intradayTs.add(timestampsRaw[i])
-                        intradayCloses.add(c)
-                        intradayVols.add(v)
-                        chartDayHigh = if (chartDayHigh == null) h else maxOf(chartDayHigh, h)
-                        chartDayLow = if (chartDayLow == null) l else minOf(chartDayLow, l)
-                    }
-                }
-
-                val resolved = resolveTwIntradaySeries(
-                    intradayTimestamps = intradayTs,
-                    intradayCloses = intradayCloses,
-                    intradayVolumes = intradayVols,
-                    realtimeTimestampSec = misQuote?.timestampSec,
-                    realtimePrice = misQuote?.price,
-                    realtimeOpen = misQuote?.open,
-                    realtimeVolumeLots = misQuote?.volumeLots,
-                    hasRealTrade = misQuote?.hasRealTrade == true
-                )
-
-                val metaPrevClose = meta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull
-                    ?: meta?.get("previousClose")?.jsonPrimitive?.doubleOrNull
-                val prevClose = misQuote?.prevClose
-                    ?: metaPrevClose
-                    ?: resolved.second.firstOrNull()
-                    ?: 0.0
-
-                val metaPrice = meta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
-                val rawPrice = misQuote?.price
-                    ?: metaPrice
-                    ?: resolved.second.lastOrNull()
-                    ?: prevClose
-
-                if (rawPrice > 0.0) {
-                    val change = rawPrice - prevClose
-                    val pct = if (prevClose > 0.0) (change / prevClose) * 100.0 else 0.0
-                    val rawHigh = misQuote?.high ?: chartDayHigh ?: resolved.second.maxOrNull()
-                    val rawLow = misQuote?.low ?: chartDayLow ?: resolved.second.minOrNull()
-
-                    val metaTimeSec = meta?.get("regularMarketTime")?.jsonPrimitive?.longOrNull
-                    val lastUpdated = misQuote?.time?.takeIf { it.isNotBlank() }
-                        ?: metaTimeSec?.takeIf { it > 0L }?.let { formatEpochMsToTime(it * 1000L) }
-                        ?: resolved.first.lastOrNull()?.let { formatEpochMsToTime(it * 1000L) }
-                        ?: ""
-
-                    emit(
-                        StockQuote(
-                            currentPrice = round(rawPrice * 100.0) / 100.0,
-                            change = round(change * 100.0) / 100.0,
-                            percentChange = round(pct * 100.0) / 100.0,
-                            dayHigh = rawHigh?.let { round(it * 100.0) / 100.0 },
-                            dayLow = rawLow?.let { round(it * 100.0) / 100.0 },
-                            afterHoursPrice = null,
-                            afterHoursChange = null,
-                            afterHoursPercentChange = null,
-                            afterHoursTime = null,
-                            lastUpdated = lastUpdated,
-                            chartPoints = resolved.second.map { it.toFloat() },
-                            chartTimestamps = resolved.first,
-                            chartVolumes = resolved.third,
-                            previousClose = prevClose.toFloat(),
-                            backtestProbability = 0f,
-                            backtestReturn = 0f,
-                            hasBacktestData = false,
-                            companyName = "加權指數"
-                        )
-                    )
-                }
+                fetchTwIndexQuote(TwMarketIndex.TAIEX)?.let { emit(it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -1542,6 +1429,154 @@ internal data class TwRealtimeQuote(
             }
             delay(5000)
         }
+    }
+
+    fun getTwIndicesQuoteFlow(indices: List<TwMarketIndex>): Flow<Map<TwMarketIndex, StockQuote>> = flow {
+        if (indices.isEmpty()) return@flow
+        val currentMap = mutableMapOf<TwMarketIndex, StockQuote>()
+        while (true) {
+            try {
+                val results = coroutineScope {
+                    indices.map { idx ->
+                        async { idx to fetchTwIndexQuote(idx) }
+                    }.awaitAll()
+                }
+                var updated = false
+                for ((idx, quote) in results) {
+                    if (quote != null) {
+                        currentMap[idx] = quote
+                        updated = true
+                    }
+                }
+                if (updated) {
+                    emit(currentMap.toMap())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep previous quotes on transient failure
+            }
+            delay(5000)
+        }
+    }
+
+    private suspend fun fetchTwIndexQuote(index: TwMarketIndex): StockQuote? {
+        val misQuote = try {
+            parseTaiexMisJson(api.getTwseRealtime(index.misChannel))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+
+        val chartObj = try {
+            parseTwRealtimeChartPayload(api.getTwRealtimeChart(index.yahooSymbol))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } ?: if (index == TwMarketIndex.TAIEX) {
+            try {
+                val fallbackStr = api.getChart(index.yahooSymbol, range = "1d", interval = "1m")
+                safeParseJson(fallbackStr)?.jsonObject
+                    ?.get("chart")?.jsonObject
+                    ?.get("result")?.jsonArray
+                    ?.firstOrNull()?.jsonObject
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
+
+        val meta = chartObj?.get("meta")?.jsonObject
+        val timestampsRaw = chartObj?.get("timestamp")?.jsonArray?.mapNotNull { it.jsonPrimitive.longOrNull } ?: emptyList()
+        val quoteIndicators = chartObj?.get("indicators")?.jsonObject
+            ?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+        val closeArr = quoteIndicators?.get("close")?.jsonArray
+        val highArr = quoteIndicators?.get("high")?.jsonArray
+        val lowArr = quoteIndicators?.get("low")?.jsonArray
+        val volArr = quoteIndicators?.get("volume")?.jsonArray
+
+        val intradayTs = mutableListOf<Long>()
+        val intradayCloses = mutableListOf<Double>()
+        val intradayVols = mutableListOf<Float>()
+        var chartDayHigh: Double? = null
+        var chartDayLow: Double? = null
+
+        for (i in timestampsRaw.indices) {
+            val c = closeArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull
+            if (c != null && c.isFinite() && c > 0.0) {
+                val h = highArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: c
+                val l = lowArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: c
+                val v = volArr?.getOrNull(i)?.jsonPrimitive?.floatOrNull?.takeIf { it.isFinite() && it >= 0f } ?: 0f
+                intradayTs.add(timestampsRaw[i])
+                intradayCloses.add(c)
+                intradayVols.add(v)
+                chartDayHigh = if (chartDayHigh == null) h else maxOf(chartDayHigh, h)
+                chartDayLow = if (chartDayLow == null) l else minOf(chartDayLow, l)
+            }
+        }
+
+        val resolved = resolveTwIntradaySeries(
+            intradayTimestamps = intradayTs,
+            intradayCloses = intradayCloses,
+            intradayVolumes = intradayVols,
+            realtimeTimestampSec = misQuote?.timestampSec,
+            realtimePrice = misQuote?.price,
+            realtimeOpen = misQuote?.open,
+            realtimeVolumeLots = misQuote?.volumeLots,
+            hasRealTrade = misQuote?.hasRealTrade == true
+        )
+
+        val metaPrevClose = meta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull
+            ?: meta?.get("previousClose")?.jsonPrimitive?.doubleOrNull
+        val prevClose = misQuote?.prevClose
+            ?: metaPrevClose
+            ?: resolved.second.firstOrNull()
+            ?: 0.0
+
+        val metaPrice = meta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+        val rawPrice = misQuote?.price
+            ?: metaPrice
+            ?: resolved.second.lastOrNull()
+            ?: prevClose
+
+        if (rawPrice <= 0.0) return null
+
+        val change = rawPrice - prevClose
+        val pct = if (prevClose > 0.0) (change / prevClose) * 100.0 else 0.0
+        val rawHigh = misQuote?.high ?: chartDayHigh ?: resolved.second.maxOrNull()
+        val rawLow = misQuote?.low ?: chartDayLow ?: resolved.second.minOrNull()
+
+        val metaTimeSec = meta?.get("regularMarketTime")?.jsonPrimitive?.longOrNull
+        val lastUpdated = misQuote?.time?.takeIf { it.isNotBlank() }
+            ?: metaTimeSec?.takeIf { it > 0L }?.let { formatEpochMsToTime(it * 1000L) }
+            ?: resolved.first.lastOrNull()?.let { formatEpochMsToTime(it * 1000L) }
+            ?: ""
+
+        return StockQuote(
+            currentPrice = round(rawPrice * 100.0) / 100.0,
+            change = round(change * 100.0) / 100.0,
+            percentChange = round(pct * 100.0) / 100.0,
+            dayHigh = rawHigh?.let { round(it * 100.0) / 100.0 },
+            dayLow = rawLow?.let { round(it * 100.0) / 100.0 },
+            afterHoursPrice = null,
+            afterHoursChange = null,
+            afterHoursPercentChange = null,
+            afterHoursTime = null,
+            lastUpdated = lastUpdated,
+            chartPoints = resolved.second.map { it.toFloat() },
+            chartTimestamps = resolved.first,
+            chartVolumes = resolved.third,
+            previousClose = prevClose.toFloat(),
+            backtestProbability = 0f,
+            backtestReturn = 0f,
+            hasBacktestData = false,
+            companyName = index.displayName
+        )
     }
 
     fun getUsIndicesQuoteFlow(indices: List<UsMarketIndex>): Flow<Map<UsMarketIndex, StockQuote>> = flow {

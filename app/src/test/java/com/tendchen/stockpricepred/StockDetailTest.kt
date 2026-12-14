@@ -1449,4 +1449,28 @@ class StockDetailTest {
             UsMarketIndex.parseStoredList("^SOX,^IXIC,INVALID")
         )
     }
+
+    @Test
+    fun twMarketIndex_parsesTpexMisQuoteAndStoredSelection() {
+        val otcMisJson = """
+            {"msgArray":[{"c":"o00","n":"櫃買指數","o":"291.55","h":"294.94","l":"286.63","y":"290.70","z":"286.98","t":"13:33:00","tlong":"1797226380000"}]}
+        """.trimIndent()
+        val parsed = repository.parseTaiexMisJson(otcMisJson)
+        assertNotNull(parsed)
+        assertEquals(286.98, parsed!!.price, 0.001)
+        assertEquals(290.70, parsed.prevClose, 0.001)
+        assertEquals(-3.72, parsed.change, 0.01)
+        assertEquals(294.94, parsed.high!!, 0.001)
+        assertEquals(286.63, parsed.low!!, 0.001)
+
+        assertEquals(TwMarketIndex.defaultEnabled, TwMarketIndex.parseStoredList(""))
+        assertEquals(
+            listOf(TwMarketIndex.TPEX),
+            TwMarketIndex.parseStoredList("^TWOII")
+        )
+        assertEquals(
+            listOf(TwMarketIndex.TAIEX, TwMarketIndex.TPEX),
+            TwMarketIndex.parseStoredList("otc_o00.tw,^TWII")
+        )
+    }
 }

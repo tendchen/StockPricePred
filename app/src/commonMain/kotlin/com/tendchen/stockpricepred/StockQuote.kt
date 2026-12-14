@@ -42,6 +42,39 @@ enum class TaiexDisplayMode(val code: Int, val shortLabel: String) {
     }
 }
 
+enum class TwMarketIndex(
+    val misChannel: String,
+    val yahooSymbol: String,
+    val displayName: String,
+    val shortName: String,
+    val subtitle: String
+) {
+    TAIEX("tse_t00.tw", "^TWII", "加權指數", "加權", "TAIEX"),
+    TPEX("otc_o00.tw", "^TWOII", "櫃買指數", "櫃買", "TPEx");
+
+    companion object {
+        val defaultEnabled: List<TwMarketIndex> = entries.toList()
+
+        fun fromSymbol(symbol: String): TwMarketIndex? =
+            entries.firstOrNull {
+                it.yahooSymbol.equals(symbol.trim(), ignoreCase = true) ||
+                    it.misChannel.equals(symbol.trim(), ignoreCase = true)
+            }
+
+        fun parseStoredList(raw: String): List<TwMarketIndex> {
+            if (raw.isBlank()) return defaultEnabled
+            val selectedSet = raw.split(",")
+                .mapNotNull { fromSymbol(it) }
+                .toSet()
+            return if (selectedSet.isEmpty()) {
+                defaultEnabled
+            } else {
+                entries.filter { it in selectedSet }
+            }
+        }
+    }
+}
+
 enum class UsMarketIndex(
     val symbol: String,
     val displayName: String,
