@@ -33,14 +33,13 @@ fun StockDetailScreen(
     detail: StockDetail?,
     technicalData: TechnicalData?,
     fundamentalData: FundamentalData?,
+    afterHoursData: AfterHoursData? = null,
     selectedTab: DetailTab,
     onSelectTab: (DetailTab) -> Unit,
     isTwMarket: Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    PlatformBackHandler(enabled = true, onBack = onBack)
-
     val effectiveIsTw = detail?.isTwMarket ?: isTwMarket
     val referencePrice = detail?.referencePrice ?: quote?.previousClose?.toDouble()?.takeIf { it > 0.0 }
     val tradingScrollState = rememberScrollState()
@@ -49,6 +48,23 @@ fun StockDetailScreen(
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
     var recentTradesExpanded by remember { mutableStateOf(true) }
+    var afterHoursExpanded by remember { mutableStateOf(true) }
+    var activeAfterHoursDetail by remember(symbol) { mutableStateOf<AfterHoursDetailType?>(null) }
+
+    val detailView = activeAfterHoursDetail
+    if (detailView != null) {
+        StockAfterHoursDetailScreen(
+            symbol = symbol,
+            displayName = displayName,
+            detailType = detailView,
+            afterHoursData = afterHoursData,
+            onBack = { activeAfterHoursDetail = null },
+            modifier = modifier
+        )
+        return
+    }
+
+    PlatformBackHandler(enabled = true, onBack = onBack)
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -201,6 +217,16 @@ fun StockDetailScreen(
                             isExpanded = recentTradesExpanded,
                             onToggleExpanded = { recentTradesExpanded = !recentTradesExpanded }
                         )
+
+                        // 5. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
+                        if (effectiveIsTw) {
+                            TwAfterHoursCard(
+                                afterHoursData = afterHoursData,
+                                isExpanded = afterHoursExpanded,
+                                onToggleExpanded = { afterHoursExpanded = !afterHoursExpanded },
+                                onOpenDetail = { activeAfterHoursDetail = it }
+                            )
+                        }
                     }
 
                     DetailTab.TECHNICAL -> {
@@ -280,7 +306,7 @@ private fun PriceSummaryCard(
 }
 
 @Composable
-private fun CollapsibleSectionHeader(
+internal fun CollapsibleSectionHeader(
     title: String,
     subtitle: String,
     isExpanded: Boolean,

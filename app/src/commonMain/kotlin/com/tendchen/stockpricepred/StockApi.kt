@@ -32,6 +32,24 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         return client.get(wrapUrl(fullUrl)).body()
     }
 
+    suspend fun getTwInstitutionalTrades(symbol: String, limit: Int = 25): String {
+        val normalized = symbol.uppercase().trim().encodeURLPathPart()
+        val fullUrl = "https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.tradesWithQuoteStats;limit=$limit;period=day;symbol=$normalized"
+        return client.get(wrapUrl(fullUrl)).body()
+    }
+
+    suspend fun getTwBrokerTrades(symbol: String, limit: Int = 25): String {
+        val normalized = symbol.uppercase().trim().encodeURLPathPart()
+        val fullUrl = "https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.brokerTrades;limit=$limit;sortBy=-date;symbol=$normalized"
+        return client.get(wrapUrl(fullUrl)).body()
+    }
+
+    suspend fun getTwSymbolCalendars(symbol: String, limit: Int = 100): String {
+        val normalized = symbol.uppercase().trim().encodeURLPathPart()
+        val fullUrl = "https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.symbolCalendars;limit=$limit;symbol=$normalized"
+        return client.get(wrapUrl(fullUrl)).body()
+    }
+
     suspend fun getChartWithDividends(symbol: String, range: String = "5y", interval: String = "1d"): String {
         val encodedSymbol = symbol.encodeURLPathPart()
         val fullUrl = "https://query2.finance.yahoo.com/v8/finance/chart/$encodedSymbol?range=$range&interval=$interval&events=div"

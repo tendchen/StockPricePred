@@ -132,3 +132,80 @@ data class VisitStats(
     val isLoading: Boolean = false,
     val errorMessage: String? = null
 )
+
+enum class AfterHoursDetailType {
+    INSTITUTIONAL,
+    MAIN_FORCE,
+    BROKERS
+}
+
+data class InstitutionalDayRecord(
+    val date: String,
+    val displayDate: String,
+    val foreignBuyLots: Long,
+    val foreignSellLots: Long,
+    val foreignNetLots: Long,
+    val foreignHoldPercent: Double? = null,
+    val trustBuyLots: Long,
+    val trustSellLots: Long,
+    val trustNetLots: Long,
+    val dealerBuyLots: Long,
+    val dealerSellLots: Long,
+    val dealerNetLots: Long,
+    val totalBuyLots: Long,
+    val totalSellLots: Long,
+    val totalNetLots: Long,
+    val closePrice: Double? = null,
+    val changePercent: Double? = null,
+    val volumeLots: Long? = null
+)
+
+data class MainForceDayRecord(
+    val date: String,
+    val displayDate: String,
+    val netLots: Long,
+    val overbuyLots: Long = 0L,
+    val oversellLots: Long = 0L,
+    val tradeVolumeRate: Double? = null,
+    val closePrice: Double? = null,
+    val changePercent: Double? = null
+)
+
+data class BrokerTradeRecord(
+    val rank: Int,
+    val brokerName: String,
+    val buyLots: Long,
+    val sellLots: Long,
+    val netLots: Long,
+    val volumeSharePercent: Double
+)
+
+enum class CalendarEventCategory(val label: String) {
+    SHAREHOLDERS_MEETING("股東會"),
+    EX_DIVIDEND("除息"),
+    EX_RIGHTS("除權"),
+    CASH_INCREASE_EX_RIGHTS("現增除權"),
+    CASH_INCREASE_PAYMENT("現增繳款"),
+    CASH_INCREASE_LISTING("現增上市"),
+    EX_RIGHTS_LISTING("除權上市")
+}
+
+data class StockCalendarEvent(
+    val date: String,
+    val category: CalendarEventCategory,
+    val title: String,
+    val detail: String = ""
+)
+
+data class AfterHoursData(
+    val symbol: String,
+    val institutionalDays: List<InstitutionalDayRecord> = emptyList(),
+    val mainForceDays: List<MainForceDayRecord> = emptyList(),
+    val mainForce20DaySum: Long = 0L,
+    val brokerDate: String = "",
+    val brokerTotalVolumeLots: Long = 0L,
+    val topBrokers: List<BrokerTradeRecord> = emptyList(),
+    val calendarEvents: List<StockCalendarEvent> = emptyList(),
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null
+)

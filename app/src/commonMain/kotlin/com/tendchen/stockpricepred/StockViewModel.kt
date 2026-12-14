@@ -86,6 +86,9 @@ class StockViewModel {
     private val _selectedFundamentalData = MutableStateFlow<FundamentalData?>(null)
     val selectedFundamentalData: StateFlow<FundamentalData?> = _selectedFundamentalData.asStateFlow()
 
+    private val _selectedAfterHoursData = MutableStateFlow<AfterHoursData?>(null)
+    val selectedAfterHoursData: StateFlow<AfterHoursData?> = _selectedAfterHoursData.asStateFlow()
+
     private val _visitStats = MutableStateFlow(VisitStats(isLoading = true))
     val visitStats: StateFlow<VisitStats> = _visitStats.asStateFlow()
 
@@ -93,6 +96,7 @@ class StockViewModel {
     private var detailJob: Job? = null
     private var technicalJob: Job? = null
     private var fundamentalJob: Job? = null
+    private var afterHoursJob: Job? = null
     private var visitJob: Job? = null
     private val pollingJobs = mutableMapOf<String, Job>()
 
@@ -343,10 +347,12 @@ class StockViewModel {
         _selectedStockDetail.value = StockDetail(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedTechnicalData.value = TechnicalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedFundamentalData.value = FundamentalData(symbol = target, isTwMarket = isTw, isLoading = true)
+        _selectedAfterHoursData.value = if (isTw) AfterHoursData(symbol = target, isLoading = true) else null
 
         detailJob?.cancel()
         technicalJob?.cancel()
         fundamentalJob?.cancel()
+        afterHoursJob?.cancel()
 
         detailJob = viewModelScope.launch {
             repository.getStockDetailFlow(target, isTw).collect { detail ->
@@ -359,19 +365,27 @@ class StockViewModel {
         fundamentalJob = viewModelScope.launch {
             _selectedFundamentalData.value = repository.fetchFundamentalData(target, isTw)
         }
+        afterHoursJob = if (isTw) {
+            viewModelScope.launch {
+                _selectedAfterHoursData.value = repository.fetchAfterHoursData(target)
+            }
+        } else null
     }
 
     fun closeStockDetail() {
         detailJob?.cancel()
         technicalJob?.cancel()
         fundamentalJob?.cancel()
+        afterHoursJob?.cancel()
         detailJob = null
         technicalJob = null
         fundamentalJob = null
+        afterHoursJob = null
         _selectedSymbol.value = null
         _selectedStockDetail.value = null
         _selectedTechnicalData.value = null
         _selectedFundamentalData.value = null
+        _selectedAfterHoursData.value = null
     }
 
     fun refreshVisitStats() {
@@ -394,6 +408,7 @@ class StockViewModel {
         detailJob?.cancel()
         technicalJob?.cancel()
         fundamentalJob?.cancel()
+        afterHoursJob?.cancel()
         visitJob?.cancel()
         viewModelScope.cancel()
         pollingJobs.values.forEach { it.cancel() }

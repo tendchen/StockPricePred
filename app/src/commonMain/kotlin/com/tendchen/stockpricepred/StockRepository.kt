@@ -2,11 +2,14 @@ package com.tendchen.stockpricepred
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
@@ -2384,5 +2387,538 @@ private data class TwRealtimeQuote(
                 errorMessage = "目前無法讀取造訪統計，請確認 Cloudflare Worker /visit 已部署"
             )
         }
+    }
+
+    private fun extractIsoDatePrefix(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        if (trimmed.length < 10) return null
+        val prefix = trimmed.substring(0, 10).replace('/', '-')
+        val parts = prefix.split('-')
+        if (parts.size != 3) return null
+        if (parts[0].length != 4 || parts[1].length != 2 || parts[2].length != 2) return null
+        if (parts.any { p -> p.any { !it.isDigit() } }) return null
+        return prefix
+    }
+
+    private fun jsonLongOrZero(obj: JsonObject, key: String): Long {
+        val prim = obj[key]?.jsonPrimitive ?: return 0L
+        prim.longOrNull?.let { return it }
+        prim.doubleOrNull?.let { return it.roundToLong() }
+        val text = prim.contentOrNull?.replace(",", "")?.trim() ?: return 0L
+        return text.toLongOrNull() ?: text.toDoubleOrNull()?.roundToLong() ?: 0L
+    }
+
+    private fun jsonDoubleOrNull(obj: JsonObject, key: String): Double? {
+        val prim = obj[key]?.jsonPrimitive ?: return null
+        prim.doubleOrNull?.let { return it }
+        val text = prim.contentOrNull?.replace(",", "")?.trim() ?: return null
+        if (text.isEmpty() || text.equals("null", ignoreCase = true)) return null
+        return text.toDoubleOrNull()
+    }
+
+    private fun formatTrimmedDecimal(value: Double): String {
+        val rounded = round(value * 100.0) / 100.0
+        val whole = rounded.toLong()
+        val frac = round(abs(rounded - whole) * 100.0).toLong()
+        val sign = if (rounded < 0 && whole == 0L) "-" else ""
+        return when {
+            frac == 0L -> "$sign$whole"
+            frac % 10L == 0L -> "$sign$whole.${frac / 10L}"
+            else -> "$sign$whole.${frac.toString().padStart(2, '0')}"
+        }
+    }
+
+    internal fun parseTwInstitutionalTrades(jsonStr: String): List<InstitutionalDayRecord> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val list = root["list"]?.jsonArray ?: return emptyList()
+        val byDate = LinkedHashMap<String, InstitutionalDayRecord>()
+
+        for (el in list) {
+            val obj = el as? JsonObject ?: continue
+            val isoDate = extractIsoDatePrefix(obj["date"]?.jsonPrimitive?.contentOrNull)
+                ?: extractIsoDatePrefix(obj["formattedDate"]?.jsonPrimitive?.contentOrNull)
+                ?: continue
+            val displayDate = obj["formattedDate"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: isoDate.replace("-", "/")
+
+            val foreignBuy = jsonLongOrZero(obj, "foreignBuyVolK")
+            val foreignSell = jsonLongOrZero(obj, "foreignSellVolK")
+            val foreignNet = jsonLongOrZero(obj, "foreignDiffVolK")
+            val foreignHold = jsonDoubleOrNull(obj, "foreignHoldPercent")
+
+            val trustBuy = jsonLongOrZero(obj, "investmentTrustBuyVolK")
+            val trustSell = jsonLongOrZero(obj, "investmentTrustSellVolK")
+            val trustNet = jsonLongOrZero(obj, "investmentTrustDiffVolK")
+
+            val dealerBuy = jsonLongOrZero(obj, "dealerBuyVolK")
+            val dealerSell = jsonLongOrZero(obj, "dealerSellVolK")
+            val dealerNet = jsonLongOrZero(obj, "dealerDiffVolK")
+
+            val totalBuy = jsonLongOrZero(obj, "totalBuyVolK")
+            val totalSell = jsonLongOrZero(obj, "totalSellVolK")
+            val totalNet = jsonLongOrZero(obj, "totalDiffVolK")
+
+            val closePrice = jsonDoubleOrNull(obj, "price")
+            val changePercent = jsonDoubleOrNull(obj, "changePercent")?.times(100.0)
+            val volumeLots = jsonDoubleOrNull(obj, "volumeK")?.roundToLong()?.takeIf { it > 0L }
+
+            byDate[isoDate] = InstitutionalDayRecord(
+                date = isoDate,
+                displayDate = displayDate,
+                foreignBuyLots = foreignBuy,
+                foreignSellLots = foreignSell,
+                foreignNetLots = foreignNet,
+                foreignHoldPercent = foreignHold,
+                trustBuyLots = trustBuy,
+                trustSellLots = trustSell,
+                trustNetLots = trustNet,
+                dealerBuyLots = dealerBuy,
+                dealerSellLots = dealerSell,
+                dealerNetLots = dealerNet,
+                totalBuyLots = totalBuy,
+                totalSellLots = totalSell,
+                totalNetLots = totalNet,
+                closePrice = closePrice,
+                changePercent = changePercent,
+                volumeLots = volumeLots
+            )
+        }
+
+        return byDate.values.sortedByDescending { it.date }
+    }
+
+    internal data class ParsedBrokerTrades(
+        val mainForceDays: List<MainForceDayRecord>,
+        val mainForce20DaySum: Long,
+        val latestBrokerDate: String,
+        val latestTotalVolumeLots: Long,
+        val topBrokers: List<BrokerTradeRecord>
+    )
+
+    internal fun parseTwBrokerTrades(
+        jsonStr: String,
+        institutionalByDate: Map<String, InstitutionalDayRecord> = emptyMap()
+    ): ParsedBrokerTrades {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return ParsedBrokerTrades(
+            mainForceDays = emptyList(),
+            mainForce20DaySum = 0L,
+            latestBrokerDate = "",
+            latestTotalVolumeLots = 0L,
+            topBrokers = emptyList()
+        )
+        val list = root["list"]?.jsonArray ?: return ParsedBrokerTrades(
+            mainForceDays = emptyList(),
+            mainForce20DaySum = 0L,
+            latestBrokerDate = "",
+            latestTotalVolumeLots = 0L,
+            topBrokers = emptyList()
+        )
+
+        val entriesByDate = LinkedHashMap<String, JsonObject>()
+        for (el in list) {
+            val obj = el as? JsonObject ?: continue
+            val isoDate = extractIsoDatePrefix(obj["date"]?.jsonPrimitive?.contentOrNull) ?: continue
+            entriesByDate[isoDate] = obj
+        }
+
+        val sortedDates = entriesByDate.keys.sortedDescending()
+        val mainForceDays = sortedDates.map { isoDate ->
+            val obj = entriesByDate[isoDate]!!
+            val inst = institutionalByDate[isoDate]
+            MainForceDayRecord(
+                date = isoDate,
+                displayDate = isoDate.replace("-", "/"),
+                netLots = jsonLongOrZero(obj, "totalDifferenceVolK"),
+                overbuyLots = jsonLongOrZero(obj, "totalOverbuyVolK"),
+                oversellLots = jsonLongOrZero(obj, "totalOversellVolK"),
+                tradeVolumeRate = jsonDoubleOrNull(obj, "tradeVolumeRate"),
+                closePrice = inst?.closePrice,
+                changePercent = inst?.changePercent
+            )
+        }
+
+        val sum20 = mainForceDays.take(20).sumOf { it.netLots }
+
+        val latestDate = sortedDates.firstOrNull().orEmpty()
+        val latestObj = entriesByDate[latestDate]
+        if (latestObj == null) {
+            return ParsedBrokerTrades(
+                mainForceDays = mainForceDays,
+                mainForce20DaySum = sum20,
+                latestBrokerDate = "",
+                latestTotalVolumeLots = 0L,
+                topBrokers = emptyList()
+            )
+        }
+
+        // Merge buyerRankList + sellerRankList deduplicated by broker name
+        data class RawBroker(val name: String, val buyLots: Long, val sellLots: Long)
+        val mergedBrokers = LinkedHashMap<String, RawBroker>()
+        fun absorbList(arrayKey: String) {
+            val arr = latestObj[arrayKey]?.jsonArray ?: return
+            for (item in arr) {
+                val bObj = item as? JsonObject ?: continue
+                val name = bObj["name"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+                if (name.isEmpty()) continue
+                val buy = jsonLongOrZero(bObj, "buyVolK").coerceAtLeast(0L)
+                val sell = jsonLongOrZero(bObj, "sellVolK").coerceAtLeast(0L)
+                val existing = mergedBrokers[name]
+                if (existing == null || (buy + sell) > (existing.buyLots + existing.sellLots)) {
+                    mergedBrokers[name] = RawBroker(name, buy, sell)
+                }
+            }
+        }
+        absorbList("buyerRankList")
+        absorbList("sellerRankList")
+
+        val instVol = institutionalByDate[latestDate]?.volumeLots?.takeIf { it > 0L }
+        val diffAbs = abs(jsonLongOrZero(latestObj, "totalDifferenceVolK"))
+        val rate = jsonDoubleOrNull(latestObj, "tradeVolumeRate")?.takeIf { it > 0.0001 }
+        val estimatedVolFromRate = if (diffAbs > 0L && rate != null) {
+            round(diffAbs.toDouble() / rate).toLong().takeIf { it > 0L }
+        } else null
+        val brokerSideSum = mergedBrokers.values.sumOf { it.buyLots + it.sellLots }
+        val totalVolumeLots = instVol
+            ?: estimatedVolFromRate
+            ?: (brokerSideSum / 2L).coerceAtLeast(1L)
+
+        val sortedBrokers = mergedBrokers.values
+            .map { raw ->
+                val sharePct = if (totalVolumeLots > 0L) {
+                    ((raw.buyLots + raw.sellLots).toDouble() / (2.0 * totalVolumeLots.toDouble())) * 100.0
+                } else 0.0
+                BrokerTradeRecord(
+                    rank = 0,
+                    brokerName = raw.name,
+                    buyLots = raw.buyLots,
+                    sellLots = raw.sellLots,
+                    netLots = raw.buyLots - raw.sellLots,
+                    volumeSharePercent = sharePct
+                )
+            }
+            .sortedWith(
+                compareByDescending<BrokerTradeRecord> { it.volumeSharePercent }
+                    .thenByDescending { it.buyLots + it.sellLots }
+                    .thenByDescending { abs(it.netLots) }
+            )
+            .take(20)
+            .mapIndexed { idx, record -> record.copy(rank = idx + 1) }
+
+        return ParsedBrokerTrades(
+            mainForceDays = mainForceDays,
+            mainForce20DaySum = sum20,
+            latestBrokerDate = latestDate.replace("-", "/"),
+            latestTotalVolumeLots = totalVolumeLots,
+            topBrokers = sortedBrokers
+        )
+    }
+
+    internal fun parseTwCalendarEvents(
+        yahooCalendarJson: String?,
+        finMindDividendJson: String? = null
+    ): List<StockCalendarEvent> {
+        val dedup = LinkedHashMap<Pair<String, CalendarEventCategory>, StockCalendarEvent>()
+        fun putEvent(event: StockCalendarEvent) {
+            val key = event.date to event.category
+            val existing = dedup[key]
+            if (existing == null || event.detail.length > existing.detail.length) {
+                dedup[key] = event
+            }
+        }
+
+        if (!yahooCalendarJson.isNullOrBlank()) {
+            val root = safeParseJson(yahooCalendarJson)?.jsonObject
+            val calendars = root?.get("calendars")?.jsonArray
+            if (calendars != null) {
+                for (el in calendars) {
+                    val item = el as? JsonObject ?: continue
+                    val eventType = item["eventType"]?.jsonPrimitive?.contentOrNull ?: continue
+                    val itemDate = extractIsoDatePrefix(item["date"]?.jsonPrimitive?.contentOrNull)
+                    val detail = item["detail"] as? JsonObject
+
+                    when (eventType) {
+                        "shareHoldersMeeting" -> {
+                            val date = extractIsoDatePrefix(detail?.get("date")?.jsonPrimitive?.contentOrNull)
+                                ?: itemDate
+                                ?: continue
+                            val parts = mutableListOf<String>()
+                            val cash = detail?.let { jsonDoubleOrNull(it, "cash") }?.takeIf { it > 0.0 }
+                            val stock = detail?.let { jsonDoubleOrNull(it, "stock") }?.takeIf { it > 0.0 }
+                            val cashIncK = detail?.let { jsonDoubleOrNull(it, "cashCapitalIncreaseK") }?.takeIf { it > 0.0 }
+                            val subPrice = detail?.let { jsonDoubleOrNull(it, "subscriptionPrice") }?.takeIf { it > 0.0 }
+                            if (cash != null) parts.add("擬配息 ${formatTrimmedDecimal(cash)} 元")
+                            if (stock != null) parts.add("擬配股 ${formatTrimmedDecimal(stock)} 元")
+                            if (cashIncK != null) {
+                                val priceNote = if (subPrice != null) " (${formatTrimmedDecimal(subPrice)}元)" else ""
+                                parts.add("擬現增 ${cashIncK.roundToLong()} 張$priceNote")
+                            }
+                            val lastTransfer = extractIsoDatePrefix(detail?.get("lastTransferDate")?.jsonPrimitive?.contentOrNull)
+                            if (lastTransfer != null) parts.add("最後過戶 ${lastTransfer.replace("-", "/")}")
+                            val place = detail?.get("place")?.jsonPrimitive?.contentOrNull?.trim()
+                            if (!place.isNullOrBlank()) parts.add(place)
+
+                            putEvent(
+                                StockCalendarEvent(
+                                    date = date,
+                                    category = CalendarEventCategory.SHAREHOLDERS_MEETING,
+                                    title = "股東會日期",
+                                    detail = parts.joinToString(" · ")
+                                )
+                            )
+                        }
+
+                        "dividend" -> {
+                            val exDate = extractIsoDatePrefix(detail?.get("exDate")?.jsonPrimitive?.contentOrNull)
+                                ?: itemDate
+                                ?: continue
+                            val payDate = extractIsoDatePrefix(detail?.get("payDate")?.jsonPrimitive?.contentOrNull)
+                            val payNote = if (payDate != null) " · 發放日 ${payDate.replace("-", "/")}" else ""
+                            val cash = detail?.let { jsonDoubleOrNull(it, "cash") }?.takeIf { it > 0.0 }
+                            val stock = detail?.let { jsonDoubleOrNull(it, "stock") }?.takeIf { it > 0.0 }
+
+                            if (cash != null) {
+                                putEvent(
+                                    StockCalendarEvent(
+                                        date = exDate,
+                                        category = CalendarEventCategory.EX_DIVIDEND,
+                                        title = "除息日期",
+                                        detail = "現金股利 ${formatTrimmedDecimal(cash)} 元$payNote"
+                                    )
+                                )
+                            }
+                            if (stock != null) {
+                                putEvent(
+                                    StockCalendarEvent(
+                                        date = exDate,
+                                        category = CalendarEventCategory.EX_RIGHTS,
+                                        title = "除權日期",
+                                        detail = "股票股利 ${formatTrimmedDecimal(stock)} 元$payNote"
+                                    )
+                                )
+                            }
+                        }
+
+                        "underWriting" -> {
+                            val typeDesc = detail?.get("typeDesc")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val price = detail?.let { jsonDoubleOrNull(it, "price") }?.takeIf { it > 0.0 }
+                            val priceText = if (price != null) "承銷價 ${formatTrimmedDecimal(price)} 元" else ""
+                            val subStart = extractIsoDatePrefix(detail?.get("startOfSubscription")?.jsonPrimitive?.contentOrNull)
+                            val subEnd = extractIsoDatePrefix(detail?.get("endOfSubscription")?.jsonPrimitive?.contentOrNull)
+                            val subRange = if (subStart != null && subEnd != null) {
+                                "申購 ${subStart.replace("-", "/")}~${subEnd.replace("-", "/")}"
+                            } else ""
+                            val summary = listOf(typeDesc, priceText, subRange).filter { it.isNotBlank() }.joinToString(" · ")
+
+                            val payDate = extractIsoDatePrefix(detail?.get("payDate")?.jsonPrimitive?.contentOrNull)
+                            if (payDate != null) {
+                                putEvent(
+                                    StockCalendarEvent(
+                                        date = payDate,
+                                        category = CalendarEventCategory.CASH_INCREASE_PAYMENT,
+                                        title = "現金增資繳款日期",
+                                        detail = summary
+                                    )
+                                )
+                            }
+                            val depositoryDate = extractIsoDatePrefix(detail?.get("depositoryDate")?.jsonPrimitive?.contentOrNull)
+                            if (depositoryDate != null) {
+                                putEvent(
+                                    StockCalendarEvent(
+                                        date = depositoryDate,
+                                        category = CalendarEventCategory.CASH_INCREASE_LISTING,
+                                        title = "現增股票上市日期",
+                                        detail = summary
+                                    )
+                                )
+                            }
+                        }
+
+                        "capitalIncrease" -> {
+                            val listingDate = extractIsoDatePrefix(detail?.get("date")?.jsonPrimitive?.contentOrNull)
+                                ?: itemDate
+                                ?: continue
+                            val raiseBaseDate = extractIsoDatePrefix(detail?.get("raiseBaseDate")?.jsonPrimitive?.contentOrNull)
+                            val typeCode = detail?.get("type")?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val typeName = detail?.get("typeName")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val volK = detail?.let { jsonDoubleOrNull(it, "volumeK") }?.takeIf { it > 0.0 }
+                            val price = detail?.let { jsonDoubleOrNull(it, "price") }?.takeIf { it > 0.0 }
+                            val isCashIncrease = typeCode == "1" || typeName.contains("現金")
+
+                            val detailParts = mutableListOf<String>()
+                            if (typeName.isNotBlank()) detailParts.add(typeName)
+                            if (volK != null) detailParts.add("${volK.roundToLong()} 張")
+                            if (price != null) detailParts.add("認購價 ${formatTrimmedDecimal(price)} 元")
+                            if (raiseBaseDate != null) detailParts.add("基準日 ${raiseBaseDate.replace("-", "/")}")
+
+                            putEvent(
+                                StockCalendarEvent(
+                                    date = listingDate,
+                                    category = if (isCashIncrease) {
+                                        CalendarEventCategory.CASH_INCREASE_LISTING
+                                    } else {
+                                        CalendarEventCategory.EX_RIGHTS_LISTING
+                                    },
+                                    title = if (isCashIncrease) "現增股票上市日期" else "除權股票上市日期",
+                                    detail = detailParts.joinToString(" · ")
+                                )
+                            )
+
+                            if (isCashIncrease && raiseBaseDate != null) {
+                                val exParts = mutableListOf<String>()
+                                if (volK != null) exParts.add("現增 ${volK.roundToLong()} 張")
+                                if (price != null) exParts.add("認購價 ${formatTrimmedDecimal(price)} 元")
+                                exParts.add("上市日 ${listingDate.replace("-", "/")}")
+                                putEvent(
+                                    StockCalendarEvent(
+                                        date = raiseBaseDate,
+                                        category = CalendarEventCategory.CASH_INCREASE_EX_RIGHTS,
+                                        title = "現金增資基準日",
+                                        detail = exParts.joinToString(" · ")
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!finMindDividendJson.isNullOrBlank()) {
+            val root = safeParseJson(finMindDividendJson)?.jsonObject
+            val data = root?.get("data")?.jsonArray
+            if (data != null) {
+                for (el in data) {
+                    val obj = el as? JsonObject ?: continue
+                    val cashEx = extractIsoDatePrefix(obj["CashExDividendTradingDate"]?.jsonPrimitive?.contentOrNull)
+                    val stockEx = extractIsoDatePrefix(obj["StockExDividendTradingDate"]?.jsonPrimitive?.contentOrNull)
+                    val cashPay = extractIsoDatePrefix(obj["CashDividendPaymentDate"]?.jsonPrimitive?.contentOrNull)
+                    val cashDiv = (jsonDoubleOrNull(obj, "CashEarningsDistribution") ?: 0.0) +
+                        (jsonDoubleOrNull(obj, "CashStatutorySurplus") ?: 0.0)
+                    val stockDiv = (jsonDoubleOrNull(obj, "StockEarningsDistribution") ?: 0.0) +
+                        (jsonDoubleOrNull(obj, "StockStatutorySurplus") ?: 0.0)
+                    val cashIncShares = jsonDoubleOrNull(obj, "TotalNumberOfCashCapitalIncrease") ?: 0.0
+                    val subRate = jsonDoubleOrNull(obj, "CashIncreaseSubscriptionRate") ?: 0.0
+                    val subPrice = jsonDoubleOrNull(obj, "CashIncreaseSubscriptionpRrice") ?: 0.0
+
+                    if (cashEx != null && cashDiv > 0.0) {
+                        val payNote = if (cashPay != null) " · 發放日 ${cashPay.replace("-", "/")}" else ""
+                        putEvent(
+                            StockCalendarEvent(
+                                date = cashEx,
+                                category = CalendarEventCategory.EX_DIVIDEND,
+                                title = "除息日期",
+                                detail = "現金股利 ${formatTrimmedDecimal(cashDiv)} 元$payNote"
+                            )
+                        )
+                    }
+                    if (stockEx != null && stockDiv > 0.0) {
+                        putEvent(
+                            StockCalendarEvent(
+                                date = stockEx,
+                                category = CalendarEventCategory.EX_RIGHTS,
+                                title = "除權日期",
+                                detail = "股票股利 ${formatTrimmedDecimal(stockDiv)} 元"
+                            )
+                        )
+                    }
+                    if (cashIncShares > 0.0 && stockEx != null) {
+                        val parts = mutableListOf<String>()
+                        val lots = (cashIncShares / 1000.0).roundToLong()
+                        if (lots > 0L) parts.add("現增 $lots 張")
+                        if (subPrice > 0.0) parts.add("認購價 ${formatTrimmedDecimal(subPrice)} 元")
+                        if (subRate > 0.0) parts.add("認購率 ${formatTrimmedDecimal(subRate)}%")
+                        putEvent(
+                            StockCalendarEvent(
+                                date = stockEx,
+                                category = CalendarEventCategory.CASH_INCREASE_EX_RIGHTS,
+                                title = "現金增資除權日",
+                                detail = parts.joinToString(" · ")
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        return dedup.values.sortedWith(
+            compareByDescending<StockCalendarEvent> { it.date }
+                .thenBy { it.category.ordinal }
+        )
+    }
+
+    suspend fun fetchAfterHoursData(symbol: String): AfterHoursData = coroutineScope {
+        val stockId = symbol.uppercase().trim().removeSuffix(".TW").removeSuffix(".TWO")
+        val today = getTodayTaipeiDate()
+        val currentYear = today.substring(0, 4).toIntOrNull() ?: 2026
+        val divStartDate = "${(currentYear - 2).coerceAtLeast(2020)}-01-01"
+
+        val instDeferred = async {
+            try {
+                api.getTwInstitutionalTrades(symbol, limit = 25)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val brokerDeferred = async {
+            try {
+                api.getTwBrokerTrades(symbol, limit = 25)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val calendarDeferred = async {
+            try {
+                api.getTwSymbolCalendars(symbol, limit = 100)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val finMindDivDeferred = async {
+            try {
+                if (stockId.isNotBlank()) {
+                    api.getFinMindData("TaiwanStockDividend", stockId, divStartDate)
+                } else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        val instJson = instDeferred.await()
+        val brokerJson = brokerDeferred.await()
+        val calendarJson = calendarDeferred.await()
+        val finMindDivJson = finMindDivDeferred.await()
+
+        val institutionalDays = instJson?.let { parseTwInstitutionalTrades(it) } ?: emptyList()
+        val instByDate = institutionalDays.associateBy { it.date }
+        val brokerParsed = brokerJson?.let { parseTwBrokerTrades(it, instByDate) }
+            ?: ParsedBrokerTrades(emptyList(), 0L, "", 0L, emptyList())
+        val calendarEvents = parseTwCalendarEvents(calendarJson, finMindDivJson)
+
+        val hasAny = institutionalDays.isNotEmpty() ||
+            brokerParsed.mainForceDays.isNotEmpty() ||
+            brokerParsed.topBrokers.isNotEmpty() ||
+            calendarEvents.isNotEmpty()
+
+        AfterHoursData(
+            symbol = symbol,
+            institutionalDays = institutionalDays,
+            mainForceDays = brokerParsed.mainForceDays,
+            mainForce20DaySum = brokerParsed.mainForce20DaySum,
+            brokerDate = brokerParsed.latestBrokerDate,
+            brokerTotalVolumeLots = brokerParsed.latestTotalVolumeLots,
+            topBrokers = brokerParsed.topBrokers,
+            calendarEvents = calendarEvents,
+            isLoading = false,
+            errorMessage = if (!hasAny) "目前查無此標的之盤後資訊" else null
+        )
     }
 }

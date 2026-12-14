@@ -569,4 +569,195 @@ class StockDetailTest {
         assertEquals(listOf("2080", "2070", "2065"), levels.map { it.priceLabel })
         assertEquals(listOf(83L, 2904L, 1484L), levels.map { it.volumeLots })
     }
+
+    @Test
+    fun parseTwInstitutionalTrades_parsesDailyNetHoldingsPriceAndChange() {
+        val json = """
+            {
+              "list": [
+                {
+                  "date": "2026-12-10T00:00:00+08:00",
+                  "formattedDate": "2026/12/10",
+                  "foreignBuyVolK": 10000,
+                  "foreignSellVolK": 8000,
+                  "foreignDiffVolK": 2000,
+                  "foreignHoldPercent": "67.80",
+                  "investmentTrustBuyVolK": 500,
+                  "investmentTrustSellVolK": 200,
+                  "investmentTrustDiffVolK": 300,
+                  "dealerBuyVolK": 400,
+                  "dealerSellVolK": 500,
+                  "dealerDiffVolK": -100,
+                  "totalBuyVolK": 10900,
+                  "totalSellVolK": 8700,
+                  "totalDiffVolK": 2200,
+                  "price": "2110",
+                  "changePercent": 0.015,
+                  "volumeK": "25000"
+                },
+                {
+                  "date": "2026-12-11T00:00:00+08:00",
+                  "formattedDate": "2026/12/11",
+                  "foreignBuyVolK": 16139,
+                  "foreignSellVolK": 23250,
+                  "foreignDiffVolK": -7111,
+                  "foreignHoldPercent": "67.45",
+                  "investmentTrustBuyVolK": 581,
+                  "investmentTrustSellVolK": 511,
+                  "investmentTrustDiffVolK": 70,
+                  "dealerBuyVolK": 1458,
+                  "dealerSellVolK": 1708,
+                  "dealerDiffVolK": -250,
+                  "totalBuyVolK": 18178,
+                  "totalSellVolK": 25469,
+                  "totalDiffVolK": -7292,
+                  "price": "2010",
+                  "changePercent": -0.0474,
+                  "volumeK": "32713"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val days = repository.parseTwInstitutionalTrades(json)
+        assertEquals(2, days.size)
+        // Sorted newest first
+        assertEquals("2026-12-11", days[0].date)
+        assertEquals(-7111L, days[0].foreignNetLots)
+        assertEquals(70L, days[0].trustNetLots)
+        assertEquals(-250L, days[0].dealerNetLots)
+        assertEquals(-7292L, days[0].totalNetLots)
+        assertEquals(67.45, days[0].foreignHoldPercent!!, 0.001)
+        assertEquals(2010.0, days[0].closePrice!!, 0.001)
+        assertEquals(-4.74, days[0].changePercent!!, 0.001)
+        assertEquals(32713L, days[0].volumeLots)
+        assertEquals("2026-12-10", days[1].date)
+        assertEquals(2200L, days[1].totalNetLots)
+    }
+
+    @Test
+    fun parseTwBrokerTrades_computesMainForceSumAndSortsBrokersByVolumeShare() {
+        val instByDate = mapOf(
+            "2026-12-11" to InstitutionalDayRecord(
+                date = "2026-12-11",
+                displayDate = "2026/12/11",
+                foreignBuyLots = 1000, foreignSellLots = 2000, foreignNetLots = -1000,
+                trustBuyLots = 100, trustSellLots = 50, trustNetLots = 50,
+                dealerBuyLots = 50, dealerSellLots = 100, dealerNetLots = -50,
+                totalBuyLots = 1150, totalSellLots = 2150, totalNetLots = -1000,
+                closePrice = 2010.0,
+                changePercent = -4.74,
+                volumeLots = 10000L
+            )
+        )
+        val json = """
+            {
+              "list": [
+                {
+                  "date": "2026-12-10T00:00:00+08:00",
+                  "totalDifferenceVolK": 1500,
+                  "totalOverbuyVolK": 3000,
+                  "totalOversellVolK": 1500,
+                  "tradeVolumeRate": "0.10",
+                  "buyerRankList": [],
+                  "sellerRankList": []
+                },
+                {
+                  "date": "2026-12-11T00:00:00+08:00",
+                  "totalDifferenceVolK": -500,
+                  "totalOverbuyVolK": 2000,
+                  "totalOversellVolK": 2500,
+                  "tradeVolumeRate": "0.05",
+                  "buyerRankList": [
+                    {"name": "臺銀證券", "buyVolK": "1200", "sellVolK": "100", "rank": 1, "volume": 1100},
+                    {"name": "瑞銀", "buyVolK": "2000", "sellVolK": "1800", "rank": 2, "volume": 200}
+                  ],
+                  "sellerRankList": [
+                    {"name": "元大總公司", "buyVolK": "900", "sellVolK": "2100", "rank": 1, "volume": 1200}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseTwBrokerTrades(json, instByDate)
+        assertEquals(2, parsed.mainForceDays.size)
+        assertEquals("2026-12-11", parsed.mainForceDays[0].date)
+        assertEquals(-500L, parsed.mainForceDays[0].netLots)
+        assertEquals(-4.74, parsed.mainForceDays[0].changePercent!!, 0.001)
+        assertEquals(1000L, parsed.mainForce20DaySum) // -500 + 1500
+
+        // Broker share % = (buy + sell) / (2 * 10000) * 100
+        // 瑞銀: 3800 / 20000 = 19.0%, 元大總公司: 3000 / 20000 = 15.0%, 臺銀證券: 1300 / 20000 = 6.5%
+        assertEquals(3, parsed.topBrokers.size)
+        assertEquals("瑞銀", parsed.topBrokers[0].brokerName)
+        assertEquals(1, parsed.topBrokers[0].rank)
+        assertEquals(19.0, parsed.topBrokers[0].volumeSharePercent, 0.001)
+        assertEquals("元大總公司", parsed.topBrokers[1].brokerName)
+        assertEquals(15.0, parsed.topBrokers[1].volumeSharePercent, 0.001)
+        assertEquals(-1200L, parsed.topBrokers[1].netLots)
+        assertEquals("臺銀證券", parsed.topBrokers[2].brokerName)
+        assertEquals(6.5, parsed.topBrokers[2].volumeSharePercent, 0.001)
+    }
+
+    @Test
+    fun parseTwCalendarEvents_parsesMeetingDividendRightsAndCapitalIncreaseEvents() {
+        val yahooJson = """
+            {
+              "calendars": [
+                {
+                  "eventType": "dividend",
+                  "date": "2026-08-13T00:00:00+08:00",
+                  "detail": {"exDate": "2026-08-13T00:00:00+08:00", "payDate": "2026-08-28T00:00:00+08:00", "cash": "1.35", "stock": "0.10"}
+                },
+                {
+                  "eventType": "shareHoldersMeeting",
+                  "date": "2026-06-18T00:00:00+08:00",
+                  "detail": {"date": "2026-06-18T09:00:00+08:00", "place": "台北會議廳", "cash": "1.35"}
+                },
+                {
+                  "eventType": "underWriting",
+                  "date": "2026-09-01T00:00:00+08:00",
+                  "detail": {"typeDesc": "現金增資", "price": "50.0", "payDate": "2026-09-05T00:00:00+08:00", "depositoryDate": "2026-09-15T00:00:00+08:00"}
+                },
+                {
+                  "eventType": "capitalIncrease",
+                  "date": "2026-09-18T00:00:00+08:00",
+                  "detail": {"date": "2026-09-18T00:00:00+08:00", "raiseBaseDate": "2026-08-19T00:00:00+08:00", "type": "2", "typeName": "無償增資"}
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val finMindJson = """
+            {
+              "data": [
+                {
+                  "CashExDividendTradingDate": "2026-08-13",
+                  "StockExDividendTradingDate": "2026-08-25",
+                  "CashEarningsDistribution": 1.35,
+                  "CashStatutorySurplus": 0.0,
+                  "StockEarningsDistribution": 0.0,
+                  "StockStatutorySurplus": 0.0,
+                  "TotalNumberOfCashCapitalIncrease": 5000000.0,
+                  "CashIncreaseSubscriptionRate": 10.5,
+                  "CashIncreaseSubscriptionpRrice": 50.0
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val events = repository.parseTwCalendarEvents(yahooJson, finMindJson)
+        val categories = events.map { it.category }.toSet()
+        assertTrue(CalendarEventCategory.SHAREHOLDERS_MEETING in categories)
+        assertTrue(CalendarEventCategory.EX_DIVIDEND in categories)
+        assertTrue(CalendarEventCategory.EX_RIGHTS in categories)
+        assertTrue(CalendarEventCategory.CASH_INCREASE_EX_RIGHTS in categories)
+        assertTrue(CalendarEventCategory.CASH_INCREASE_PAYMENT in categories)
+        assertTrue(CalendarEventCategory.CASH_INCREASE_LISTING in categories)
+        assertTrue(CalendarEventCategory.EX_RIGHTS_LISTING in categories)
+        // Sorted descending by date
+        assertEquals("2026-09-18", events.first().date)
+        assertEquals("2026-06-18", events.last().date)
+    }
 }

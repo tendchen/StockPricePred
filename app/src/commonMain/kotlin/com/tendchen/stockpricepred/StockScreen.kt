@@ -101,6 +101,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val selectedDetailTab by viewModel.selectedDetailTab.collectAsState()
     val selectedTechnicalData by viewModel.selectedTechnicalData.collectAsState()
     val selectedFundamentalData by viewModel.selectedFundamentalData.collectAsState()
+    val selectedAfterHoursData by viewModel.selectedAfterHoursData.collectAsState()
     val visitStats by viewModel.visitStats.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
@@ -205,6 +206,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 detail = selectedStockDetail,
                 technicalData = selectedTechnicalData,
                 fundamentalData = selectedFundamentalData,
+                afterHoursData = selectedAfterHoursData,
                 selectedTab = selectedDetailTab,
                 onSelectTab = { viewModel.selectDetailTab(it) },
                 isTwMarket = market == "TW",
