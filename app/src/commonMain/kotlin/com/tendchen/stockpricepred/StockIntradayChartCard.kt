@@ -35,6 +35,8 @@ import kotlin.math.roundToLong
 
 private val VwapLineColor = Color(0xFFFB8C00)
 private val NeutralPriceLineColor = Color(0xFF1976D2)
+private val IntradaySupportLineColor = Color(0xFF00897B)
+private val IntradayResistanceLineColor = Color(0xFFD84315)
 
 @Composable
 internal fun IntradayPriceVwapChartCard(
@@ -44,6 +46,8 @@ internal fun IntradayPriceVwapChartCard(
     currentPrice: Double? = null,
     officialAvgPrice: Double? = null,
     liveTimeLabel: String? = null,
+    shortSupportPrice: Double? = null,
+    shortResistancePrice: Double? = null,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
@@ -62,6 +66,8 @@ internal fun IntradayPriceVwapChartCard(
         symbol = symbol,
         points = syncedPoints,
         referencePrice = referencePrice,
+        shortSupportPrice = shortSupportPrice,
+        shortResistancePrice = shortResistancePrice,
         isTwMarket = isTwMarket,
         isLoading = isLoading,
         isExpanded = isExpanded,
@@ -74,6 +80,8 @@ private fun IntradayPriceVwapChartCardBody(
     symbol: String,
     points: List<IntradayPoint>,
     referencePrice: Double?,
+    shortSupportPrice: Double?,
+    shortResistancePrice: Double?,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
@@ -137,6 +145,8 @@ private fun IntradayPriceVwapChartCardBody(
                         val activeIdx = selectedIndex?.coerceIn(0, points.lastIndex) ?: points.lastIndex
                         val activePoint = points[activeIdx]
                         val ref = referencePrice?.takeIf { it > 0.0 }
+                        val shortSupport = shortSupportPrice?.takeIf { it > 0.0 }
+                        val shortResistance = shortResistancePrice?.takeIf { it > 0.0 }
                         val latestPoint = points.last()
 
                         val upColor = if (isTwMarket) Color(0xFFE53935) else Color(0xFF4CAF50)
@@ -214,12 +224,18 @@ private fun IntradayPriceVwapChartCardBody(
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 IntradayLegendItem(color = priceLineColor, label = "股價")
                                 IntradayLegendItem(color = VwapLineColor, label = "均價")
                                 if (ref != null) {
-                                    IntradayLegendItem(color = Color.Gray, label = "昨收")
+                                    IntradayLegendItem(color = Color.Gray, label = "平盤")
+                                }
+                                if (shortResistance != null) {
+                                    IntradayLegendItem(color = IntradayResistanceLineColor, label = "壓力")
+                                }
+                                if (shortSupport != null) {
+                                    IntradayLegendItem(color = IntradaySupportLineColor, label = "支撐")
                                 }
                             }
                         }
@@ -283,7 +299,7 @@ private fun IntradayPriceVwapChartCardBody(
                             )
                         }
 
-                        // Price range calculation (always includes price, VWAP, and referencePrice)
+                        // Price range calculation (includes price, VWAP, referencePrice, and short-term S1/R1)
                         var minVal = Double.POSITIVE_INFINITY
                         var maxVal = Double.NEGATIVE_INFINITY
                         for (pt in points) {
@@ -293,6 +309,14 @@ private fun IntradayPriceVwapChartCardBody(
                         if (ref != null) {
                             minVal = min(minVal, ref)
                             maxVal = max(maxVal, ref)
+                        }
+                        if (shortSupport != null) {
+                            minVal = min(minVal, shortSupport)
+                            maxVal = max(maxVal, shortSupport)
+                        }
+                        if (shortResistance != null) {
+                            minVal = min(minVal, shortResistance)
+                            maxVal = max(maxVal, shortResistance)
                         }
                         val rawSpan = maxVal - minVal
                         val pad = if (rawSpan > 0.0001) rawSpan * 0.08 else max(maxVal * 0.005, 0.5)
@@ -372,7 +396,7 @@ private fun IntradayPriceVwapChartCardBody(
                                         )
                                     }
 
-                                    // Reference price (昨收) dashed line
+                                    // Reference price (平盤線 / 昨收) dashed line
                                     if (ref != null) {
                                         val refY = mapY(ref)
                                         drawLine(
@@ -381,6 +405,30 @@ private fun IntradayPriceVwapChartCardBody(
                                             end = Offset(w, refY),
                                             strokeWidth = 1.2.dp.toPx(),
                                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                                        )
+                                    }
+
+                                    // Short-term Resistance line (短期壓力線 R1)
+                                    if (shortResistance != null) {
+                                        val resY = mapY(shortResistance)
+                                        drawLine(
+                                            color = IntradayResistanceLineColor.copy(alpha = 0.80f),
+                                            start = Offset(0f, resY),
+                                            end = Offset(w, resY),
+                                            strokeWidth = 1.2.dp.toPx(),
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                                        )
+                                    }
+
+                                    // Short-term Support line (短期支撐線 S1)
+                                    if (shortSupport != null) {
+                                        val supY = mapY(shortSupport)
+                                        drawLine(
+                                            color = IntradaySupportLineColor.copy(alpha = 0.80f),
+                                            start = Offset(0f, supY),
+                                            end = Offset(w, supY),
+                                            strokeWidth = 1.2.dp.toPx(),
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                                         )
                                     }
 
@@ -492,6 +540,56 @@ private fun IntradayPriceVwapChartCardBody(
                                     maxLines = 1,
                                     softWrap = false
                                 )
+
+                                // Right-edge inline labels for short-term Resistance & Support lines
+                                fun labelTopDpFor(price: Double): Float {
+                                    val norm = ((price - yMin) / ySpan).toFloat().coerceIn(0f, 1f)
+                                    val centerDp = 8f + 154f * (1f - norm)
+                                    return (centerDp - 8f).coerceIn(0f, 152f)
+                                }
+                                var resTopDp = shortResistance?.let { labelTopDpFor(it) }
+                                var supTopDp = shortSupport?.let { labelTopDpFor(it) }
+                                if (resTopDp != null && supTopDp != null && (supTopDp - resTopDp) < 18f) {
+                                    val mid = (resTopDp + supTopDp) / 2f
+                                    resTopDp = (mid - 9f).coerceIn(0f, 134f)
+                                    supTopDp = (resTopDp + 18f).coerceAtMost(152f)
+                                }
+                                if (shortResistance != null && resTopDp != null) {
+                                    Text(
+                                        text = "壓 ${formatPriceText(shortResistance)}",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = IntradayResistanceLineColor,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(y = resTopDp.dp)
+                                            .background(
+                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                                                RoundedCornerShape(3.dp)
+                                            )
+                                            .padding(horizontal = 3.dp, vertical = 0.5.dp),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                if (shortSupport != null && supTopDp != null) {
+                                    Text(
+                                        text = "支 ${formatPriceText(shortSupport)}",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = IntradaySupportLineColor,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(y = supTopDp.dp)
+                                            .background(
+                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                                                RoundedCornerShape(3.dp)
+                                            )
+                                            .padding(horizontal = 3.dp, vertical = 0.5.dp),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))

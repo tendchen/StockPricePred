@@ -1,7 +1,6 @@
 package com.tendchen.stockpricepred
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -17,9 +16,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -65,10 +61,6 @@ fun StockDetailScreen(
             if (settingsStorage.getString("trading_recent_trades_limit", "10") == "5") 5 else 10
         )
     }
-    var nearestSrExpanded by remember {
-        mutableStateOf(settingsStorage.getString("trading_sr_expanded", "true") != "false")
-    }
-    var tradingSrTimeframe by remember(symbol) { mutableStateOf(SrTimeframe.SHORT) }
     var intradayChartExpanded by remember { mutableStateOf(true) }
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
@@ -87,6 +79,8 @@ fun StockDetailScreen(
             null
         }
     }
+    val shortSupportZone = tradingSrSummary?.shortTerm?.supports?.firstOrNull()
+    val shortResistanceZone = tradingSrSummary?.shortTerm?.resistances?.firstOrNull()
 
     if (activeNewsArticle != null) {
         NewsArticleReaderScreen(
@@ -228,12 +222,14 @@ fun StockDetailScreen(
             ) {
                 when (effectiveSelectedTab) {
                     DetailTab.TRADING -> {
-                        // 1. Price Summary Card (精簡 / 詳細)
+                        // 1. Price Summary Card (精簡 / 詳細，詳細模式含短期支撐／壓力價位)
                         if (quote != null && quote.currentPrice >= 0.0) {
                             PriceSummaryCard(
                                 quote = quote,
                                 detail = detail,
                                 referencePrice = referencePrice,
+                                shortSupport = shortSupportZone,
+                                shortResistance = shortResistanceZone,
                                 isTwMarket = effectiveIsTw,
                                 isDetailed = showDetailedSummary,
                                 onSetDetailed = { detailed ->
@@ -243,25 +239,7 @@ fun StockDetailScreen(
                             )
                         }
 
-                        // 1.5 Nearest Support & Resistance Summary Card (最近支撐與壓力)
-                        if (tradingSrSummary != null || technicalData?.isLoading == true) {
-                            TradingNearestSupportResistanceCard(
-                                summary = tradingSrSummary,
-                                selectedTimeframe = tradingSrTimeframe,
-                                onSelectTimeframe = { tradingSrTimeframe = it },
-                                isTwMarket = effectiveIsTw,
-                                isLoading = technicalData?.isLoading == true,
-                                isExpanded = nearestSrExpanded,
-                                onToggleExpanded = {
-                                    val next = !nearestSrExpanded
-                                    nearestSrExpanded = next
-                                    settingsStorage.putString("trading_sr_expanded", next.toString())
-                                },
-                                onOpenTechnicalTab = { onSelectTab(DetailTab.TECHNICAL) }
-                            )
-                        }
-
-                        // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價)
+                        // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價，含平盤線與短期支撐／壓力線)
                         IntradayPriceVwapChartCard(
                             symbol = symbol,
                             points = detail?.intradayPoints.orEmpty(),
@@ -269,6 +247,8 @@ fun StockDetailScreen(
                             currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
                             officialAvgPrice = detail?.avgPrice?.takeIf { it > 0.0 },
                             liveTimeLabel = detail?.lastUpdated?.takeIf { it.isNotBlank() } ?: quote?.lastUpdated,
+                            shortSupportPrice = shortSupportZone?.center,
+                            shortResistancePrice = shortResistanceZone?.center,
                             isTwMarket = effectiveIsTw,
                             isLoading = detail?.isLoading == true,
                             isExpanded = intradayChartExpanded,
@@ -363,6 +343,8 @@ private fun PriceSummaryCard(
     quote: StockQuote,
     detail: StockDetail?,
     referencePrice: Double?,
+    shortSupport: SupportResistanceZone?,
+    shortResistance: SupportResistanceZone?,
     isTwMarket: Boolean,
     isDetailed: Boolean,
     onSetDetailed: (Boolean) -> Unit
@@ -523,7 +505,33 @@ private fun PriceSummaryCard(
                         )
                     }
 
-                    // Row 3: 內盤量 / 外盤量 & 比例條 (台股)
+                    // Row 3: 短期支撐 / 短期壓力
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val supportLabel = shortSupport?.let {
+                            "短期支撐 (${formatOneDecimal(it.distancePct)}%)"
+                        } ?: "短期支撐"
+                        val resistanceLabel = shortResistance?.let {
+                            val signPct = if (it.distancePct >= 0.0) "+" else ""
+                            "短期壓力 ($signPct${formatOneDecimal(it.distancePct)}%)"
+                        } ?: "短期壓力"
+                        SummaryMetricCell(
+                            label = supportLabel,
+                            value = shortSupport?.let { formatPriceText(it.center) } ?: "-",
+                            valueColor = if (shortSupport != null) Color(0xFF00897B) else Color.Gray,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SummaryMetricCell(
+                            label = resistanceLabel,
+                            value = shortResistance?.let { formatPriceText(it.center) } ?: "-",
+                            valueColor = if (shortResistance != null) Color(0xFFD84315) else Color.Gray,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Row 4: 內盤量 / 外盤量 & 比例條 (台股)
                     if (isTwMarket || detail?.innerVolume != null || detail?.outerVolume != null) {
                         val innerVol = detail?.innerVolume
                         val outerVol = detail?.outerVolume
@@ -742,336 +750,6 @@ internal fun CollapsibleSectionHeader(
                 tint = Color.Gray,
                 modifier = Modifier.size(20.dp)
             )
-        }
-    }
-}
-
-private val TradingSrSupportColor = Color(0xFF00897B)
-private val TradingSrResistanceColor = Color(0xFFD84315)
-private val TradingSrCurrentPinColor = Color(0xFFFF6F00)
-
-@Composable
-private fun TradingNearestSupportResistanceCard(
-    summary: SupportResistanceSummary?,
-    selectedTimeframe: SrTimeframe,
-    onSelectTimeframe: (SrTimeframe) -> Unit,
-    isTwMarket: Boolean,
-    isLoading: Boolean,
-    isExpanded: Boolean,
-    onToggleExpanded: () -> Unit,
-    onOpenTechnicalTab: () -> Unit
-) {
-    val pricePrefix = if (isTwMarket) "" else "$"
-    val horizon = summary?.forTimeframe(selectedTimeframe)
-    val nearestSupport = horizon?.supports?.firstOrNull()
-    val nearestResistance = horizon?.resistances?.firstOrNull()
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            CollapsibleSectionHeader(
-                title = "最近支撐與壓力",
-                subtitle = if (summary != null) {
-                    "${selectedTimeframe.label} (${selectedTimeframe.lookbackDesc})"
-                } else {
-                    "計算中"
-                },
-                isExpanded = isExpanded,
-                onToggle = onToggleExpanded
-            )
-
-            AnimatedVisibility(visible = isExpanded) {
-                if (horizon == null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "計算支撐與壓力位置中...",
-                                fontSize = 12.sp,
-                                color = Color.Gray
-                            )
-                        } else {
-                            Text(
-                                text = "暫無足夠歷史資料計算支撐與壓力",
-                                fontSize = 12.sp,
-                                color = Color.Gray
-                            )
-                        }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // Timeframe quick pills + link to full Technical tab analysis
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                SrTimeframe.entries.forEach { tf ->
-                                    val selected = tf == selectedTimeframe
-                                    Surface(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .clickable { onSelectTimeframe(tf) },
-                                        shape = RoundedCornerShape(7.dp),
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                                        }
-                                    ) {
-                                        Text(
-                                            text = tf.label,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
-
-                            Text(
-                                text = "完整分析 ›",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable(onClick = onOpenTechnicalTab)
-                                    .padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
-
-                        // Compact current-price position gauge between S1 and R1
-                        if (nearestSupport != null && nearestResistance != null &&
-                            nearestResistance.center > nearestSupport.center
-                        ) {
-                            val trackColor = MaterialTheme.colorScheme.surfaceVariant
-                            val surfaceColor = MaterialTheme.colorScheme.surface
-                            val curRatio = (
-                                (horizon.currentPrice - nearestSupport.center) /
-                                    (nearestResistance.center - nearestSupport.center)
-                                ).toFloat().coerceIn(0.04f, 0.96f)
-
-                            Canvas(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(20.dp)
-                            ) {
-                                val hPad = 10.dp.toPx()
-                                val usableW = (size.width - hPad * 2f).coerceAtLeast(1f)
-                                val cy = size.height / 2f
-                                val trackH = 5.dp.toPx()
-                                val xCur = hPad + usableW * curRatio
-
-                                drawRoundRect(
-                                    color = trackColor,
-                                    topLeft = Offset(hPad, cy - trackH / 2f),
-                                    size = Size(usableW, trackH),
-                                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
-                                )
-                                // Support side tint (S1 -> Current)
-                                drawRoundRect(
-                                    color = TradingSrSupportColor.copy(alpha = 0.30f),
-                                    topLeft = Offset(hPad, cy - trackH / 2f),
-                                    size = Size((xCur - hPad).coerceAtLeast(2f), trackH),
-                                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
-                                )
-                                // Resistance side tint (Current -> R1)
-                                drawRoundRect(
-                                    color = TradingSrResistanceColor.copy(alpha = 0.26f),
-                                    topLeft = Offset(xCur, cy - trackH / 2f),
-                                    size = Size((hPad + usableW - xCur).coerceAtLeast(2f), trackH),
-                                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
-                                )
-                                // S1 endpoint dot
-                                drawCircle(color = surfaceColor, radius = 4.5.dp.toPx(), center = Offset(hPad, cy))
-                                drawCircle(color = TradingSrSupportColor, radius = 3.2.dp.toPx(), center = Offset(hPad, cy))
-                                // R1 endpoint dot
-                                drawCircle(color = surfaceColor, radius = 4.5.dp.toPx(), center = Offset(hPad + usableW, cy))
-                                drawCircle(color = TradingSrResistanceColor, radius = 3.2.dp.toPx(), center = Offset(hPad + usableW, cy))
-                                // Current price pin
-                                drawCircle(color = surfaceColor, radius = 6.2.dp.toPx(), center = Offset(xCur, cy))
-                                drawCircle(color = TradingSrCurrentPinColor, radius = 4.6.dp.toPx(), center = Offset(xCur, cy))
-                            }
-                        }
-
-                        // Side-by-side Nearest Support (S1) & Nearest Resistance (R1) boxes
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            TradingSrHalfCard(
-                                label = "最近支撐 S1",
-                                zone = nearestSupport,
-                                accentColor = TradingSrSupportColor,
-                                pricePrefix = pricePrefix,
-                                isTwMarket = isTwMarket,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TradingSrHalfCard(
-                                label = "最近壓力 R1",
-                                zone = nearestResistance,
-                                accentColor = TradingSrResistanceColor,
-                                pricePrefix = pricePrefix,
-                                isTwMarket = isTwMarket,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TradingSrHalfCard(
-    label: String,
-    zone: SupportResistanceZone?,
-    accentColor: Color,
-    pricePrefix: String,
-    isTwMarket: Boolean,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = accentColor.copy(alpha = 0.08f)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accentColor,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (zone != null) {
-                        val strengthColor = when (zone.strength) {
-                            SrStrength.STRONG -> accentColor
-                            SrStrength.MEDIUM -> Color(0xFFEF6C00)
-                            SrStrength.WEAK -> Color.Gray
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = strengthColor.copy(alpha = 0.16f)
-                        ) {
-                            Text(
-                                text = zone.strength.label,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = strengthColor,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-
-                if (zone != null) {
-                    val sign = if (zone.distancePct >= 0.0) "+" else ""
-                    val distColor = if (isTwMarket) {
-                        if (zone.distancePct >= 0.0) Color(0xFFE53935) else Color(0xFF43A047)
-                    } else {
-                        if (zone.distancePct >= 0.0) Color(0xFF4CAF50) else Color(0xFFF44336)
-                    }
-                    Text(
-                        text = "$sign${formatOneDecimal(zone.distancePct)}%",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = distColor,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-
-            if (zone == null) {
-                Text(
-                    text = "—",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.Gray
-                )
-                Text(
-                    text = "暫無顯著位置",
-                    fontSize = 10.sp,
-                    color = Color.Gray,
-                    maxLines = 1
-                )
-            } else {
-                Text(
-                    text = "$pricePrefix${formatPriceText(zone.center)}",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text(
-                    text = "區間 $pricePrefix${formatPriceText(zone.low)} ~ $pricePrefix${formatPriceText(zone.high)}",
-                    fontSize = 10.sp,
-                    color = Color.Gray,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (zone.reasons.isNotEmpty()) {
-                    Text(
-                        text = zone.reasons.take(2).joinToString(" · "),
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
         }
     }
 }
