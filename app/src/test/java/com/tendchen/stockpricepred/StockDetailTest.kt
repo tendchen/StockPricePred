@@ -1273,4 +1273,69 @@ class StockDetailTest {
         assertTrue(shortH.supports.isNotEmpty())
         assertTrue(shortH.supports.first().center < 125.0)
     }
+
+    @Test
+    fun mapPricesToMetricAxis_alignsPricesChronologicallyAndFindsNearestPriorPrice() {
+        val metrics = listOf(
+            FundamentalMetricPoint(label = "25Q1", periodDate = "2025-03-31", value = 10.0),
+            FundamentalMetricPoint(label = "25Q2", periodDate = "2025-06-30", value = 12.0),
+            FundamentalMetricPoint(label = "25Q3", periodDate = "2025-09-30", value = 14.0)
+        )
+        fun tp(date: String, close: Double) = TechnicalPoint(
+            date = date, close = close, ma5 = null, ma20 = null, volume = 1000.0, rsi14 = null, isUp = true
+        )
+        val prices = listOf(
+            tp("2025-01-15", 90.0),  // before window -> excluded
+            tp("2025-03-31", 100.0), // exact Q1 -> xFrac = 0.0
+            tp("2025-05-15", 110.0), // roughly halfway Q1..Q2 -> xFrac ~ 0.25
+            tp("2025-06-27", 118.0), // Friday before Monday Q2 end
+            tp("2025-06-30", 120.0), // exact Q2 -> xFrac = 0.5
+            tp("2025-09-29", 138.0), // day before Q3 end
+            tp("2025-11-01", 150.0)  // after window -> excluded
+        )
+
+        val mapped = mapPricesToMetricAxis(metrics, prices)
+        assertEquals(5, mapped.size)
+        assertEquals(0.0f, mapped.first().xFrac, 0.001f)
+        assertEquals(100.0, mapped.first().price, 0.001)
+        assertTrue("Mid-quarter point should sit near 0.25", mapped[1].xFrac in 0.20f..0.30f)
+        assertEquals(0.5f, mapped[3].xFrac, 0.001f)
+        assertTrue("2025-09-29 should sit right near 1.0", mapped.last().xFrac > 0.98f)
+
+        // Nearest price on or before target date (weekend/holiday fallback)
+        assertEquals(138.0, findNearestPriceOnOrBefore("2025-09-30", prices)!!, 0.001)
+        assertEquals(120.0, findNearestPriceOnOrBefore("2025-06-30", prices)!!, 0.001)
+        assertNull(findNearestPriceOnOrBefore("2020-01-01", prices))
+    }
+
+    @Test
+    fun buildLatestYearMonthlyPriceSeries_selectsLatestYearAndComputesMonthEnds() {
+        val revenues = listOf(
+            MonthlyRevenuePoint(year = 2024, month = 12, revenue = 100.0),
+            MonthlyRevenuePoint(year = 2025, month = 1, revenue = 110.0),
+            MonthlyRevenuePoint(year = 2025, month = 6, revenue = 130.0)
+        )
+        fun tp(date: String, close: Double) = TechnicalPoint(
+            date = date, close = close, ma5 = null, ma20 = null, volume = 1000.0, rsi14 = null, isUp = true
+        )
+        val prices = listOf(
+            tp("2024-12-31", 500.0),
+            tp("2025-01-02", 510.0),
+            tp("2025-01-24", 525.0),
+            tp("2025-06-15", 580.0),
+            tp("2025-06-30", 600.0),
+            tp("2025-12-31", 650.0)
+        )
+
+        val series = buildLatestYearMonthlyPriceSeries(revenues, prices)
+        assertNotNull(series)
+        assertEquals(2025, series!!.year)
+        assertEquals(5, series.points.size)
+        assertTrue(series.points.first().xFrac < 0.02f)
+        assertEquals(1.0f, series.points.last().xFrac, 0.001f)
+        assertEquals(525.0, series.monthEndPrices[1]!!, 0.001)
+        assertEquals(600.0, series.monthEndPrices[6]!!, 0.001)
+        assertEquals(650.0, series.monthEndPrices[12]!!, 0.001)
+        assertNull(series.monthEndPrices[3])
+    }
 }

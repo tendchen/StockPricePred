@@ -299,7 +299,8 @@ fun StockDetailScreen(
                     DetailTab.FUNDAMENTAL -> {
                         FundamentalTabContent(
                             fundamentalData = fundamentalData,
-                            isTwMarket = effectiveIsTw
+                            isTwMarket = effectiveIsTw,
+                            pricePoints = technicalData?.points.orEmpty()
                         )
                     }
 

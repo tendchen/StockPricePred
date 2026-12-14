@@ -17,9 +17,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -42,13 +44,19 @@ private val YearPaletteLatest = Color(0xFF1E88E5)
 private val GrossMarginColor = Color(0xFF00897B)
 private val EpsPositiveColor = Color(0xFF1E88E5)
 private val EpsNegativeColor = Color(0xFFE53935)
+private val PriceOverlayColor = Color(0xFF78909C)
 
 @Composable
 fun FundamentalTabContent(
     fundamentalData: FundamentalData?,
-    isTwMarket: Boolean
+    isTwMarket: Boolean,
+    pricePoints: List<TechnicalPoint> = emptyList()
 ) {
     val effectiveIsTw = fundamentalData?.isTwMarket ?: isTwMarket
+    val settingsStorage = remember { SettingsStorage() }
+    var showPriceBg by remember {
+        mutableStateOf(settingsStorage.getString("fundamental_show_price_bg", "true") != "false")
+    }
 
     if (fundamentalData == null || (fundamentalData.isLoading &&
             fundamentalData.monthlyRevenues.isEmpty() &&
@@ -90,12 +98,69 @@ fun FundamentalTabContent(
         return
     }
 
+    val activePricePoints = if (showPriceBg) pricePoints else emptyList()
+
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        // Price Background Overlay Toggle Bar
+        if (pricePoints.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(PriceOverlayColor)
+                    )
+                    Text(
+                        text = "圖表背景對照股價走勢",
+                        fontSize = 12.sp,
+                        color = Color.Gray,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            val next = !showPriceBg
+                            showPriceBg = next
+                            settingsStorage.putString("fundamental_show_price_bg", next.toString())
+                        },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (showPriceBg) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    }
+                ) {
+                    Text(
+                        text = if (showPriceBg) "股價背景 開 ✓" else "股價背景 關",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (showPriceBg) MaterialTheme.colorScheme.primary else Color.Gray,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
         // 1. Revenue Chart: 5-Year Monthly (1~12月) for TW, or Quarterly Revenue for US
         if (fundamentalData.monthlyRevenues.isNotEmpty()) {
             MonthlyRevenue5YearCard(
                 revenues = fundamentalData.monthlyRevenues,
-                currency = fundamentalData.currency
+                currency = fundamentalData.currency,
+                pricePoints = activePricePoints,
+                isTwMarket = effectiveIsTw
             )
         } else if (fundamentalData.quarterlyRevenues.isNotEmpty()) {
             MetricTrendCard(
@@ -104,6 +169,8 @@ fun FundamentalTabContent(
                 points = fundamentalData.quarterlyRevenues,
                 lineColor = YearPaletteLatest,
                 isBarChart = true,
+                pricePoints = activePricePoints,
+                isTwMarket = effectiveIsTw,
                 valueFormatter = { formatRevenueValue(it, fundamentalData.currency) }
             )
         } else {
@@ -121,6 +188,8 @@ fun FundamentalTabContent(
                 points = fundamentalData.grossMargins,
                 lineColor = GrossMarginColor,
                 isBarChart = false,
+                pricePoints = activePricePoints,
+                isTwMarket = effectiveIsTw,
                 valueFormatter = { "${formatOneDecimal(it)}%" }
             )
         } else {
@@ -135,7 +204,9 @@ fun FundamentalTabContent(
             EpsTrendCard(
                 epsSeries = fundamentalData.epsSeries,
                 annualSummaries = fundamentalData.annualEpsSummaries,
-                currency = fundamentalData.currency
+                currency = fundamentalData.currency,
+                pricePoints = activePricePoints,
+                isTwMarket = effectiveIsTw
             )
         } else {
             EmptyFundamentalCard(
@@ -160,9 +231,9 @@ fun FundamentalTabContent(
 
         Text(
             text = if (effectiveIsTw) {
-                "資料來源：FinMind 公開財報／月營收／股利資料（點擊或長按圖表可檢視各期數值）"
+                "資料來源：FinMind 公開財報／月營收／股利資料（點擊或長按圖表可檢視各期數值與對應股價）"
             } else {
-                "資料來源：Yahoo Finance 公開財報與股利資料（點擊或長按圖表可檢視各期數值）"
+                "資料來源：Yahoo Finance 公開財報與股利資料（點擊或長按圖表可檢視各期數值與對應股價）"
             },
             fontSize = 11.sp,
             color = Color.Gray
@@ -173,7 +244,9 @@ fun FundamentalTabContent(
 @Composable
 private fun MonthlyRevenue5YearCard(
     revenues: List<MonthlyRevenuePoint>,
-    currency: String
+    currency: String,
+    pricePoints: List<TechnicalPoint> = emptyList(),
+    isTwMarket: Boolean = true
 ) {
     val years = remember(revenues) { revenues.map { it.year }.distinct().sorted().takeLast(5) }
     val yearColors = remember(years) {
@@ -183,6 +256,10 @@ private fun MonthlyRevenue5YearCard(
     val byYearMonth = remember(revenues) {
         revenues.associateBy { it.year to it.month }
     }
+    val monthlyPriceSeries = remember(revenues, pricePoints) {
+        buildLatestYearMonthlyPriceSeries(revenues, pricePoints)
+    }
+    val pricePrefix = if (isTwMarket) "" else "$"
 
     val latestPoint = revenues.lastOrNull()
     var selectedMonth by remember(revenues) { mutableStateOf(latestPoint?.month ?: 12) }
@@ -250,6 +327,27 @@ private fun MonthlyRevenue5YearCard(
                             )
                         }
                     }
+                    if (monthlyPriceSeries != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(10.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(PriceOverlayColor)
+                            )
+                            Text(
+                                text = "${monthlyPriceSeries.year}股價",
+                                fontSize = 11.sp,
+                                color = PriceOverlayColor,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
 
@@ -263,12 +361,29 @@ private fun MonthlyRevenue5YearCard(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "${selectedMonth}月營收比較",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${selectedMonth}月營收比較",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        val monthPrice = monthlyPriceSeries?.monthEndPrices?.get(selectedMonth)
+                        if (monthlyPriceSeries != null && monthPrice != null) {
+                            Text(
+                                text = "${monthlyPriceSeries.year}年${selectedMonth}月股價 $pricePrefix${formatPriceText(monthPrice)}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PriceOverlayColor,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                     val yearRows = remember(years) { years.chunked(3) }
                     yearRows.forEach { rowYears ->
                         Row(
@@ -337,12 +452,28 @@ private fun MonthlyRevenue5YearCard(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (monthlyPriceSeries != null && monthlyPriceSeries.points.isNotEmpty()) {
+                        val pMin = monthlyPriceSeries.points.minOf { it.price }
+                        val pMax = monthlyPriceSeries.points.maxOf { it.price }
+                        Text(
+                            text = "${monthlyPriceSeries.year}股價 $pricePrefix${formatPriceText(pMin)} ~ $pricePrefix${formatPriceText(pMax)}",
+                            fontSize = 10.sp,
+                            color = PriceOverlayColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
                     Text(
                         text = "最高 ${formatRevenueValue(maxRev, currency)}",
                         fontSize = 11.sp,
-                        color = Color.Gray
+                        color = Color.Gray,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -363,6 +494,16 @@ private fun MonthlyRevenue5YearCard(
                     listOf(0.15f, 0.5f, 0.85f).forEach { frac ->
                         val y = h * frac
                         drawLine(Color.Gray.copy(alpha = 0.2f), Offset(padX, y), Offset(w - padX, y), 1.dp.toPx(), pathEffect = dash)
+                    }
+
+                    // Background Stock Price Area & Line for latest year
+                    if (monthlyPriceSeries != null && monthlyPriceSeries.points.size >= 2) {
+                        drawBackgroundPriceSeries(
+                            overlayPoints = monthlyPriceSeries.points,
+                            padX = padX,
+                            usableW = usableW,
+                            chartHeight = h
+                        )
                     }
 
                     // Selected month vertical guide
@@ -445,11 +586,18 @@ private fun MetricTrendCard(
     points: List<FundamentalMetricPoint>,
     lineColor: Color,
     isBarChart: Boolean,
+    pricePoints: List<TechnicalPoint> = emptyList(),
+    isTwMarket: Boolean = true,
     valueFormatter: (Double) -> String
 ) {
     var selectedIdx by remember(points) { mutableStateOf(points.lastIndex.coerceAtLeast(0)) }
     var chartWidthPx by remember { mutableStateOf(1f) }
     val countState = rememberUpdatedState(points.size)
+
+    val priceOverlay = remember(points, pricePoints) {
+        mapPricesToMetricAxis(points, pricePoints)
+    }
+    val pricePrefix = if (isTwMarket) "" else "$"
 
     fun mapXToIdx(x: Float, widthPx: Float, count: Int): Int {
         if (count <= 1 || widthPx <= 0f) return 0
@@ -461,6 +609,9 @@ private fun MetricTrendCard(
 
     val safeIdx = selectedIdx.coerceIn(0, (points.size - 1).coerceAtLeast(0))
     val activePoint = points[safeIdx]
+    val activePeriodPrice = remember(activePoint.periodDate, pricePoints) {
+        findNearestPriceOnOrBefore(activePoint.periodDate, pricePoints)
+    }
     val minVal = points.minOfOrNull { it.value } ?: 0.0
     val maxVal = points.maxOfOrNull { it.value } ?: 1.0
     val padVal = ((maxVal - minVal) * 0.15).coerceAtLeast(0.5)
@@ -490,7 +641,7 @@ private fun MetricTrendCard(
                 }
             }
 
-            // Active point readout
+            // Active point readout (+ corresponding stock price)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -499,16 +650,32 @@ private fun MetricTrendCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "${activePoint.label} (${activePoint.periodDate})",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "${activePoint.label} (${activePoint.periodDate})",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (activePeriodPrice != null) {
+                        Text(
+                            text = "同期股價 $pricePrefix${formatPriceText(activePeriodPrice)}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = PriceOverlayColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
                 Text(
                     text = valueFormatter(activePoint.value),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = lineColor
+                    color = lineColor,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 
@@ -535,12 +702,40 @@ private fun MetricTrendCard(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (priceOverlay.size >= 2) {
+                        val pMin = priceOverlay.minOf { it.price }
+                        val pMax = priceOverlay.maxOf { it.price }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(9.dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(PriceOverlayColor)
+                            )
+                            Text(
+                                text = "股價 $pricePrefix${formatPriceText(pMin)} ~ $pricePrefix${formatPriceText(pMax)}",
+                                fontSize = 10.sp,
+                                color = PriceOverlayColor,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
                     Text(
                         text = "高 ${valueFormatter(maxVal)} / 低 ${valueFormatter(minVal)}",
                         fontSize = 11.sp,
-                        color = Color.Gray
+                        color = Color.Gray,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -562,6 +757,16 @@ private fun MetricTrendCard(
                     listOf(0.15f, 0.5f, 0.85f).forEach { frac ->
                         val y = h * frac
                         drawLine(Color.Gray.copy(alpha = 0.2f), Offset(padX, y), Offset(w - padX, y), 1.dp.toPx(), pathEffect = dash)
+                    }
+
+                    // Background Stock Price Area & Line (aligned chronologically to period dates)
+                    if (priceOverlay.size >= 2) {
+                        drawBackgroundPriceSeries(
+                            overlayPoints = priceOverlay,
+                            padX = padX,
+                            usableW = usableW,
+                            chartHeight = h
+                        )
                     }
 
                     // Selected vertical guide
@@ -656,7 +861,9 @@ private fun MetricTrendCard(
 private fun EpsTrendCard(
     epsSeries: List<FundamentalMetricPoint>,
     annualSummaries: List<AnnualEpsSummary>,
-    currency: String
+    currency: String,
+    pricePoints: List<TechnicalPoint> = emptyList(),
+    isTwMarket: Boolean = true
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (epsSeries.isNotEmpty()) {
@@ -666,6 +873,8 @@ private fun EpsTrendCard(
                 points = epsSeries,
                 lineColor = EpsPositiveColor,
                 isBarChart = true,
+                pricePoints = pricePoints,
+                isTwMarket = isTwMarket,
                 valueFormatter = { formatPriceText(it) }
             )
         }
@@ -1084,4 +1293,241 @@ internal fun formatRevenueValue(value: Double, currency: String): String {
             else -> "$sign$${formatWithCommas(absVal.toLong())}"
         }
     }
+}
+
+internal data class PriceOverlayPoint(
+    val xFrac: Float,
+    val price: Double,
+    val date: String
+)
+
+internal data class MonthlyPriceSeries(
+    val year: Int,
+    val points: List<PriceOverlayPoint>,
+    val monthEndPrices: Map<Int, Double>
+)
+
+internal fun parseIsoDateToDayNumber(dateStr: String): Long? {
+    val clean = dateStr.trim().take(10).replace('/', '-')
+    val parts = clean.split('-')
+    if (parts.size < 3) return null
+    val y = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    val d = parts[2].toIntOrNull() ?: return null
+    if (y !in 1900..2200 || m !in 1..12 || d !in 1..31) return null
+    return civilDateToEpochDay(y, m, d)
+}
+
+private fun civilDateToEpochDay(year: Int, month: Int, day: Int): Long {
+    val y = if (month <= 2) year - 1L else year.toLong()
+    val era = if (y >= 0L) y / 400L else (y - 399L) / 400L
+    val yoe = y - era * 400L
+    val mPrime = month + if (month > 2) -3 else 9
+    val doy = (153L * mPrime + 2L) / 5L + day - 1L
+    val doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+    return era * 146097L + doe - 719468L
+}
+
+private fun parseIsoYearMonthDay(dateStr: String): Triple<Int, Int, Int>? {
+    val clean = dateStr.trim().take(10).replace('/', '-')
+    val parts = clean.split('-')
+    if (parts.size < 3) return null
+    val y = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    val d = parts[2].toIntOrNull() ?: return null
+    if (y !in 1900..2200 || m !in 1..12 || d !in 1..31) return null
+    return Triple(y, m, d)
+}
+
+internal fun mapPricesToMetricAxis(
+    metricPoints: List<FundamentalMetricPoint>,
+    pricePoints: List<TechnicalPoint>
+): List<PriceOverlayPoint> {
+    if (metricPoints.size < 2 || pricePoints.size < 2) return emptyList()
+
+    val anchors = metricPoints.mapIndexedNotNull { idx, pt ->
+        parseIsoDateToDayNumber(pt.periodDate)?.let { day -> idx to day }
+    }.sortedBy { it.second }
+    if (anchors.size < 2) return emptyList()
+
+    val firstDay = anchors.first().second
+    val lastDay = anchors.last().second
+    if (lastDay <= firstDay) return emptyList()
+
+    val validPrices = pricePoints.mapNotNull { pt ->
+        if (pt.close <= 0.0) return@mapNotNull null
+        val day = parseIsoDateToDayNumber(pt.date) ?: return@mapNotNull null
+        if (day in firstDay..lastDay) Triple(day, pt.close, pt.date) else null
+    }.sortedBy { it.first }
+    if (validPrices.size < 2) return emptyList()
+
+    val denomIdx = (metricPoints.size - 1).coerceAtLeast(1).toDouble()
+    var seg = 0
+    val mapped = ArrayList<PriceOverlayPoint>(validPrices.size)
+    for ((day, close, date) in validPrices) {
+        while (seg + 1 < anchors.lastIndex && anchors[seg + 1].second < day) {
+            seg++
+        }
+        val (idx0, day0) = anchors[seg]
+        val (idx1, day1) = anchors[seg + 1]
+        val span = (day1 - day0).coerceAtLeast(1L).toDouble()
+        val fracInSeg = ((day - day0).toDouble() / span).coerceIn(0.0, 1.0)
+        val idxPos = idx0 + fracInSeg * (idx1 - idx0)
+        val xFrac = (idxPos / denomIdx).toFloat().coerceIn(0f, 1f)
+        mapped.add(PriceOverlayPoint(xFrac = xFrac, price = close, date = date))
+    }
+
+    return downsampleOverlayPoints(mapped)
+}
+
+internal fun findNearestPriceOnOrBefore(
+    targetDate: String,
+    pricePoints: List<TechnicalPoint>
+): Double? {
+    if (pricePoints.isEmpty()) return null
+    val targetDay = parseIsoDateToDayNumber(targetDate) ?: return null
+
+    var bestPriorDay = Long.MIN_VALUE
+    var bestPriorPrice: Double? = null
+    var bestAfterDay = Long.MAX_VALUE
+    var bestAfterPrice: Double? = null
+
+    for (pt in pricePoints) {
+        if (pt.close <= 0.0) continue
+        val day = parseIsoDateToDayNumber(pt.date) ?: continue
+        if (day <= targetDay) {
+            if (targetDay - day <= 30L && day > bestPriorDay) {
+                bestPriorDay = day
+                bestPriorPrice = pt.close
+            }
+        } else if (day - targetDay <= 15L && day < bestAfterDay) {
+            bestAfterDay = day
+            bestAfterPrice = pt.close
+        }
+    }
+    return bestPriorPrice ?: bestAfterPrice
+}
+
+internal fun buildLatestYearMonthlyPriceSeries(
+    revenues: List<MonthlyRevenuePoint>,
+    pricePoints: List<TechnicalPoint>
+): MonthlyPriceSeries? {
+    if (pricePoints.size < 2) return null
+
+    data class ParsedPrice(val year: Int, val month: Int, val day: Int, val epochDay: Long, val close: Double, val date: String)
+
+    val byYear = pricePoints.mapNotNull { pt ->
+        if (pt.close <= 0.0) return@mapNotNull null
+        val (y, m, d) = parseIsoYearMonthDay(pt.date) ?: return@mapNotNull null
+        ParsedPrice(y, m, d, civilDateToEpochDay(y, m, d), pt.close, pt.date)
+    }.groupBy { it.year }
+    if (byYear.isEmpty()) return null
+
+    val revenueYearsDesc = revenues.map { it.year }.distinct().sortedDescending()
+    val chosenYear = revenueYearsDesc.firstOrNull { yr ->
+        val list = byYear[yr]
+        list != null && list.map { it.month }.distinct().size >= 2
+    } ?: revenueYearsDesc.firstOrNull { yr ->
+        (byYear[yr]?.size ?: 0) >= 2
+    } ?: byYear.entries
+        .filter { it.value.size >= 2 }
+        .maxByOrNull { it.key }
+        ?.key
+        ?: return null
+
+    val yearPrices = byYear[chosenYear]?.sortedBy { it.epochDay } ?: return null
+    if (yearPrices.size < 2) return null
+
+    val jan1 = civilDateToEpochDay(chosenYear, 1, 1)
+    val dec31 = civilDateToEpochDay(chosenYear, 12, 31)
+    val yearSpan = (dec31 - jan1).coerceAtLeast(1L).toDouble()
+
+    val mapped = yearPrices.map { p ->
+        val xFrac = ((p.epochDay - jan1).toDouble() / yearSpan).toFloat().coerceIn(0f, 1f)
+        PriceOverlayPoint(xFrac = xFrac, price = p.close, date = p.date)
+    }
+
+    val monthEndPrices = yearPrices
+        .groupBy { it.month }
+        .mapValues { (_, list) -> list.last().close }
+
+    return MonthlyPriceSeries(
+        year = chosenYear,
+        points = downsampleOverlayPoints(mapped),
+        monthEndPrices = monthEndPrices
+    )
+}
+
+private fun downsampleOverlayPoints(
+    points: List<PriceOverlayPoint>
+): List<PriceOverlayPoint> {
+    val maxPoints = 180
+    if (points.size <= maxPoints) return points
+    val step = (points.size - 1).toDouble() / (maxPoints - 1).toDouble()
+    val result = ArrayList<PriceOverlayPoint>(maxPoints)
+    for (i in 0 until maxPoints) {
+        val idx = (i * step).roundToInt().coerceIn(0, points.lastIndex)
+        result.add(points[idx])
+    }
+    return result
+}
+
+private fun DrawScope.drawBackgroundPriceSeries(
+    overlayPoints: List<PriceOverlayPoint>,
+    padX: Float,
+    usableW: Float,
+    chartHeight: Float
+) {
+    if (overlayPoints.size < 2) return
+    val rawMin = overlayPoints.minOf { it.price }
+    val rawMax = overlayPoints.maxOf { it.price }
+    val span = rawMax - rawMin
+    val pad = if (span > 1e-6) span * 0.12 else (rawMax * 0.05).coerceAtLeast(1.0)
+    val yMin = rawMin - pad
+    val yMax = rawMax + pad
+    val yRange = (yMax - yMin).coerceAtLeast(1e-6)
+
+    val topMargin = 6.dp.toPx()
+    val bottomMargin = 4.dp.toPx()
+    val usableH = (chartHeight - topMargin - bottomMargin).coerceAtLeast(1f)
+
+    fun xOf(frac: Float): Float = padX + frac.coerceIn(0f, 1f) * usableW
+    fun yOf(price: Double): Float =
+        (topMargin + (1.0 - ((price - yMin) / yRange)).toFloat() * usableH)
+            .coerceIn(topMargin, chartHeight - bottomMargin)
+
+    val linePath = Path()
+    val fillPath = Path()
+    val firstX = xOf(overlayPoints.first().xFrac)
+    val firstY = yOf(overlayPoints.first().price)
+    linePath.moveTo(firstX, firstY)
+    fillPath.moveTo(firstX, chartHeight)
+    fillPath.lineTo(firstX, firstY)
+
+    for (i in 1 until overlayPoints.size) {
+        val pt = overlayPoints[i]
+        val x = xOf(pt.xFrac)
+        val y = yOf(pt.price)
+        linePath.lineTo(x, y)
+        fillPath.lineTo(x, y)
+    }
+    fillPath.lineTo(xOf(overlayPoints.last().xFrac), chartHeight)
+    fillPath.close()
+
+    drawPath(
+        path = fillPath,
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                PriceOverlayColor.copy(alpha = 0.20f),
+                PriceOverlayColor.copy(alpha = 0.03f)
+            ),
+            startY = topMargin,
+            endY = chartHeight
+        )
+    )
+    drawPath(
+        path = linePath,
+        color = PriceOverlayColor.copy(alpha = 0.62f),
+        style = Stroke(width = 1.5.dp.toPx())
+    )
 }
