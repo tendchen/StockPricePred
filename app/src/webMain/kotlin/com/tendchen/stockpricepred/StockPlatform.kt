@@ -12,10 +12,6 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
     // Web uses the in-app TopAppBar back button
 }
 
-private fun jsDateNowMs(): Double = js("Date.now()")
-
-actual fun currentEpochSeconds(): Long = (jsDateNowMs() / 1000.0).toLong()
-
 actual fun shouldRecordWebVisit(): Boolean {
     val origin = try { window.location.origin } catch (_: Throwable) { "" }
     return origin.isNotBlank() && !origin.contains("localhost") && !origin.contains("127.0.0.1")

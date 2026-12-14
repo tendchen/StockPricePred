@@ -15,8 +15,19 @@ kotlin {
         }
     }
 
+    js {
+        outputModuleName = "StockPricePred"
+        browser {
+            commonWebpackConfig {
+                outputFileName = "StockPricePred.js"
+            }
+        }
+        binaries.executable()
+    }
+
+    @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
     wasmJs {
-        moduleName = "StockPricePred"
+        outputModuleName = "StockPricePred"
         browser {
             commonWebpackConfig {
                 outputFileName = "StockPricePred.js"
@@ -26,7 +37,7 @@ kotlin {
     }
 
     sourceSets {
-        getByName("commonMain") {
+        val commonMain = getByName("commonMain") {
             dependencies {
                 implementation(compose.runtime)
                 implementation(compose.foundation)
@@ -54,7 +65,8 @@ kotlin {
                 implementation(libs.ktor.client.okhttp)
             }
         }
-        getByName("wasmJsMain") {
+        val webMain = create("webMain") {
+            dependsOn(commonMain)
             dependencies {
                 implementation(compose.ui)
                 implementation(compose.foundation)
@@ -62,6 +74,12 @@ kotlin {
                 implementation(compose.runtime)
                 implementation(libs.ktor.client.js)
             }
+        }
+        getByName("jsMain") {
+            dependsOn(webMain)
+        }
+        getByName("wasmJsMain") {
+            dependsOn(webMain)
         }
     }
 }
@@ -104,10 +122,4 @@ dependencies {
     androidTestImplementation(libs.androidx.ui.test.junit4)
     debugImplementation(libs.androidx.ui.tooling)
     debugImplementation(libs.androidx.ui.test.manifest)
-}
-
-if (System.getProperty("os.name").lowercase().contains("win")) {
-    tasks.matching { it.name.contains("WasmJsOptimize") }.configureEach {
-        enabled = false
-    }
 }

@@ -30,13 +30,13 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
 
-      - name: Build Wasm/JS Distribution
-        run: ./gradlew :app:wasmJsBrowserDistribution
+      - name: Build Wasm + JS Compatibility Distribution
+        run: ./gradlew :app:composeCompatibilityBrowserDistribution
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: 'app/build/dist/wasmJs/productionExecutable'
+          path: 'app/build/dist/composeWebCompatibility/productionExecutable'
 
   deploy:
     environment:
