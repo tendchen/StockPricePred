@@ -146,13 +146,15 @@ fun TwAfterHoursCard(
                         AfterHoursSubSection(
                             title = "個股行事曆",
                             badge = if (afterHoursData.calendarEvents.isNotEmpty()) {
-                                "${afterHoursData.calendarEvents.size} 筆"
+                                "近 5 筆 · 共 ${afterHoursData.calendarEvents.size} 筆"
                             } else "股東會／除權息／現增",
                             isExpanded = calendarExpanded,
                             onToggle = { calendarExpanded = !calendarExpanded },
-                            onMoreClick = null
+                            onMoreClick = if (afterHoursData.calendarEvents.isNotEmpty()) {
+                                { onOpenDetail(AfterHoursDetailType.CALENDAR) }
+                            } else null
                         ) {
-                            CalendarInlineContent(events = afterHoursData.calendarEvents)
+                            CalendarInlineContent(events = afterHoursData.calendarEvents.take(5))
                         }
 
                         Text(
@@ -583,11 +585,9 @@ private fun BrokersInlineContent(
 
 @Composable
 private fun CalendarInlineContent(events: List<StockCalendarEvent>) {
-    var showAll by remember { mutableStateOf(false) }
-
     if (events.isEmpty()) {
         Text(
-            text = "近兩年無股東會／除權息／現金增資行事曆紀錄",
+            text = "目前無股東會／除權息／現金增資行事曆紀錄",
             fontSize = 12.sp,
             color = Color.Gray,
             modifier = Modifier.padding(vertical = 6.dp)
@@ -595,78 +595,66 @@ private fun CalendarInlineContent(events: List<StockCalendarEvent>) {
         return
     }
 
-    val defaultLimit = 8
-    val visibleEvents = if (showAll || events.size <= defaultLimit) events else events.take(defaultLimit)
+    events.forEach { ev ->
+        CalendarEventRowCard(ev)
+    }
+}
 
-    visibleEvents.forEach { ev ->
-        val badgeColor = calendarBadgeColor(ev.category)
-        Row(
+@Composable
+internal fun CalendarEventRowCard(ev: StockCalendarEvent) {
+    val badgeColor = calendarBadgeColor(ev.category)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(top = 1.dp)
+                .background(badgeColor.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .padding(top = 1.dp)
-                    .background(badgeColor.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            Text(
+                text = ev.category.label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = badgeColor
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = ev.category.label,
-                    fontSize = 11.sp,
+                    text = ev.title,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = ev.date.replace("-", "/"),
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = badgeColor
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = ev.title,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = ev.date.replace("-", "/"),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                if (ev.detail.isNotBlank()) {
-                    Text(
-                        text = ev.detail,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 15.sp
-                    )
-                }
-            }
-        }
-    }
-
-    if (events.size > defaultLimit) {
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.Center
-        ) {
-            TextButton(onClick = { showAll = !showAll }) {
+            if (ev.detail.isNotBlank()) {
                 Text(
-                    text = if (showAll) "收合行事曆" else "顯示全部 ${events.size} 筆行事曆",
-                    fontSize = 12.sp
+                    text = ev.detail,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 15.sp
                 )
             }
         }

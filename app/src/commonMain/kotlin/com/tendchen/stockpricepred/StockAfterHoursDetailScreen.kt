@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -62,6 +63,7 @@ fun StockAfterHoursDetailScreen(
         AfterHoursDetailType.INSTITUTIONAL -> "三大法人進出圖表"
         AfterHoursDetailType.MAIN_FORCE -> "主力進出圖表"
         AfterHoursDetailType.BROKERS -> "券商進出（前 20 大）"
+        AfterHoursDetailType.CALENDAR -> "個股行事曆"
     }
     val stockLabel = if (displayName != symbol) "$displayName ($symbol)" else symbol
     val scrollState = rememberScrollState()
@@ -144,6 +146,9 @@ fun StockAfterHoursDetailScreen(
                                 totalVolumeLots = afterHoursData.brokerTotalVolumeLots,
                                 brokers = afterHoursData.topBrokers
                             )
+                        }
+                        AfterHoursDetailType.CALENDAR -> {
+                            CalendarDetailContent(events = afterHoursData.calendarEvents)
                         }
                     }
                 }
@@ -1066,6 +1071,182 @@ private fun DualAxisBarAndLineChart(
             }
         }
     }
+}
+
+private enum class CalendarFilterGroup(val label: String) {
+    ALL("全部"),
+    MEETING("股東會"),
+    DIVIDEND("除權息"),
+    CAPITAL_INCREASE("現金增資"),
+    LISTING("增資上市")
+}
+
+@Composable
+private fun CalendarDetailContent(events: List<StockCalendarEvent>) {
+    if (events.isEmpty()) {
+        Text(
+            text = "目前無股東會／除權息／現金增資行事曆紀錄",
+            fontSize = 14.sp,
+            color = Color.Gray
+        )
+        return
+    }
+
+    var activeFilter by remember { mutableStateOf(CalendarFilterGroup.ALL) }
+
+    val filteredEvents = remember(events, activeFilter) {
+        when (activeFilter) {
+            CalendarFilterGroup.ALL -> events
+            CalendarFilterGroup.MEETING -> events.filter { it.category == CalendarEventCategory.SHAREHOLDERS_MEETING }
+            CalendarFilterGroup.DIVIDEND -> events.filter {
+                it.category == CalendarEventCategory.EX_DIVIDEND || it.category == CalendarEventCategory.EX_RIGHTS
+            }
+            CalendarFilterGroup.CAPITAL_INCREASE -> events.filter {
+                it.category == CalendarEventCategory.CASH_INCREASE_EX_RIGHTS ||
+                    it.category == CalendarEventCategory.CASH_INCREASE_PAYMENT
+            }
+            CalendarFilterGroup.LISTING -> events.filter {
+                it.category == CalendarEventCategory.CASH_INCREASE_LISTING ||
+                    it.category == CalendarEventCategory.EX_RIGHTS_LISTING
+            }
+        }
+    }
+
+    // Category filter chips
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CalendarFilterGroup.entries.forEach { group ->
+            val selected = activeFilter == group
+            val count = when (group) {
+                CalendarFilterGroup.ALL -> events.size
+                CalendarFilterGroup.MEETING -> events.count { it.category == CalendarEventCategory.SHAREHOLDERS_MEETING }
+                CalendarFilterGroup.DIVIDEND -> events.count {
+                    it.category == CalendarEventCategory.EX_DIVIDEND || it.category == CalendarEventCategory.EX_RIGHTS
+                }
+                CalendarFilterGroup.CAPITAL_INCREASE -> events.count {
+                    it.category == CalendarEventCategory.CASH_INCREASE_EX_RIGHTS ||
+                        it.category == CalendarEventCategory.CASH_INCREASE_PAYMENT
+                }
+                CalendarFilterGroup.LISTING -> events.count {
+                    it.category == CalendarEventCategory.CASH_INCREASE_LISTING ||
+                        it.category == CalendarEventCategory.EX_RIGHTS_LISTING
+                }
+            }
+            FilterChip(
+                selected = selected,
+                onClick = { activeFilter = group },
+                label = {
+                    Text(
+                        text = "${group.label} ($count)",
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1
+                    )
+                },
+                modifier = Modifier.height(32.dp)
+            )
+        }
+    }
+
+    // Summary key dates banner
+    val latestMeeting = events.firstOrNull { it.category == CalendarEventCategory.SHAREHOLDERS_MEETING }
+    val latestExDiv = events.firstOrNull { it.category == CalendarEventCategory.EX_DIVIDEND }
+    val latestExRights = events.firstOrNull { it.category == CalendarEventCategory.EX_RIGHTS }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SummaryStatColumn(
+                label = "最新股東會",
+                value = latestMeeting?.date?.replace("-", "/") ?: "-",
+                valueColor = calendarBadgeColor(CalendarEventCategory.SHAREHOLDERS_MEETING),
+                modifier = Modifier.weight(1f)
+            )
+            SummaryStatColumn(
+                label = "最新除息日",
+                value = latestExDiv?.date?.replace("-", "/") ?: "-",
+                valueColor = calendarBadgeColor(CalendarEventCategory.EX_DIVIDEND),
+                modifier = Modifier.weight(1f)
+            )
+            SummaryStatColumn(
+                label = "最新除權日",
+                value = latestExRights?.date?.replace("-", "/") ?: "-",
+                valueColor = calendarBadgeColor(CalendarEventCategory.EX_RIGHTS),
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+
+    if (filteredEvents.isEmpty()) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        ) {
+            Text(
+                text = "此分類目前無行事曆紀錄",
+                fontSize = 13.sp,
+                color = Color.Gray,
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+    } else {
+        // Grouped by year (newest year first)
+        val byYear = remember(filteredEvents) {
+            filteredEvents.groupBy { if (it.date.length >= 4) it.date.substring(0, 4) else "其他" }
+        }
+        byYear.forEach { (year, yearEvents) ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (year != "其他") "$year 年" else year,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${yearEvents.size} 筆",
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
+                    }
+                    yearEvents.forEach { ev ->
+                        CalendarEventRowCard(ev)
+                    }
+                }
+            }
+        }
+    }
+
+    Text(
+        text = "資料來源：Yahoo 奇摩股市行事曆、FinMind（涵蓋近 5 年除權息與現金增資紀錄）",
+        fontSize = 11.sp,
+        color = Color.Gray
+    )
 }
 
 @Composable

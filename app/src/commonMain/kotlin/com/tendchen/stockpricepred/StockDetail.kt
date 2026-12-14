@@ -136,7 +136,8 @@ data class VisitStats(
 enum class AfterHoursDetailType {
     INSTITUTIONAL,
     MAIN_FORCE,
-    BROKERS
+    BROKERS,
+    CALENDAR
 }
 
 data class InstitutionalDayRecord(

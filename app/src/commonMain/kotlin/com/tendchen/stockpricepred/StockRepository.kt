@@ -3017,7 +3017,7 @@ internal data class TwRealtimeQuote(
         val stockId = symbol.uppercase().trim().removeSuffix(".TW").removeSuffix(".TWO")
         val today = getTodayTaipeiDate()
         val currentYear = today.substring(0, 4).toIntOrNull() ?: 2026
-        val divStartDate = "${(currentYear - 2).coerceAtLeast(2020)}-01-01"
+        val divStartDate = "${(currentYear - 5).coerceAtLeast(2018)}-01-01"
 
         val instDeferred = async {
             try {
@@ -3039,7 +3039,7 @@ internal data class TwRealtimeQuote(
         }
         val calendarDeferred = async {
             try {
-                api.getTwSymbolCalendars(symbol, limit = 100)
+                api.getTwSymbolCalendars(symbol, limit = 200)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
