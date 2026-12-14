@@ -1,7 +1,9 @@
 package com.tendchen.stockpricepred
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import kotlinx.coroutines.CoroutineScope
@@ -110,6 +112,10 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val activeNewsArticle by viewModel.activeNewsArticle.collectAsState()
     val taiexDisplayMode by viewModel.taiexDisplayMode.collectAsState()
     val taiexQuote by viewModel.taiexQuote.collectAsState()
+    val usIndexDisplayMode by viewModel.usIndexDisplayMode.collectAsState()
+    val enabledUsIndices by viewModel.enabledUsIndices.collectAsState()
+    val selectedUsCardIndex by viewModel.selectedUsCardIndex.collectAsState()
+    val usIndexQuotes by viewModel.usIndexQuotes.collectAsState()
     val visitStats by viewModel.visitStats.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
@@ -195,6 +201,15 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
             listState.animateScrollToItem(0)
         }
         prevTaiexMode = taiexDisplayMode
+    }
+
+    var prevUsIndexMode by remember { mutableStateOf(usIndexDisplayMode) }
+    LaunchedEffect(usIndexDisplayMode) {
+        if (usIndexDisplayMode != prevUsIndexMode && usIndexDisplayMode != TaiexDisplayMode.HIDDEN) {
+            withFrameNanos { }
+            listState.animateScrollToItem(0)
+        }
+        prevUsIndexMode = usIndexDisplayMode
     }
 
     val dragDropState = rememberDragDropState(
@@ -456,6 +471,13 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                     currentMode = taiexDisplayMode,
                     onSelectMode = { viewModel.setTaiexDisplayMode(it) }
                 )
+            } else {
+                UsIndicesModeSelectorBar(
+                    currentMode = usIndexDisplayMode,
+                    enabledIndices = enabledUsIndices,
+                    onSelectMode = { viewModel.setUsIndexDisplayMode(it) },
+                    onToggleIndex = { viewModel.toggleUsIndex(it) }
+                )
             }
 
             LazyColumn(
@@ -505,6 +527,28 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                 quote = taiexQuote,
                                 isLandscape = isLandscape,
                                 onClick = { viewModel.setTaiexDisplayMode(TaiexDisplayMode.TEXT) }
+                            )
+                            TaiexDisplayMode.HIDDEN -> Unit
+                        }
+                    }
+                } else if (!isTwMarket && usIndexDisplayMode != TaiexDisplayMode.HIDDEN && enabledUsIndices.isNotEmpty()) {
+                    item(key = "__us_indices_header__") {
+                        when (usIndexDisplayMode) {
+                            TaiexDisplayMode.TEXT -> UsIndicesCompactGridCard(
+                                enabledIndices = enabledUsIndices,
+                                quotes = usIndexQuotes,
+                                onSelectIndexAndExpand = { idx ->
+                                    viewModel.selectUsCardIndex(idx)
+                                    viewModel.setUsIndexDisplayMode(TaiexDisplayMode.CARD)
+                                }
+                            )
+                            TaiexDisplayMode.CARD -> UsIndicesTabbedFullCard(
+                                enabledIndices = enabledUsIndices,
+                                selectedIndex = selectedUsCardIndex,
+                                quotes = usIndexQuotes,
+                                isLandscape = isLandscape,
+                                onSelectIndex = { viewModel.selectUsCardIndex(it) },
+                                onCollapseToText = { viewModel.setUsIndexDisplayMode(TaiexDisplayMode.TEXT) }
                             )
                             TaiexDisplayMode.HIDDEN -> Unit
                         }
@@ -1422,6 +1466,516 @@ private fun taiexTrendColor(change: Double): Color = when {
     change > 0.0 -> Color(0xFFE53935)
     change < 0.0 -> Color(0xFF43A047)
     else -> MaterialTheme.colorScheme.onSurface
+}
+
+@Composable
+private fun usIndexTrendColor(change: Double): Color = when {
+    change > 0.0 -> Color(0xFF4CAF50)
+    change < 0.0 -> Color(0xFFF44336)
+    else -> MaterialTheme.colorScheme.onSurface
+}
+
+@Composable
+private fun UsIndicesModeSelectorBar(
+    currentMode: TaiexDisplayMode,
+    enabledIndices: List<UsMarketIndex>,
+    onSelectMode: (TaiexDisplayMode) -> Unit,
+    onToggleIndex: (UsMarketIndex) -> Unit
+) {
+    var showPicker by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "美股指數",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (showPicker) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showPicker = !showPicker }
+                ) {
+                    Text(
+                        text = "自訂 (${enabledIndices.size}/${UsMarketIndex.entries.size}) ${if (showPicker) "▴" else "▾"}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (showPicker) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TaiexDisplayMode.entries.forEach { mode ->
+                    val selected = currentMode == mode
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelectMode(mode) }
+                    ) {
+                        Text(
+                            text = mode.shortLabel,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = showPicker) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                UsMarketIndex.entries.forEach { idx ->
+                    val isEnabled = idx in enabledIndices
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isEnabled) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onToggleIndex(idx) }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isEnabled) "${idx.shortName} ✓" else idx.shortName,
+                                fontSize = 11.sp,
+                                fontWeight = if (isEnabled) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    Color.Gray
+                                },
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsIndicesCompactGridCard(
+    enabledIndices: List<UsMarketIndex>,
+    quotes: Map<UsMarketIndex, StockQuote>,
+    onSelectIndexAndExpand: (UsMarketIndex) -> Unit
+) {
+    if (enabledIndices.size == 1) {
+        val idx = enabledIndices.first()
+        val quote = quotes[idx]
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onSelectIndexAndExpand(idx) },
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = idx.displayName,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (quote != null && quote.lastUpdated.isNotEmpty()) {
+                        Text(
+                            text = "(${quote.lastUpdated})",
+                            fontSize = 11.sp,
+                            color = Color.Gray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                if (quote == null) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    val color = usIndexTrendColor(quote.change)
+                    val sign = if (quote.change > 0.0) "+" else ""
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = formatIndexPoints(quote.currentPrice),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = color,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "$sign${formatIndexPoints(quote.change)} ($sign${formatPriceText(quote.percentChange)}%)",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = color,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val rows = remember(enabledIndices) { enabledIndices.chunked(2) }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            rows.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowItems.forEach { idx ->
+                        val quote = quotes[idx]
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelectIndexAndExpand(idx) }
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = idx.displayName,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (quote != null) {
+                                        val color = usIndexTrendColor(quote.change)
+                                        val sign = if (quote.change > 0.0) "+" else ""
+                                        Text(
+                                            text = "$sign${formatPriceText(quote.percentChange)}%",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = color,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+
+                                if (quote == null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(19.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 1.8.dp
+                                        )
+                                    }
+                                } else {
+                                    val color = usIndexTrendColor(quote.change)
+                                    val sign = if (quote.change > 0.0) "+" else ""
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.Bottom
+                                    ) {
+                                        Text(
+                                            text = formatIndexPoints(quote.currentPrice),
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = color,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = "$sign${formatIndexPoints(quote.change)}",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = color,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (rowItems.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsIndicesTabbedFullCard(
+    enabledIndices: List<UsMarketIndex>,
+    selectedIndex: UsMarketIndex,
+    quotes: Map<UsMarketIndex, StockQuote>,
+    isLandscape: Boolean,
+    onSelectIndex: (UsMarketIndex) -> Unit,
+    onCollapseToText: () -> Unit
+) {
+    val activeIndex = if (selectedIndex in enabledIndices) selectedIndex else enabledIndices.first()
+    val quote = quotes[activeIndex]
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (enabledIndices.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    enabledIndices.forEach { idx ->
+                        val isSelected = idx == activeIndex
+                        val idxQuote = quotes[idx]
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onSelectIndex(idx) }
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    text = idx.shortName,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                val pctText = idxQuote?.let {
+                                    val s = if (it.change > 0.0) "+" else ""
+                                    "$s${formatOneDecimal(it.percentChange)}%"
+                                } ?: "..."
+                                val pctColor = when {
+                                    isSelected -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.92f)
+                                    idxQuote == null -> Color.Gray
+                                    else -> usIndexTrendColor(idxQuote.change)
+                                }
+                                Text(
+                                    text = pctText,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = pctColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onCollapseToText)
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = activeIndex.displayName,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${activeIndex.subtitle} · 即時",
+                        fontSize = 12.sp,
+                        color = Color.Gray,
+                        maxLines = 1
+                    )
+                    if (quote != null && quote.chartPoints.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        StockSparklineWithVolume(
+                            points = quote.chartPoints,
+                            timestamps = quote.chartTimestamps,
+                            volumes = quote.chartVolumes,
+                            previousClose = quote.previousClose,
+                            isPositive = quote.change >= 0.0,
+                            isTwMarket = false,
+                            modifier = Modifier
+                                .width(if (isLandscape) 340.dp else 80.dp)
+                                .height(if (isLandscape) 44.dp else 36.dp)
+                        )
+                    }
+                }
+
+                if (quote == null) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                } else {
+                    val color = usIndexTrendColor(quote.change)
+                    val sign = if (quote.change > 0.0) "+" else ""
+
+                    Column(horizontalAlignment = Alignment.End) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                text = formatIndexPoints(quote.currentPrice),
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = color,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            if (quote.lastUpdated.isNotEmpty()) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "(${quote.lastUpdated})",
+                                    fontSize = 11.sp,
+                                    color = Color.Gray,
+                                    modifier = Modifier.padding(bottom = 2.dp),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        Text(
+                            text = "$sign${formatIndexPoints(quote.change)} ($sign${formatPriceText(quote.percentChange)}%)",
+                            fontSize = 14.sp,
+                            color = color,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (quote.dayHigh != null && quote.dayLow != null) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "H: ${formatIndexPoints(quote.dayHigh)}  L: ${formatIndexPoints(quote.dayLow)}",
+                                fontSize = 11.sp,
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun formatIndexPoints(value: Double): String {

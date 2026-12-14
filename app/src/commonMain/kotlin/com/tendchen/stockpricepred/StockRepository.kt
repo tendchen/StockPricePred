@@ -3,6 +3,7 @@ package com.tendchen.stockpricepred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -1541,6 +1542,133 @@ internal data class TwRealtimeQuote(
             }
             delay(5000)
         }
+    }
+
+    fun getUsIndicesQuoteFlow(indices: List<UsMarketIndex>): Flow<Map<UsMarketIndex, StockQuote>> = flow {
+        if (indices.isEmpty()) return@flow
+        val currentMap = mutableMapOf<UsMarketIndex, StockQuote>()
+        while (true) {
+            try {
+                val results = coroutineScope {
+                    indices.map { idx ->
+                        async { idx to fetchUsIndexQuote(idx) }
+                    }.awaitAll()
+                }
+                var updated = false
+                for ((idx, quote) in results) {
+                    if (quote != null) {
+                        currentMap[idx] = quote
+                        updated = true
+                    }
+                }
+                if (updated) {
+                    emit(currentMap.toMap())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep previous quotes on transient failure
+            }
+            delay(10_000)
+        }
+    }
+
+    private suspend fun fetchUsIndexQuote(index: UsMarketIndex): StockQuote? {
+        val primary = try {
+            parseUsIndexChart(api.getChart(index.symbol, range = "1d", interval = "1m"), index)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        if (primary != null && primary.currentPrice > 0.0) return primary
+
+        return try {
+            parseUsIndexChart(api.getChart(index.symbol, range = "5d", interval = "5m"), index)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun parseUsIndexChart(jsonStr: String, index: UsMarketIndex): StockQuote? {
+        val chartObj = safeParseJson(jsonStr)?.jsonObject
+            ?.get("chart")?.jsonObject
+            ?.get("result")?.jsonArray
+            ?.firstOrNull()?.jsonObject
+            ?: return null
+
+        val meta = chartObj["meta"]?.jsonObject
+        val timestampsRaw = chartObj["timestamp"]?.jsonArray?.mapNotNull { it.jsonPrimitive.longOrNull } ?: emptyList()
+        val quoteIndicators = chartObj["indicators"]?.jsonObject
+            ?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+        val closeArr = quoteIndicators?.get("close")?.jsonArray
+        val highArr = quoteIndicators?.get("high")?.jsonArray
+        val lowArr = quoteIndicators?.get("low")?.jsonArray
+        val volArr = quoteIndicators?.get("volume")?.jsonArray
+
+        val intradayTs = mutableListOf<Long>()
+        val intradayCloses = mutableListOf<Double>()
+        val intradayVols = mutableListOf<Float>()
+        var chartDayHigh: Double? = null
+        var chartDayLow: Double? = null
+
+        for (i in timestampsRaw.indices) {
+            val c = closeArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull
+            if (c != null && c.isFinite() && c > 0.0) {
+                val h = highArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: c
+                val l = lowArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: c
+                val v = volArr?.getOrNull(i)?.jsonPrimitive?.floatOrNull?.takeIf { it.isFinite() && it >= 0f } ?: 0f
+                intradayTs.add(timestampsRaw[i])
+                intradayCloses.add(c)
+                intradayVols.add(v)
+                chartDayHigh = if (chartDayHigh == null) h else maxOf(chartDayHigh, h)
+                chartDayLow = if (chartDayLow == null) l else minOf(chartDayLow, l)
+            }
+        }
+
+        val prevClose = meta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+            ?: meta?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+            ?: intradayCloses.firstOrNull()
+            ?: 0.0
+
+        val metaPrice = meta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+        val rawPrice = metaPrice ?: intradayCloses.lastOrNull() ?: prevClose
+        if (rawPrice <= 0.0) return null
+
+        val change = rawPrice - prevClose
+        val pct = if (prevClose > 0.0) (change / prevClose) * 100.0 else 0.0
+        val metaHigh = meta?.get("regularMarketDayHigh")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+        val metaLow = meta?.get("regularMarketDayLow")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+        val rawHigh = metaHigh ?: chartDayHigh ?: intradayCloses.maxOrNull()
+        val rawLow = metaLow ?: chartDayLow ?: intradayCloses.minOrNull()
+
+        val metaTimeSec = meta?.get("regularMarketTime")?.jsonPrimitive?.longOrNull
+        val lastUpdated = metaTimeSec?.takeIf { it > 0L }?.let { formatEpochMsToTime(it * 1000L) }
+            ?: intradayTs.lastOrNull()?.let { formatEpochMsToTime(it * 1000L) }
+            ?: ""
+
+        return StockQuote(
+            currentPrice = round(rawPrice * 100.0) / 100.0,
+            change = round(change * 100.0) / 100.0,
+            percentChange = round(pct * 100.0) / 100.0,
+            dayHigh = rawHigh?.let { round(it * 100.0) / 100.0 },
+            dayLow = rawLow?.let { round(it * 100.0) / 100.0 },
+            afterHoursPrice = null,
+            afterHoursChange = null,
+            afterHoursPercentChange = null,
+            afterHoursTime = null,
+            lastUpdated = lastUpdated,
+            chartPoints = intradayCloses.map { it.toFloat() },
+            chartTimestamps = intradayTs,
+            chartVolumes = intradayVols,
+            previousClose = prevClose.toFloat(),
+            backtestProbability = 0f,
+            backtestReturn = 0f,
+            hasBacktestData = false,
+            companyName = index.displayName
+        )
     }
 
     internal fun parseTwRealtimeChartPayload(jsonStr: String): JsonObject? {

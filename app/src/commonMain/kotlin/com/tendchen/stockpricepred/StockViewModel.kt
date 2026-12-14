@@ -106,6 +106,27 @@ class StockViewModel {
     private val _taiexQuote = MutableStateFlow<StockQuote?>(null)
     val taiexQuote: StateFlow<StockQuote?> = _taiexQuote.asStateFlow()
 
+    private val _usIndexDisplayMode = MutableStateFlow(
+        TaiexDisplayMode.fromCode(storage.getString("us_index_display_mode", "1").toIntOrNull() ?: 1)
+    )
+    val usIndexDisplayMode: StateFlow<TaiexDisplayMode> = _usIndexDisplayMode.asStateFlow()
+
+    private val _enabledUsIndices = MutableStateFlow(
+        UsMarketIndex.parseStoredList(storage.getString("us_enabled_indices", ""))
+    )
+    val enabledUsIndices: StateFlow<List<UsMarketIndex>> = _enabledUsIndices.asStateFlow()
+
+    private val _selectedUsCardIndex = MutableStateFlow(
+        UsMarketIndex.fromSymbol(storage.getString("us_selected_card_index", "^GSPC"))
+            ?.takeIf { it in _enabledUsIndices.value }
+            ?: _enabledUsIndices.value.firstOrNull()
+            ?: UsMarketIndex.SP500
+    )
+    val selectedUsCardIndex: StateFlow<UsMarketIndex> = _selectedUsCardIndex.asStateFlow()
+
+    private val _usIndexQuotes = MutableStateFlow<Map<UsMarketIndex, StockQuote>>(emptyMap())
+    val usIndexQuotes: StateFlow<Map<UsMarketIndex, StockQuote>> = _usIndexQuotes.asStateFlow()
+
     private val _visitStats = MutableStateFlow(VisitStats(isLoading = true))
     val visitStats: StateFlow<VisitStats> = _visitStats.asStateFlow()
 
@@ -118,6 +139,7 @@ class StockViewModel {
     private var analystJob: Job? = null
     private var articleJob: Job? = null
     private var taiexJob: Job? = null
+    private var usIndicesJob: Job? = null
     private var visitJob: Job? = null
     private val pollingJobs = mutableMapOf<String, Job>()
     private val newsArticleCache = mutableMapOf<String, NewsArticleContent>()
@@ -128,6 +150,7 @@ class StockViewModel {
         }
         refreshVisitStats()
         syncTaiexPolling()
+        syncUsIndicesPolling()
         _symbols.value.forEach { symbol ->
             addSymbolInternal(symbol)
         }
@@ -138,6 +161,40 @@ class StockViewModel {
             _taiexDisplayMode.value = mode
             storage.putString("taiex_display_mode", mode.code.toString())
             syncTaiexPolling()
+        }
+    }
+
+    fun setUsIndexDisplayMode(mode: TaiexDisplayMode) {
+        if (_usIndexDisplayMode.value != mode) {
+            _usIndexDisplayMode.value = mode
+            storage.putString("us_index_display_mode", mode.code.toString())
+            syncUsIndicesPolling()
+        }
+    }
+
+    fun toggleUsIndex(index: UsMarketIndex) {
+        val current = _enabledUsIndices.value.toMutableSet()
+        if (index in current) {
+            if (current.size <= 1) return // Keep at least 1 index enabled; use 隱藏 to hide all
+            current.remove(index)
+        } else {
+            current.add(index)
+        }
+        val ordered = UsMarketIndex.entries.filter { it in current }
+        _enabledUsIndices.value = ordered
+        storage.putString("us_enabled_indices", ordered.joinToString(",") { it.symbol })
+
+        if (_selectedUsCardIndex.value !in ordered && ordered.isNotEmpty()) {
+            _selectedUsCardIndex.value = ordered.first()
+            storage.putString("us_selected_card_index", ordered.first().symbol)
+        }
+        syncUsIndicesPolling(restart = true)
+    }
+
+    fun selectUsCardIndex(index: UsMarketIndex) {
+        if (_selectedUsCardIndex.value != index) {
+            _selectedUsCardIndex.value = index
+            storage.putString("us_selected_card_index", index.symbol)
         }
     }
 
@@ -154,6 +211,26 @@ class StockViewModel {
         } else {
             taiexJob?.cancel()
             taiexJob = null
+        }
+    }
+
+    private fun syncUsIndicesPolling(restart: Boolean = false) {
+        val enabled = _enabledUsIndices.value
+        val shouldPoll = _market.value == "US" &&
+            _usIndexDisplayMode.value != TaiexDisplayMode.HIDDEN &&
+            enabled.isNotEmpty()
+        if (shouldPoll) {
+            if (restart || usIndicesJob?.isActive != true) {
+                usIndicesJob?.cancel()
+                usIndicesJob = viewModelScope.launch {
+                    repository.getUsIndicesQuoteFlow(enabled).collect { quotes ->
+                        _usIndexQuotes.update { prev -> prev + quotes }
+                    }
+                }
+            }
+        } else {
+            usIndicesJob?.cancel()
+            usIndicesJob = null
         }
     }
 
@@ -181,6 +258,7 @@ class StockViewModel {
             val loaded = if (newMarket == "TW") twSymbolsList.toList() else usSymbolsList.toList()
             _symbols.value = loaded
             syncTaiexPolling()
+            syncUsIndicesPolling()
             loaded.forEach { symbol ->
                 addSymbolInternal(symbol)
             }
@@ -526,6 +604,7 @@ class StockViewModel {
         newsJob?.cancel()
         articleJob?.cancel()
         taiexJob?.cancel()
+        usIndicesJob?.cancel()
         visitJob?.cancel()
         viewModelScope.cancel()
         pollingJobs.values.forEach { it.cancel() }

@@ -1398,4 +1398,55 @@ class StockDetailTest {
         assertEquals(SrTimeframe.SHORT, tieSup.timeframe)
         assertEquals("短", tieSup.shortTag)
     }
+
+    @Test
+    fun parseUsIndexChart_parsesPriceChangeSparklineAndStoredIndexSelection() {
+        val json = """
+            {
+              "chart": {
+                "result": [
+                  {
+                    "meta": {
+                      "symbol": "^GSPC",
+                      "regularMarketPrice": 6050.5,
+                      "chartPreviousClose": 6000.0,
+                      "regularMarketDayHigh": 6062.25,
+                      "regularMarketDayLow": 5995.1,
+                      "regularMarketTime": 1797260400
+                    },
+                    "timestamp": [1797256800, 1797258600, 1797260400],
+                    "indicators": {
+                      "quote": [
+                        {
+                          "close": [6010.0, 6032.5, 6050.5],
+                          "high": [6015.0, 6040.0, 6062.25],
+                          "low": [5995.1, 6020.0, 6030.0],
+                          "volume": [1000000, 1200000, 1500000]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val quote = repository.parseUsIndexChart(json, UsMarketIndex.SP500)
+        assertNotNull(quote)
+        assertEquals("標普 500", quote!!.companyName)
+        assertEquals(6050.5, quote.currentPrice, 0.001)
+        assertEquals(50.5, quote.change, 0.001)
+        assertEquals(0.84, quote.percentChange, 0.01)
+        assertEquals(6062.25, quote.dayHigh!!, 0.001)
+        assertEquals(5995.1, quote.dayLow!!, 0.001)
+        assertEquals(3, quote.chartPoints.size)
+        assertEquals(6000f, quote.previousClose, 0.01f)
+
+        // Custom stored selection preserves canonical enum order & handles empty/invalid fallback
+        assertEquals(UsMarketIndex.entries, UsMarketIndex.parseStoredList(""))
+        assertEquals(
+            listOf(UsMarketIndex.NASDAQ, UsMarketIndex.SOX),
+            UsMarketIndex.parseStoredList("^SOX,^IXIC,INVALID")
+        )
+    }
 }
