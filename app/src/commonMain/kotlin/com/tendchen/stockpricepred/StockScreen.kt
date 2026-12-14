@@ -157,6 +157,28 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     }
 
     val listState = rememberLazyListState()
+    var prevMarket by remember { mutableStateOf(market) }
+    var prevSymbols by remember { mutableStateOf(symbols) }
+    LaunchedEffect(market, symbols) {
+        if (market != prevMarket) {
+            prevMarket = market
+            prevSymbols = symbols
+            return@LaunchedEffect
+        }
+        val prevFirst = prevSymbols.firstOrNull()
+        val isPrepended = prevFirst != null &&
+            symbols.size == prevSymbols.size + 1 &&
+            symbols.drop(1) == prevSymbols
+        if (isPrepended) {
+            val isPrevFirstVisible = listState.layoutInfo.visibleItemsInfo.any { it.key == prevFirst }
+            if (isPrevFirstVisible) {
+                withFrameNanos { }
+                listState.animateScrollToItem(0)
+            }
+        }
+        prevSymbols = symbols
+    }
+
     val dragDropState = rememberDragDropState(
         symbols = symbols,
         onCommit = { newList ->
