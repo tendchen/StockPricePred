@@ -54,7 +54,7 @@ class StockViewModel {
     private val _forecastDays = MutableStateFlow(storage.getString("forecast_days", "5").toIntOrNull() ?: 5)
     val forecastDays: StateFlow<Int> = _forecastDays.asStateFlow()
 
-    private val _strategy = MutableStateFlow(storage.getString("strategy_type", "0").toIntOrNull()?.coerceIn(0, 5) ?: 0)
+    private val _strategy = MutableStateFlow(storage.getString("strategy_type", "0").toIntOrNull()?.coerceIn(0, 8) ?: 0)
     val strategy: StateFlow<Int> = _strategy.asStateFlow()
 
     private val _symbols = MutableStateFlow<List<String>>(
@@ -186,7 +186,7 @@ class StockViewModel {
     fun updateSettings(newHistoryDays: Int, newForecastDays: Int, newStrategy: Int) {
         val h = newHistoryDays.coerceIn(10, 1000)
         val f = newForecastDays.coerceIn(1, 100)
-        val s = newStrategy.coerceIn(0, 5)
+        val s = newStrategy.coerceIn(0, 8)
         if (_historyDays.value != h || _forecastDays.value != f || _strategy.value != s) {
             _historyDays.value = h
             _forecastDays.value = f

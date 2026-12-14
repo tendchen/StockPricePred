@@ -233,4 +233,190 @@ class Strategy1BacktestTest {
         assertTrue("Strategy 3 should match aligned flat historical days within ±1%", s3.hasData)
         assertEquals(1.0f, s3.probability, 0.001f)
     }
+
+    @Test
+    fun bollingerBacktest_usesTruePerSamplePercentageReturnAndRiskMetrics() {
+        // Build a 65-day compounding exponential uptrend (+2% per trading day).
+        // Over 5 trading days, EVERY point has exact +10.408% percentage return ((1.02)^5 - 1),
+        // even though price doubles from ~100 to ~350!
+        // Under the old dollar-diff/currentPrice formula, early gains were shrunk by 2x-3x.
+        val closes = (0 until 65).map { day ->
+            var p = 100.0
+            repeat(day) { p *= 1.02 }
+            p
+        }
+        val currentPrice = closes.last()
+        val result = repository.calculateBollingerBacktest(
+            currentPrice = currentPrice,
+            closes = closes,
+            historyDays = 60,
+            forecastDays = 5
+        )
+        assertTrue(result.hasData)
+        assertEquals(1.0f, result.probability, 0.001f)
+        // True 5-day return is (1.02^5 - 1) ≈ 0.10408
+        assertEquals(0.1041f, result.returnRate, 0.005f)
+        assertTrue("Expected positive sample count", result.sampleCount >= 10)
+        assertEquals(BacktestConfidence.HIGH, result.confidence)
+    }
+
+    @Test
+    fun rangeBacktest_realHistoricalBreakout_doesNotHardcode100Percent() {
+        // Construct a series with multiple rolling-high breakouts that subsequently pull back.
+        // At index 10: breakout to 110, followed 5 days later by 102 (LOSS)
+        // At index 20: breakout to 115, followed 5 days later by 105 (LOSS)
+        // At index 30: breakout to 120, followed 5 days later by 110 (LOSS)
+        // Today's currentPrice = 130 (new high above entire series).
+        val closes = listOf(
+            100.0, 101.0, 102.0, 101.0, 100.0, 102.0, 103.0, 104.0, 103.0, 105.0,
+            110.0, 108.0, 106.0, 104.0, 103.0, 102.0, 103.0, 104.0, 106.0, 108.0,
+            115.0, 112.0, 110.0, 108.0, 106.0, 105.0, 106.0, 108.0, 110.0, 113.0,
+            120.0, 118.0, 116.0, 114.0, 112.0, 110.0, 111.0, 112.0, 114.0, 116.0
+        )
+        val highs = closes.map { it + 0.5 }
+        val lows = closes.map { it - 0.5 }
+
+        val res = repository.calculateRangeBacktest(
+            currentPrice = 130.0,
+            highs = highs,
+            lows = lows,
+            closes = closes,
+            historyDays = 40,
+            forecastDays = 5,
+            filterByMaTrend = false
+        )
+        assertTrue(res.hasData)
+        assertTrue("Expected historical breakout samples", res.sampleCount >= 2)
+        assertTrue("Expected realistic pullback breakout win rate < 0.8, got ${res.probability}", res.probability < 0.8f)
+        assertTrue("Expected negative worst drawdown on losing breakouts", (res.maxDrawdown ?: 0f) < 0f)
+    }
+
+    @Test
+    fun maStrategies_incorporateLiveCurrentPriceIntoLatestBar() {
+        // Steady rising 40-day series ending at 140.0
+        val risingCloses = (1..40).map { 100.0 + it }
+        // Live price suddenly crashes to 90.0 (below 5MA & 20MA) -> live 1MA < 20MA < 5MA,
+        // which never happened in the strictly rising history -> should NOT blindly match the bullish history!
+        val crashResult = repository.calculateAlignmentBacktest(
+            currentPrice = 90.0,
+            closes = risingCloses,
+            historyDays = 30,
+            forecastDays = 5
+        )
+        assertTrue("Live crash state should not match purely bullish historical alignment", !crashResult.hasData)
+    }
+
+    @Test
+    fun strategy6_knnPatternBacktest_matchesSimilarWavesAndHandlesMissingVolumes() {
+        // Repeating 10-day cycle: 5 days down (dip) followed by 5 days up (rally),
+        // ending at the bottom of a dip -> KNN should find prior dip bottoms and predict an upswing.
+        val cycle = listOf(110.0, 107.0, 104.0, 101.0, 98.0, 101.0, 104.0, 107.0, 110.0, 113.0)
+        val closes = mutableListOf<Double>()
+        repeat(8) { closes.addAll(cycle) }
+        // End right at the dip bottom (first 5 days of cycle)
+        closes.addAll(listOf(110.0, 107.0, 104.0, 101.0, 98.0))
+        val volumes = List(closes.size) { idx -> if (idx % 10 == 4) 2000.0 else 1000.0 }
+
+        val knnWithVol = repository.calculateKnnPatternBacktest(
+            currentPrice = 98.0,
+            closes = closes,
+            volumes = volumes,
+            historyDays = 80,
+            forecastDays = 5
+        )
+        assertTrue("KNN should have matched neighbors", knnWithVol.hasData)
+        assertTrue("Expected bullish probability after dip bottom, got ${knnWithVol.probability}", knnWithVol.probability > 0.65f)
+        assertTrue("Expected positive forward return, got ${knnWithVol.returnRate}", knnWithVol.returnRate > 0.03f)
+        assertTrue("Expected multiple neighbors", knnWithVol.sampleCount >= 5)
+
+        // Also works cleanly with empty volumes list
+        val knnNoVol = repository.calculateKnnPatternBacktest(
+            currentPrice = 98.0,
+            closes = closes,
+            volumes = emptyList(),
+            historyDays = 80,
+            forecastDays = 5
+        )
+        assertTrue(knnNoVol.hasData)
+        assertTrue(knnNoVol.probability > 0.60f)
+    }
+
+    @Test
+    fun strategy7_volumeMomentumBacktest_differentiatesUptrendAndDowntrend() {
+        val upCloses = (0 until 70).map { 100.0 + it * 1.2 + if (it % 4 == 0) -0.3 else 0.4 }
+        val upHighs = upCloses.map { it + 1.0 }
+        val upLows = upCloses.map { it - 1.0 }
+        val upVolumes = (0 until 70).map { if (it % 5 == 0) 2000.0 else 1000.0 }
+
+        val upRes = repository.calculateVolumeMomentumBacktest(
+            currentPrice = upCloses.last(),
+            highs = upHighs,
+            lows = upLows,
+            closes = upCloses,
+            volumes = upVolumes,
+            historyDays = 60,
+            forecastDays = 5
+        )
+        assertTrue(upRes.hasData)
+        assertTrue("Expected bullish probability in uptrend, got ${upRes.probability}", upRes.probability > 0.7f)
+        assertTrue("Expected positive return in uptrend, got ${upRes.returnRate}", upRes.returnRate > 0f)
+        assertTrue(upRes.sampleCount >= 5)
+
+        val downCloses = (0 until 70).map { 250.0 - it * 1.5 + if (it % 4 == 0) 0.3 else -0.4 }
+        val downHighs = downCloses.map { it + 1.0 }
+        val downLows = downCloses.map { it - 1.0 }
+        val downRes = repository.calculateVolumeMomentumBacktest(
+            currentPrice = downCloses.last(),
+            highs = downHighs,
+            lows = downLows,
+            closes = downCloses,
+            volumes = upVolumes,
+            historyDays = 60,
+            forecastDays = 5
+        )
+        assertTrue(downRes.hasData)
+        assertTrue("Expected bearish probability in downtrend, got ${downRes.probability}", downRes.probability < 0.3f)
+        assertTrue("Expected negative return in downtrend, got ${downRes.returnRate}", downRes.returnRate < 0f)
+    }
+
+    @Test
+    fun strategy8_ensembleBacktest_combinesSubModelsWithConsensusConfidence() {
+        val upCloses = (0 until 80).map { 100.0 + it * 1.0 + if (it % 6 == 0) -0.8 else 0.3 }
+        val upHighs = upCloses.map { it + 1.2 }
+        val upLows = upCloses.map { it - 1.2 }
+        val volumes = (0 until 80).map { 1200.0 + (it % 5) * 150.0 }
+
+        val upEnsemble = repository.calculateEnsembleBacktest(
+            currentPrice = upCloses.last(),
+            highs = upHighs,
+            lows = upLows,
+            closes = upCloses,
+            volumes = volumes,
+            historyDays = 70,
+            forecastDays = 5
+        )
+        assertTrue(upEnsemble.hasData)
+        assertTrue("Expected bullish ensemble probability, got ${upEnsemble.probability}", upEnsemble.probability > 0.7f)
+        assertTrue("Expected positive ensemble return, got ${upEnsemble.returnRate}", upEnsemble.returnRate > 0f)
+        assertEquals(BacktestConfidence.HIGH, upEnsemble.confidence)
+        assertTrue(upEnsemble.sampleCount >= 10)
+
+        val downCloses = (0 until 80).map { 260.0 - it * 1.2 + if (it % 6 == 0) 0.8 else -0.3 }
+        val downHighs = downCloses.map { it + 1.2 }
+        val downLows = downCloses.map { it - 1.2 }
+
+        val downEnsemble = repository.calculateEnsembleBacktest(
+            currentPrice = downCloses.last(),
+            highs = downHighs,
+            lows = downLows,
+            closes = downCloses,
+            volumes = volumes,
+            historyDays = 70,
+            forecastDays = 5
+        )
+        assertTrue(downEnsemble.hasData)
+        assertTrue("Expected bearish ensemble probability, got ${downEnsemble.probability}", downEnsemble.probability < 0.3f)
+        assertTrue("Expected negative ensemble return, got ${downEnsemble.returnRate}", downEnsemble.returnRate < 0f)
+        assertEquals(BacktestConfidence.HIGH, downEnsemble.confidence)
+    }
 }

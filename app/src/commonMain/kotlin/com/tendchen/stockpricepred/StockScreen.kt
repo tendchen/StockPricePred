@@ -588,7 +588,10 @@ fun SettingsDialog(
             2 to "策略 2: 布林通道相對位置預測",
             3 to "策略 3: 日周月均線預測 (48狀態模型)",
             4 to "策略 4: 日周月均線排列預測 (6狀態)",
-            5 to "策略 5: 日周月均線斜率預測 (8狀態)"
+            5 to "策略 5: 日周月均線斜率預測 (8狀態)",
+            6 to "策略 6: 形態相似 K 線回測 (KNN)",
+            7 to "策略 7: 量價動能複合策略 (RSI/KD＋量能)",
+            8 to "策略 8: 多策略綜合集成 (推薦・多因子共識)"
         )
     } else {
         mapOf(
@@ -597,27 +600,36 @@ fun SettingsDialog(
             2 to "Strategy 2: Bollinger Bands Position",
             3 to "Strategy 3: 1/5/20 MA Full Model (48 States)",
             4 to "Strategy 4: 1/5/20 MA Alignment (6 States)",
-            5 to "Strategy 5: 1/5/20 MA Slope (8 States)"
+            5 to "Strategy 5: 1/5/20 MA Slope (8 States)",
+            6 to "Strategy 6: KNN Pattern Similarity",
+            7 to "Strategy 7: Volume + RSI/KD Momentum",
+            8 to "Strategy 8: Multi-Factor Ensemble (Recommended)"
         )
     }
 
     val strategyDescriptions = if (isTwMarket) {
         mapOf(
-            0 to "依歷史股價相對區間回溯，並結合 5MA／20MA 均線斜率方向與 ±1% 平盤區間計算勝率與期望報酬。",
-            1 to "依歷史股價相對區間進行回溯比對（不限均線斜率方向），統計未來 N 日勝率與期望報酬。",
-            2 to "依目前收盤價於 20 日布林通道之 4 個相對區間，統計歷史相似位置的後續漲跌表現。",
-            3 to "結合日線 (1MA)、周線 (5MA)、月線 (20MA) 之排列與斜率組合成 48 種狀態進行歷史回溯。",
-            4 to "依日、周、月均線 (1MA／5MA／20MA) 之 6 種相對排列順序統計歷史後續表現。",
-            5 to "依日、周、月均線 (1MA／5MA／20MA) 之 8 種上升／下降斜率組合進行歷史回溯。"
+            0 to "結合盤中即時價、歷史股價區間（含真實創高／破底回測）與 5MA／20MA 均線斜率，以逐筆百分比報酬統計勝率、期望報酬與盈虧比。",
+            1 to "結合盤中即時價與歷史股價區間（含真實創高／破底回測，不限均線斜率），以逐筆百分比報酬統計未來 N 日勝率與期望報酬。",
+            2 to "即時納入最新價格重算 20 日布林通道 4 區間位置，並以每筆歷史真實百分比報酬計算勝率、期望報酬與盈虧比。",
+            3 to "即時納入最新價格重算 1MA／5MA／20MA 排列與斜率（48 種狀態），統計歷史相同狀態之百分比報酬與風險指標。",
+            4 to "即時納入最新價格重算 1MA／5MA／20MA 之 6 種相對排列狀態，統計歷史後續百分比報酬與盈虧比。",
+            5 to "即時納入最新價格重算 1MA／5MA／20MA 之 8 種上升／下降斜率組合，統計歷史後續百分比報酬與盈虧比。",
+            6 to "將近 5 日波動標準化漲跌幅、5MA／20MA 乖離率、RSI14 與對數量能比組合成 9 維特徵向量，以 KNN 搜尋歷史最相似 K 線形態並依相似度與時間衰減加權回測。",
+            7 to "整合 20MA 趨勢方向、RSI14／KD9 動能超買超賣與交叉狀態，以及 5 日相對量能放大／縮量結構，依近期加權計算勝率與期望報酬。",
+            8 to "綜合集成形態相似 KNN (35%)、量價動能 (25%)、布林通道 (20%) 與區間均線共識 (20%)，依各子模型樣本可靠度與多因子方向一致度動態加權，大幅降低單一指標雜訊。"
         )
     } else {
         mapOf(
-            0 to "Backtests historical price range buckets combined with 5MA/20MA trend direction and a ±1% flat band.",
-            1 to "Backtests historical price range buckets (without MA slope filter) to estimate win rate and expected return.",
-            2 to "Evaluates historical forward returns based on current price across 4 zones of 20-day Bollinger Bands.",
-            3 to "Combines 1MA, 5MA, and 20MA alignment and slope into a 48-state historical backtest model.",
-            4 to "Classifies the relative ordering of 1MA, 5MA, and 20MA into 6 alignment states for backtesting.",
-            5 to "Classifies the rising/falling slopes of 1MA, 5MA, and 20MA into 8 slope states for backtesting."
+            0 to "Combines live price, historical price range (with real breakout/breakdown backtest), and 5MA/20MA slopes using true per-sample percentage returns.",
+            1 to "Backtests live price against historical price range buckets (including real breakout/breakdown events) using true per-sample percentage returns.",
+            2 to "Evaluates live 20-day Bollinger Band zone (4 zones) using true per-sample percentage forward returns, payoff ratio, and drawdown.",
+            3 to "Combines live 1MA, 5MA, and 20MA alignment and slope into 48 states with true percentage returns and risk metrics.",
+            4 to "Classifies live 1MA, 5MA, and 20MA ordering into 6 alignment states with true percentage returns and risk metrics.",
+            5 to "Classifies live 1MA, 5MA, and 20MA rising/falling slopes into 8 states with true percentage returns and risk metrics.",
+            6 to "Builds a 9-feature normalized pattern vector (5-day volatility-scaled returns, 5MA/20MA bias, RSI14, log volume ratio) and backtests top-K nearest historical patterns with similarity & recency decay.",
+            7 to "Combines 20MA trend, RSI14/KD9 momentum regime, and 5-day relative volume surge/contraction with recency weighting and graceful fallback.",
+            8 to "Ensemble consensus across KNN Pattern (35%), Volume Momentum (25%), Bollinger (20%), and Range/MA (20%), dynamically weighted by sample reliability and cross-model agreement."
         )
     }
 
@@ -1017,13 +1029,16 @@ fun StockItem(
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
-                    if (strategy in 0..5) {
+                    if (strategy in 0..8) {
                         if (!quote.hasBacktestData) {
                             Text(
-                                text = "No matched data to predict.",
+                                text = if (isTwMarket) "歷史無足夠相符樣本可預測" else "No matched data to predict.",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Color.Gray
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         } else {
                             val isWin = quote.backtestProbability >= 0.5f
@@ -1042,14 +1057,69 @@ fun StockItem(
                                 3 -> "MA48 "
                                 4 -> "Align "
                                 5 -> "Slope "
+                                6 -> "KNN "
+                                7 -> if (isTwMarket) "量價 " else "VolMom "
+                                8 -> if (isTwMarket) "綜合 " else "Ens "
                                 else -> ""
                             }
                             Text(
                                 text = "$prefix${forecastDays}d $label: $probPercent% | Exp: $returnSign$returnPercent%",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = probColor
+                                color = probColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
+
+                            if (quote.backtestSampleCount > 0) {
+                                val metaParts = mutableListOf<String>()
+                                metaParts.add(if (isTwMarket) "樣本 ${quote.backtestSampleCount}" else "N=${quote.backtestSampleCount}")
+                                val rr = quote.backtestPayoffRatio
+                                if (rr != null) {
+                                    val rrStr = if (rr >= 9.95f) ">9.9" else (((rr * 10f).toInt()) / 10.0).toString()
+                                    metaParts.add(if (isTwMarket) "盈虧比 $rrStr" else "R/R $rrStr")
+                                }
+                                val worst = quote.backtestMaxDrawdown
+                                if (worst != null && worst < -0.0005f && (rr == null || isLandscape)) {
+                                    val worstPct = ((abs(worst) * 100 * 10).toInt()) / 10.0
+                                    metaParts.add(if (isTwMarket) "最差 -$worstPct%" else "Worst -$worstPct%")
+                                }
+                                val confText = when (quote.backtestConfidence) {
+                                    BacktestConfidence.HIGH -> if (isTwMarket) "信心高" else "High"
+                                    BacktestConfidence.MEDIUM -> if (isTwMarket) "信心中" else "Med"
+                                    BacktestConfidence.LOW -> if (isTwMarket) "信心低" else "Low"
+                                    BacktestConfidence.NONE -> ""
+                                }
+                                val confColor = when (quote.backtestConfidence) {
+                                    BacktestConfidence.HIGH -> Color(0xFF1565C0)
+                                    BacktestConfidence.MEDIUM -> Color(0xFFEF6C00)
+                                    BacktestConfidence.LOW, BacktestConfidence.NONE -> Color.Gray
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = metaParts.joinToString(" · "),
+                                        fontSize = 10.sp,
+                                        color = Color.Gray,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (confText.isNotEmpty()) {
+                                        Text(
+                                            text = "· $confText",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = confColor,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else {
                         Text(

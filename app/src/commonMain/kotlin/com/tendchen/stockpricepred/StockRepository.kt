@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.round
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
@@ -427,8 +429,159 @@ class StockRepository(private val api: StockApi = StockApi()) {
     data class BacktestResult(
         val probability: Float,
         val returnRate: Float,
-        val hasData: Boolean = true
+        val hasData: Boolean = true,
+        val sampleCount: Int = 0,
+        val payoffRatio: Float? = null,
+        val maxDrawdown: Float? = null,
+        val confidence: BacktestConfidence = BacktestConfidence.NONE
     )
+
+    private data class WeightedReturnSample(
+        val returnRate: Double,
+        val weight: Double = 1.0
+    )
+
+    private fun summarizeWeightedSamples(
+        samples: List<WeightedReturnSample>,
+        applyBayesianPrior: Boolean = false,
+        priorPseudoCount: Double = 2.0
+    ): BacktestResult {
+        if (samples.isEmpty()) {
+            return BacktestResult(0.5f, 0.0f, hasData = false)
+        }
+        var totalWeight = 0.0
+        var totalWeightSq = 0.0
+        var winWeight = 0.0
+        var weightedReturnSum = 0.0
+        var gainWeight = 0.0
+        var gainSum = 0.0
+        var lossWeight = 0.0
+        var lossSum = 0.0
+        var worstReturn = 0.0
+
+        for (s in samples) {
+            val w = s.weight.coerceAtLeast(1e-9)
+            val r = s.returnRate
+            totalWeight += w
+            totalWeightSq += w * w
+            weightedReturnSum += r * w
+            if (r >= 0.0) {
+                winWeight += w
+                gainWeight += w
+                gainSum += r * w
+            } else {
+                lossWeight += w
+                lossSum += (-r) * w
+                if (r < worstReturn) worstReturn = r
+            }
+        }
+        if (totalWeight <= 0.0) {
+            return BacktestResult(0.5f, 0.0f, hasData = false)
+        }
+
+        val rawProb = (winWeight / totalWeight).coerceIn(0.0, 1.0)
+        val effectiveN = if (totalWeightSq > 0.0) (totalWeight * totalWeight) / totalWeightSq else samples.size.toDouble()
+        val finalProb = if (applyBayesianPrior && priorPseudoCount > 0.0) {
+            ((rawProb * effectiveN + 0.5 * priorPseudoCount) / (effectiveN + priorPseudoCount)).coerceIn(0.0, 1.0)
+        } else {
+            rawProb
+        }
+        val expectedReturn = weightedReturnSum / totalWeight
+        val avgGain = if (gainWeight > 0.0) gainSum / gainWeight else 0.0
+        val avgLoss = if (lossWeight > 0.0) lossSum / lossWeight else 0.0
+        val payoffRatio = if (avgLoss > 1e-6 && avgGain > 0.0) {
+            (avgGain / avgLoss).toFloat().coerceAtMost(9.99f)
+        } else {
+            null
+        }
+        val maxDd = if (worstReturn < 0.0) worstReturn.toFloat() else null
+        val confidence = when {
+            samples.size >= 15 -> BacktestConfidence.HIGH
+            samples.size >= 6 -> BacktestConfidence.MEDIUM
+            else -> BacktestConfidence.LOW
+        }
+
+        return BacktestResult(
+            probability = finalProb.toFloat(),
+            returnRate = expectedReturn.toFloat(),
+            hasData = true,
+            sampleCount = samples.size,
+            payoffRatio = payoffRatio,
+            maxDrawdown = maxDd,
+            confidence = confidence
+        )
+    }
+
+    private fun withLiveClose(closes: List<Double>, currentPrice: Double): List<Double> {
+        if (closes.isEmpty() || !currentPrice.isFinite() || currentPrice <= 0.0) return closes
+        if (abs(closes.last() - currentPrice) <= 1e-4) return closes
+        return closes.toMutableList().apply { this[lastIndex] = currentPrice }
+    }
+
+    private fun computeSimpleMa(period: Int, data: List<Double>): DoubleArray {
+        val result = DoubleArray(data.size)
+        var sum = 0.0
+        for (i in data.indices) {
+            sum += data[i]
+            if (i >= period) sum -= data[i - period]
+            result[i] = if (i >= period - 1) sum / period else sum / (i + 1)
+        }
+        return result
+    }
+
+    private fun computeRsi14Series(closes: List<Double>): DoubleArray {
+        val n = closes.size
+        val rsi = DoubleArray(n) { Double.NaN }
+        if (n <= 14) return rsi
+        var gainSum = 0.0
+        var lossSum = 0.0
+        for (i in 1..14) {
+            val diff = closes[i] - closes[i - 1]
+            if (diff >= 0.0) gainSum += diff else lossSum += -diff
+        }
+        var avgGain = gainSum / 14.0
+        var avgLoss = lossSum / 14.0
+        rsi[14] = if (avgLoss == 0.0) 100.0 else 100.0 - (100.0 / (1.0 + avgGain / avgLoss))
+        for (i in 15 until n) {
+            val diff = closes[i] - closes[i - 1]
+            val gain = if (diff > 0.0) diff else 0.0
+            val loss = if (diff < 0.0) -diff else 0.0
+            avgGain = (avgGain * 13.0 + gain) / 14.0
+            avgLoss = (avgLoss * 13.0 + loss) / 14.0
+            rsi[i] = if (avgLoss == 0.0) 100.0 else 100.0 - (100.0 / (1.0 + avgGain / avgLoss))
+        }
+        return rsi
+    }
+
+    private fun computeKd9Series(
+        highs: List<Double>,
+        lows: List<Double>,
+        closes: List<Double>
+    ): Pair<DoubleArray, DoubleArray> {
+        val n = minOf(highs.size, lows.size, closes.size)
+        val kArr = DoubleArray(n) { Double.NaN }
+        val dArr = DoubleArray(n) { Double.NaN }
+        if (n < 9) return kArr to dArr
+        var prevK = 50.0
+        var prevD = 50.0
+        for (i in 8 until n) {
+            var hi = highs[i]
+            var lo = lows[i]
+            for (j in (i - 8)..i) {
+                if (highs[j] > hi) hi = highs[j]
+                if (lows[j] < lo) lo = lows[j]
+            }
+            val span = hi - lo
+            val rsv = if (span > 1e-9) ((closes[i] - lo) / span * 100.0).coerceIn(0.0, 100.0) else 50.0
+            val k = prevK * (2.0 / 3.0) + rsv * (1.0 / 3.0)
+            val d = prevD * (2.0 / 3.0) + k * (1.0 / 3.0)
+            kArr[i] = k
+            dArr[i] = d
+            prevK = k
+            prevD = d
+        }
+        return kArr to dArr
+    }
 
     internal fun calculateRangeBacktest(
         currentPrice: Double,
@@ -440,46 +593,73 @@ class StockRepository(private val api: StockApi = StockApi()) {
         filterByMaTrend: Boolean = true
     ): BacktestResult {
         val n = minOf(highs.size, lows.size, closes.size)
-        if (n == 0 || n <= forecastDays) {
+        if (n == 0 || n <= forecastDays || currentPrice <= 0.0) {
             return BacktestResult(0.5f, 0.0f, false)
         }
 
+        val effectiveCloses = withLiveClose(closes.take(n), currentPrice)
         val windowStart = (n - historyDays).coerceAtLeast(0)
         val windowHighs = highs.subList(windowStart, n)
         val windowLows = lows.subList(windowStart, n)
-        val windowCloses = closes.subList(windowStart, n)
+        val windowCloses = effectiveCloses.subList(windowStart, n)
 
         val minLow = windowLows.minOrNull() ?: currentPrice
         val maxHigh = windowHighs.maxOrNull() ?: currentPrice
-
-        if (currentPrice < minLow) {
-            val totalChangeSum = if (windowCloses.size > 1) windowCloses.zipWithNext { a, b -> b - a }.sum() else 0.0
-            val totalDays = windowCloses.size.toFloat()
-            val expectedReturn = if (totalDays > 0 && currentPrice > 0.0) {
-                ((totalChangeSum * forecastDays.toFloat()) / (totalDays * currentPrice)).toFloat()
-            } else {
-                0.0f
-            }
-            return BacktestResult(0.0f, expectedReturn, true)
-        }
-
-        if (currentPrice > maxHigh) {
-            val totalChangeSum = if (windowCloses.size > 1) windowCloses.zipWithNext { a, b -> b - a }.sum() else 0.0
-            val totalDays = windowCloses.size.toFloat()
-            val expectedReturn = if (totalDays > 0 && currentPrice > 0.0) {
-                ((totalChangeSum * forecastDays.toFloat()) / (totalDays * currentPrice)).toFloat()
-            } else {
-                0.0f
-            }
-            return BacktestResult(1.0f, expectedReturn, true)
-        }
-
-        var upCount = 0
-        var downCount = 0
-        var upAmount = 0.0
-        var downAmount = 0.0
-
         val searchEnd = n - forecastDays
+
+        // Breakout above window high: backtest historical rolling-high breakouts instead of hardcoding 100%
+        if (currentPrice > maxHigh) {
+            val lookback = minOf(20, maxOf(5, (searchEnd - windowStart) / 3))
+            val breakoutSamples = mutableListOf<WeightedReturnSample>()
+            for (i in maxOf(windowStart + 1, lookback) until searchEnd) {
+                val prevStart = maxOf(windowStart, i - lookback)
+                var prevMax = Double.NEGATIVE_INFINITY
+                for (j in prevStart until i) {
+                    if (highs[j] > prevMax) prevMax = highs[j]
+                }
+                if (highs[i] >= prevMax && effectiveCloses[i] > 0.0) {
+                    val ret = (effectiveCloses[i + forecastDays] - effectiveCloses[i]) / effectiveCloses[i]
+                    breakoutSamples.add(WeightedReturnSample(ret))
+                }
+            }
+            if (breakoutSamples.isNotEmpty()) {
+                return summarizeWeightedSamples(breakoutSamples)
+            }
+            val totalChangeSum = if (windowCloses.size > 1) windowCloses.zipWithNext { a, b -> b - a }.sum() else 0.0
+            val totalDays = windowCloses.size.toFloat()
+            val expectedReturn = if (totalDays > 0 && currentPrice > 0.0) {
+                ((totalChangeSum * forecastDays.toFloat()) / (totalDays * currentPrice)).toFloat()
+            } else 0.0f
+            return BacktestResult(1.0f, expectedReturn, hasData = true, sampleCount = 0, confidence = BacktestConfidence.LOW)
+        }
+
+        // Breakdown below window low: backtest historical rolling-low breakdowns instead of hardcoding 0%
+        if (currentPrice < minLow) {
+            val lookback = minOf(20, maxOf(5, (searchEnd - windowStart) / 3))
+            val breakdownSamples = mutableListOf<WeightedReturnSample>()
+            for (i in maxOf(windowStart + 1, lookback) until searchEnd) {
+                val prevStart = maxOf(windowStart, i - lookback)
+                var prevMin = Double.POSITIVE_INFINITY
+                for (j in prevStart until i) {
+                    if (lows[j] < prevMin) prevMin = lows[j]
+                }
+                if (lows[i] <= prevMin && effectiveCloses[i] > 0.0) {
+                    val ret = (effectiveCloses[i + forecastDays] - effectiveCloses[i]) / effectiveCloses[i]
+                    breakdownSamples.add(WeightedReturnSample(ret))
+                }
+            }
+            if (breakdownSamples.isNotEmpty()) {
+                return summarizeWeightedSamples(breakdownSamples)
+            }
+            val totalChangeSum = if (windowCloses.size > 1) windowCloses.zipWithNext { a, b -> b - a }.sum() else 0.0
+            val totalDays = windowCloses.size.toFloat()
+            val expectedReturn = if (totalDays > 0 && currentPrice > 0.0) {
+                ((totalChangeSum * forecastDays.toFloat()) / (totalDays * currentPrice)).toFloat()
+            } else 0.0f
+            return BacktestResult(0.0f, expectedReturn, hasData = true, sampleCount = 0, confidence = BacktestConfidence.LOW)
+        }
+
+        val samples = mutableListOf<WeightedReturnSample>()
 
         if (!filterByMaTrend) {
             // 策略 1：原始歷史股價回溯預測（不限均線斜率方向）
@@ -487,14 +667,8 @@ class StockRepository(private val api: StockApi = StockApi()) {
                 val low = lows[i]
                 val high = highs[i]
                 if (currentPrice in low..high) {
-                    val futureClose = closes[i + forecastDays]
-                    if (futureClose >= currentPrice) {
-                        upCount++
-                        upAmount += (futureClose - currentPrice)
-                    } else {
-                        downCount++
-                        downAmount += (currentPrice - futureClose)
-                    }
+                    val futureClose = effectiveCloses[i + forecastDays]
+                    samples.add(WeightedReturnSample((futureClose - currentPrice) / currentPrice))
                 }
             }
         } else {
@@ -504,16 +678,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
                 return BacktestResult(0.5f, 0.0f, false)
             }
 
-            val ma = DoubleArray(n)
-            var sum = 0.0
-            for (i in 0 until n) {
-                sum += closes[i]
-                if (i >= maPeriod) {
-                    sum -= closes[i - maPeriod]
-                }
-                ma[i] = if (i >= maPeriod - 1) sum / maPeriod else closes[i]
-            }
-
+            val ma = computeSimpleMa(maPeriod, effectiveCloses)
             val flatThreshold = 0.01 // ±1% 漲跌內視為平盤（斜率接近 0）
             val isCurrentUptrend = (ma[n - 1] - ma[n - 2]) >= 0.0
 
@@ -524,52 +689,33 @@ class StockRepository(private val api: StockApi = StockApi()) {
                 val prevMa = ma[i - 1]
                 val daySlopeRate = if (prevMa > 0.0) (ma[i] - prevMa) / prevMa else 0.0
                 val isTrendMatched = if (isCurrentUptrend) {
-                    // 目前漲勢 (斜率 >= 0)：納入歷史漲勢 (> 0) 與平盤 ([-1%, +1%])
                     daySlopeRate >= -flatThreshold
                 } else {
-                    // 目前跌勢 (斜率 < 0)：納入歷史跌勢 (< 0) 與平盤 ([-1%, +1%])
                     daySlopeRate <= flatThreshold
                 }
                 if (currentPrice in low..high && isTrendMatched) {
-                    val futureClose = closes[i + forecastDays]
-                    if (futureClose >= currentPrice) {
-                        upCount++
-                        upAmount += (futureClose - currentPrice)
-                    } else {
-                        downCount++
-                        downAmount += (currentPrice - futureClose)
-                    }
+                    val futureClose = effectiveCloses[i + forecastDays]
+                    samples.add(WeightedReturnSample((futureClose - currentPrice) / currentPrice))
                 }
             }
         }
 
-        val totalCount = upCount + downCount
-        if (totalCount == 0) {
-            return BacktestResult(0.5f, 0.0f, false)
-        }
-
-        val probability = upCount.toFloat() / totalCount
-        val returnRate = if (currentPrice > 0.0) {
-            ((upAmount - downAmount) / (totalCount * currentPrice)).toFloat()
-        } else {
-            0.0f
-        }
-
-        return BacktestResult(probability, returnRate, true)
+        return summarizeWeightedSamples(samples)
     }
 
-    private fun calculateBollingerBacktest(
+    internal fun calculateBollingerBacktest(
         currentPrice: Double,
         closes: List<Double>,
         historyDays: Int,
         forecastDays: Int
     ): BacktestResult {
         val n = closes.size
-        if (n < 22 || n <= forecastDays) {
+        if (n < 22 || n <= forecastDays || currentPrice <= 0.0) {
             return BacktestResult(0.5f, 0.0f, false)
         }
 
-        val recentCloses = closes.takeLast(20)
+        val effectiveCloses = withLiveClose(closes, currentPrice)
+        val recentCloses = effectiveCloses.takeLast(20)
         val recentMid = recentCloses.average()
         val recentVariance = recentCloses.map { (it - recentMid) * (it - recentMid) }.average()
         val recentStdDev = sqrt(recentVariance)
@@ -585,20 +731,17 @@ class StockRepository(private val api: StockApi = StockApi()) {
 
         val startIndex = (n - historyDays).coerceAtLeast(20)
         val endIndex = n - forecastDays
-
-        var upCount = 0
-        var downCount = 0
-        var upAmount = 0.0
-        var downAmount = 0.0
+        val samples = mutableListOf<WeightedReturnSample>()
 
         for (i in startIndex until endIndex) {
-            val window = closes.subList(i - 19, i + 1)
+            val window = effectiveCloses.subList(i - 19, i + 1)
             val mid = window.average()
             val variance = window.map { (it - mid) * (it - mid) }.average()
             val stdDev = sqrt(variance)
             val upper = mid + 2.0 * stdDev
             val lower = mid - 2.0 * stdDev
-            val p = closes[i]
+            val p = effectiveCloses[i]
+            if (p <= 0.0) continue
 
             val zone = when {
                 p > upper -> 1
@@ -608,33 +751,15 @@ class StockRepository(private val api: StockApi = StockApi()) {
             }
 
             if (zone == currentZone) {
-                val futureClose = closes[i + forecastDays]
-                if (futureClose >= p) {
-                    upCount++
-                    upAmount += (futureClose - p)
-                } else {
-                    downCount++
-                    downAmount += (p - futureClose)
-                }
+                val futureClose = effectiveCloses[i + forecastDays]
+                samples.add(WeightedReturnSample((futureClose - p) / p))
             }
         }
 
-        val totalCount = upCount + downCount
-        if (totalCount == 0) {
-            return BacktestResult(0.5f, 0.0f, false)
-        }
-
-        val probability = upCount.toFloat() / totalCount
-        val returnRate = if (currentPrice > 0.0) {
-            ((upAmount - downAmount) / (totalCount * currentPrice)).toFloat()
-        } else {
-            0.0f
-        }
-
-        return BacktestResult(probability, returnRate, true)
+        return summarizeWeightedSamples(samples)
     }
 
-    private fun isSlopeDirectionMatched(isCurrentUptrend: Boolean, ma: List<Double>, index: Int, flatThreshold: Double = 0.01): Boolean {
+    private fun isSlopeDirectionMatched(isCurrentUptrend: Boolean, ma: DoubleArray, index: Int, flatThreshold: Double = 0.01): Boolean {
         val prevMa = ma[index - 1]
         val daySlopeRate = if (prevMa > 0.0) (ma[index] - prevMa) / prevMa else 0.0
         return if (isCurrentUptrend) {
@@ -651,26 +776,14 @@ class StockRepository(private val api: StockApi = StockApi()) {
         forecastDays: Int
     ): BacktestResult {
         val n = closes.size
-        if (n < 21 || n <= forecastDays) {
+        if (n < 21 || n <= forecastDays || currentPrice <= 0.0) {
             return BacktestResult(0.5f, 0.0f, false)
         }
 
-        fun computeMA(period: Int, data: List<Double>): List<Double> {
-            val result = MutableList(data.size) { 0.0 }
-            var sum = 0.0
-            for (i in data.indices) {
-                sum += data[i]
-                if (i >= period) {
-                    sum -= data[i - period]
-                }
-                result[i] = if (i >= period - 1) sum / period else data[i]
-            }
-            return result
-        }
-
-        val maDaily = computeMA(1, closes)
-        val maWeekly = computeMA(5, closes)
-        val maMonthly = computeMA(20, closes)
+        val effectiveCloses = withLiveClose(closes, currentPrice)
+        val maDaily = computeSimpleMa(1, effectiveCloses)
+        val maWeekly = computeSimpleMa(5, effectiveCloses)
+        val maMonthly = computeSimpleMa(20, effectiveCloses)
 
         fun getAlignmentAt(i: Int): Int {
             if (i < 20) return -1
@@ -697,11 +810,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
 
         val startIndex = (n - historyDays).coerceAtLeast(20)
         val endIndex = n - forecastDays
-
-        var upCount = 0
-        var downCount = 0
-        var upAmount = 0.0
-        var downAmount = 0.0
+        val samples = mutableListOf<WeightedReturnSample>()
 
         for (i in startIndex until endIndex) {
             val isMatched = getAlignmentAt(i) == currentAlignment &&
@@ -710,31 +819,14 @@ class StockRepository(private val api: StockApi = StockApi()) {
                 isSlopeDirectionMatched(currentMUp, maMonthly, i)
 
             if (isMatched) {
-                val p = closes[i]
-                val futureClose = closes[i + forecastDays]
-                if (futureClose >= p) {
-                    upCount++
-                    upAmount += (futureClose - p)
-                } else {
-                    downCount++
-                    downAmount += (p - futureClose)
-                }
+                val p = effectiveCloses[i]
+                if (p <= 0.0) continue
+                val futureClose = effectiveCloses[i + forecastDays]
+                samples.add(WeightedReturnSample((futureClose - p) / p))
             }
         }
 
-        val totalCount = upCount + downCount
-        if (totalCount == 0) {
-            return BacktestResult(0.5f, 0.0f, false)
-        }
-
-        val probability = upCount.toFloat() / totalCount
-        val returnRate = if (currentPrice > 0.0) {
-            ((upAmount - downAmount) / (totalCount * currentPrice)).toFloat()
-        } else {
-            0.0f
-        }
-
-        return BacktestResult(probability, returnRate, true)
+        return summarizeWeightedSamples(samples)
     }
 
     internal fun calculateAlignmentBacktest(
@@ -744,27 +836,17 @@ class StockRepository(private val api: StockApi = StockApi()) {
         forecastDays: Int
     ): BacktestResult {
         val n = closes.size
-        if (n < 20 || n <= forecastDays) {
+        if (n < 20 || n <= forecastDays || currentPrice <= 0.0) {
             return BacktestResult(0.5f, 0.0f, false)
         }
 
-        fun computeMA(period: Int, data: List<Double>): List<Double> {
-            val result = MutableList(data.size) { 0.0 }
-            var sum = 0.0
-            for (i in data.indices) {
-                sum += data[i]
-                if (i >= period) sum -= data[i - period]
-                result[i] = if (i >= period - 1) sum / period else data[i]
-            }
-            return result
-        }
-
-        val maDaily = computeMA(1, closes)
-        val maWeekly = computeMA(5, closes)
-        val maMonthly = computeMA(20, closes)
+        val effectiveCloses = withLiveClose(closes, currentPrice)
+        val maDaily = computeSimpleMa(1, effectiveCloses)
+        val maWeekly = computeSimpleMa(5, effectiveCloses)
+        val maMonthly = computeSimpleMa(20, effectiveCloses)
 
         fun getAlignmentAt(i: Int): Int {
-            if (i < 19 || i >= closes.size) return -1
+            if (i < 19 || i >= effectiveCloses.size) return -1
             val d = maDaily[i]
             val w = maWeekly[i]
             val m = maMonthly[i]
@@ -783,37 +865,18 @@ class StockRepository(private val api: StockApi = StockApi()) {
 
         val startIndex = (n - historyDays).coerceAtLeast(19)
         val endIndex = n - forecastDays
-
-        var upCount = 0
-        var downCount = 0
-        var upAmount = 0.0
-        var downAmount = 0.0
+        val samples = mutableListOf<WeightedReturnSample>()
 
         for (i in startIndex until endIndex) {
             if (getAlignmentAt(i) == currentState) {
-                val p = closes[i]
-                val futureClose = closes[i + forecastDays]
-                if (futureClose >= p) {
-                    upCount++
-                    upAmount += (futureClose - p)
-                } else {
-                    downCount++
-                    downAmount += (p - futureClose)
-                }
+                val p = effectiveCloses[i]
+                if (p <= 0.0) continue
+                val futureClose = effectiveCloses[i + forecastDays]
+                samples.add(WeightedReturnSample((futureClose - p) / p))
             }
         }
 
-        val totalCount = upCount + downCount
-        if (totalCount == 0) return BacktestResult(0.5f, 0.0f, false)
-
-        val probability = upCount.toFloat() / totalCount
-        val returnRate = if (currentPrice > 0.0) {
-            ((upAmount - downAmount) / (totalCount * currentPrice)).toFloat()
-        } else {
-            0.0f
-        }
-
-        return BacktestResult(probability, returnRate, true)
+        return summarizeWeightedSamples(samples)
     }
 
     internal fun calculateSlopeBacktest(
@@ -823,24 +886,14 @@ class StockRepository(private val api: StockApi = StockApi()) {
         forecastDays: Int
     ): BacktestResult {
         val n = closes.size
-        if (n < 21 || n <= forecastDays) {
+        if (n < 21 || n <= forecastDays || currentPrice <= 0.0) {
             return BacktestResult(0.5f, 0.0f, false)
         }
 
-        fun computeMA(period: Int, data: List<Double>): List<Double> {
-            val result = MutableList(data.size) { 0.0 }
-            var sum = 0.0
-            for (i in data.indices) {
-                sum += data[i]
-                if (i >= period) sum -= data[i - period]
-                result[i] = if (i >= period - 1) sum / period else data[i]
-            }
-            return result
-        }
-
-        val maDaily = computeMA(1, closes)
-        val maWeekly = computeMA(5, closes)
-        val maMonthly = computeMA(20, closes)
+        val effectiveCloses = withLiveClose(closes, currentPrice)
+        val maDaily = computeSimpleMa(1, effectiveCloses)
+        val maWeekly = computeSimpleMa(5, effectiveCloses)
+        val maMonthly = computeSimpleMa(20, effectiveCloses)
 
         val currentDUp = (maDaily[n - 1] - maDaily[n - 2]) >= 0.0
         val currentWUp = (maWeekly[n - 1] - maWeekly[n - 2]) >= 0.0
@@ -848,11 +901,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
 
         val startIndex = (n - historyDays).coerceAtLeast(20)
         val endIndex = n - forecastDays
-
-        var upCount = 0
-        var downCount = 0
-        var upAmount = 0.0
-        var downAmount = 0.0
+        val samples = mutableListOf<WeightedReturnSample>()
 
         for (i in startIndex until endIndex) {
             val isMatched = isSlopeDirectionMatched(currentDUp, maDaily, i) &&
@@ -860,29 +909,355 @@ class StockRepository(private val api: StockApi = StockApi()) {
                 isSlopeDirectionMatched(currentMUp, maMonthly, i)
 
             if (isMatched) {
-                val p = closes[i]
-                val futureClose = closes[i + forecastDays]
-                if (futureClose >= p) {
-                    upCount++
-                    upAmount += (futureClose - p)
-                } else {
-                    downCount++
-                    downAmount += (p - futureClose)
-                }
+                val p = effectiveCloses[i]
+                if (p <= 0.0) continue
+                val futureClose = effectiveCloses[i + forecastDays]
+                samples.add(WeightedReturnSample((futureClose - p) / p))
             }
         }
 
-        val totalCount = upCount + downCount
-        if (totalCount == 0) return BacktestResult(0.5f, 0.0f, false)
+        return summarizeWeightedSamples(samples)
+    }
 
-        val probability = upCount.toFloat() / totalCount
-        val returnRate = if (currentPrice > 0.0) {
-            ((upAmount - downAmount) / (totalCount * currentPrice)).toFloat()
-        } else {
-            0.0f
+    /**
+     * 策略 6：形態相似 K 線回測 (KNN Pattern Matching)
+     * 將近 5 日報酬序列（依 20 日波動度標準化）、5MA/20MA 乖離率、RSI14 與量能比組合成多維特徵向量，
+     * 找出歷史中最相似的前 K 段走勢，依相似度與時間衰減加權計算勝率、期望報酬與盈虧比。
+     */
+    internal fun calculateKnnPatternBacktest(
+        currentPrice: Double,
+        closes: List<Double>,
+        volumes: List<Double>,
+        historyDays: Int,
+        forecastDays: Int
+    ): BacktestResult {
+        val n = closes.size
+        if (n < 25 || n <= forecastDays || currentPrice <= 0.0) {
+            return BacktestResult(0.5f, 0.0f, false)
         }
 
-        return BacktestResult(probability, returnRate, true)
+        val effectiveCloses = withLiveClose(closes, currentPrice)
+        val ma5 = computeSimpleMa(5, effectiveCloses)
+        val ma20 = computeSimpleMa(20, effectiveCloses)
+        val rsi14 = computeRsi14Series(effectiveCloses)
+
+        val dailyReturns = DoubleArray(n) { 0.0 }
+        for (i in 1 until n) {
+            val prev = effectiveCloses[i - 1]
+            dailyReturns[i] = if (prev > 0.0) (effectiveCloses[i] - prev) / prev else 0.0
+        }
+
+        val vol20 = DoubleArray(n) { 0.015 }
+        for (i in 20 until n) {
+            var mean = 0.0
+            for (j in (i - 19)..i) mean += dailyReturns[j]
+            mean /= 20.0
+            var varSum = 0.0
+            for (j in (i - 19)..i) {
+                val d = dailyReturns[j] - mean
+                varSum += d * d
+            }
+            vol20[i] = sqrt(varSum / 20.0).coerceAtLeast(0.005)
+        }
+
+        val hasVolumes = volumes.size >= n && volumes.any { it > 0.0 }
+        val avgVol5 = DoubleArray(n) { 0.0 }
+        if (hasVolumes) {
+            var vSum = 0.0
+            for (i in 0 until n) {
+                val v = volumes[i].coerceAtLeast(0.0)
+                vSum += v
+                if (i >= 5) vSum -= volumes[i - 5].coerceAtLeast(0.0)
+                avgVol5[i] = if (i >= 4) vSum / 5.0 else vSum / (i + 1)
+            }
+        }
+
+        fun buildFeatureVector(i: Int): DoubleArray {
+            val scale = vol20[i]
+            val f = DoubleArray(9)
+            // 5-day volatility-normalized return shape
+            for (k in 0 until 5) {
+                f[k] = (dailyReturns[i - 4 + k] / scale).coerceIn(-3.5, 3.5)
+            }
+            // 5MA & 20MA bias scaled by volatility
+            val c = effectiveCloses[i]
+            f[5] = if (ma5[i] > 0.0) ((c - ma5[i]) / ma5[i] / scale).coerceIn(-3.5, 3.5) else 0.0
+            f[6] = if (ma20[i] > 0.0) ((c - ma20[i]) / ma20[i] / (scale * 2.0)).coerceIn(-3.5, 3.5) else 0.0
+            // RSI14 normalized
+            val r = rsi14[i]
+            f[7] = if (r.isFinite()) ((r - 50.0) / 25.0).coerceIn(-2.0, 2.0) else 0.0
+            // Relative log-volume ratio (down-weighted slightly vs price shape)
+            f[8] = if (hasVolumes && avgVol5[i] > 0.0 && volumes[i] > 0.0) {
+                (ln(volumes[i] / avgVol5[i]) * 0.7).coerceIn(-1.5, 1.5)
+            } else {
+                0.0
+            }
+            return f
+        }
+
+        val targetVec = buildFeatureVector(n - 1)
+        val startIndex = (n - historyDays).coerceAtLeast(20)
+        val endIndex = n - forecastDays
+        if (startIndex >= endIndex) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        data class Neighbor(val index: Int, val dist: Double, val forwardReturn: Double)
+
+        val candidates = ArrayList<Neighbor>(endIndex - startIndex)
+        for (i in startIndex until endIndex) {
+            val p = effectiveCloses[i]
+            if (p <= 0.0) continue
+            val vec = buildFeatureVector(i)
+            var sqSum = 0.0
+            for (d in 0 until 9) {
+                val diff = targetVec[d] - vec[d]
+                sqSum += diff * diff
+            }
+            val dist = sqrt(sqSum)
+            val fwdRet = (effectiveCloses[i + forecastDays] - p) / p
+            candidates.add(Neighbor(i, dist, fwdRet))
+        }
+        if (candidates.isEmpty()) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        candidates.sortBy { it.dist }
+        val targetK = minOf(25, maxOf(8, candidates.size / 4)).coerceAtMost(candidates.size)
+
+        // De-cluster adjacent days (keep >= 2 trading days apart when enough candidates exist)
+        val selected = ArrayList<Neighbor>(targetK)
+        for (cand in candidates) {
+            if (selected.none { abs(it.index - cand.index) < 2 }) {
+                selected.add(cand)
+                if (selected.size >= targetK) break
+            }
+        }
+        if (selected.size < minOf(5, candidates.size)) {
+            selected.clear()
+            selected.addAll(candidates.take(targetK))
+        }
+
+        val samples = selected.map { nb ->
+            val age = (n - 1 - nb.index).coerceAtLeast(1)
+            val simWeight = exp(-nb.dist * 0.55)
+            val recencyWeight = exp(-age / 250.0)
+            WeightedReturnSample(
+                returnRate = nb.forwardReturn,
+                weight = (simWeight * recencyWeight).coerceAtLeast(1e-4)
+            )
+        }
+
+        return summarizeWeightedSamples(samples, applyBayesianPrior = true, priorPseudoCount = 2.0)
+    }
+
+    /**
+     * 策略 7：量價動能複合策略 (RSI14 / KD9 ＋ 成交量比 ＋ 20MA 趨勢)
+     * 綜合股價相對 20MA 趨勢、RSI/KD 超買超賣位階與相對 5 日均量（量增／平量／量縮），
+     * 統計歷史相同量價狀態之後續表現。
+     */
+    internal fun calculateVolumeMomentumBacktest(
+        currentPrice: Double,
+        highs: List<Double>,
+        lows: List<Double>,
+        closes: List<Double>,
+        volumes: List<Double>,
+        historyDays: Int,
+        forecastDays: Int
+    ): BacktestResult {
+        val n = minOf(highs.size, lows.size, closes.size)
+        if (n < 22 || n <= forecastDays || currentPrice <= 0.0) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        val effectiveCloses = withLiveClose(closes.take(n), currentPrice)
+        val effectiveHighs = highs.take(n).toMutableList().apply {
+            if (currentPrice > this[lastIndex]) this[lastIndex] = currentPrice
+        }
+        val effectiveLows = lows.take(n).toMutableList().apply {
+            if (currentPrice < this[lastIndex]) this[lastIndex] = currentPrice
+        }
+
+        val ma20 = computeSimpleMa(20, effectiveCloses)
+        val rsi14 = computeRsi14Series(effectiveCloses)
+        val (k9, d9) = computeKd9Series(effectiveHighs, effectiveLows, effectiveCloses)
+
+        val hasVolumes = volumes.size >= n && volumes.any { it > 0.0 }
+        val avgVol5 = DoubleArray(n) { 0.0 }
+        if (hasVolumes) {
+            var vSum = 0.0
+            for (i in 0 until n) {
+                val v = volumes[i].coerceAtLeast(0.0)
+                vSum += v
+                if (i >= 5) vSum -= volumes[i - 5].coerceAtLeast(0.0)
+                avgVol5[i] = if (i >= 4) vSum / 5.0 else vSum / (i + 1)
+            }
+        }
+
+        fun trendState(i: Int): Int = if (effectiveCloses[i] >= ma20[i]) 1 else -1
+
+        fun momentumZone(i: Int): Int {
+            val r = rsi14[i]
+            val k = k9[i]
+            val d = d9[i]
+            val isOversold = (r.isFinite() && r <= 35.0) || (k.isFinite() && k <= 25.0)
+            val isOverbought = (r.isFinite() && r >= 65.0) || (k.isFinite() && k >= 75.0)
+            return when {
+                isOversold -> -2
+                isOverbought -> 2
+                k.isFinite() && d.isFinite() && k >= d -> 1
+                else -> -1
+            }
+        }
+
+        fun volumeZone(i: Int): Int {
+            if (!hasVolumes || avgVol5[i] <= 0.0 || volumes[i] <= 0.0) return 0
+            val ratio = volumes[i] / avgVol5[i]
+            return when {
+                ratio >= 1.25 -> 1   // 量增
+                ratio <= 0.80 -> -1  // 量縮
+                else -> 0            // 平量
+            }
+        }
+
+        val curTrend = trendState(n - 1)
+        val curMom = momentumZone(n - 1)
+        val curVol = volumeZone(n - 1)
+
+        val startIndex = (n - historyDays).coerceAtLeast(20)
+        val endIndex = n - forecastDays
+        if (startIndex >= endIndex) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        val exactSamples = mutableListOf<WeightedReturnSample>()
+        val relaxedVolSamples = mutableListOf<WeightedReturnSample>()
+        val broadSamples = mutableListOf<WeightedReturnSample>()
+
+        for (i in startIndex until endIndex) {
+            val p = effectiveCloses[i]
+            if (p <= 0.0) continue
+            val t = trendState(i)
+            val m = momentumZone(i)
+            val v = volumeZone(i)
+            val age = (n - 1 - i).coerceAtLeast(1)
+            val recencyW = exp(-age / 300.0)
+            val fwdRet = (effectiveCloses[i + forecastDays] - p) / p
+
+            if (t == curTrend && m == curMom && v == curVol) {
+                exactSamples.add(WeightedReturnSample(fwdRet, recencyW))
+            }
+            if (t == curTrend && m == curMom) {
+                val volMatchFactor = if (v == curVol) 1.0 else 0.55
+                relaxedVolSamples.add(WeightedReturnSample(fwdRet, recencyW * volMatchFactor))
+            }
+            // Broad fallback: same trend + same side of overbought/oversold/neutral
+            if (t == curTrend && (m * curMom > 0)) {
+                broadSamples.add(WeightedReturnSample(fwdRet, recencyW * 0.5))
+            }
+        }
+
+        val chosen = when {
+            exactSamples.size >= 5 -> exactSamples
+            relaxedVolSamples.size >= 4 -> relaxedVolSamples
+            broadSamples.isNotEmpty() -> broadSamples
+            else -> exactSamples
+        }
+
+        return summarizeWeightedSamples(chosen, applyBayesianPrior = true, priorPseudoCount = 2.0)
+    }
+
+    /**
+     * 策略 8：多策略綜合集成 (Multi-Factor Ensemble 共識模型)
+     * 結合「形態相似 KNN (35%)」、「量價動能 RSI/KD+量比 (25%)」、「布林通道位階 (20%)」、
+     * 「區間均線趨勢 (20%)」，依各模型樣本可靠度動態加權並評估多因子共識信心度。
+     */
+    internal fun calculateEnsembleBacktest(
+        currentPrice: Double,
+        highs: List<Double>,
+        lows: List<Double>,
+        closes: List<Double>,
+        volumes: List<Double>,
+        historyDays: Int,
+        forecastDays: Int
+    ): BacktestResult {
+        val knn = calculateKnnPatternBacktest(currentPrice, closes, volumes, historyDays, forecastDays)
+        val volMom = calculateVolumeMomentumBacktest(currentPrice, highs, lows, closes, volumes, historyDays, forecastDays)
+        val bollinger = calculateBollingerBacktest(currentPrice, closes, historyDays, forecastDays)
+        val rangeTrend = calculateRangeBacktest(currentPrice, highs, lows, closes, historyDays, forecastDays, filterByMaTrend = true)
+        val maAlign = calculateAlignmentBacktest(currentPrice, closes, historyDays, forecastDays)
+
+        // Use rangeTrend as 4th factor when it has samples; fall back to maAlign when price is near extremes
+        val trendFactor = if (rangeTrend.hasData && rangeTrend.sampleCount >= 3) rangeTrend else maAlign
+
+        val weightedModels = listOf(
+            knn to 0.35,
+            volMom to 0.25,
+            bollinger to 0.20,
+            trendFactor to 0.20
+        ).filter { (res, _) -> res.hasData }
+
+        if (weightedModels.isEmpty()) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        var wSum = 0.0
+        var probSum = 0.0
+        var retSum = 0.0
+        var payoffWSum = 0.0
+        var payoffSum = 0.0
+        var worstDd: Float? = null
+        var totalSamples = 0
+        var bullishCount = 0
+        var bearishCount = 0
+
+        for ((res, baseW) in weightedModels) {
+            val effectiveN = res.sampleCount.coerceAtLeast(1)
+            val reliability = sqrt(minOf(effectiveN, 15).toDouble() / 15.0)
+            val w = baseW * reliability
+            wSum += w
+            probSum += res.probability.toDouble() * w
+            retSum += res.returnRate.toDouble() * w
+            totalSamples += res.sampleCount
+
+            if (res.payoffRatio != null) {
+                payoffWSum += w
+                payoffSum += res.payoffRatio.toDouble() * w
+            }
+            if (res.maxDrawdown != null) {
+                val cur = worstDd
+                worstDd = if (cur == null) res.maxDrawdown else minOf(cur, res.maxDrawdown)
+            }
+            if (res.probability >= 0.52f) bullishCount++
+            else if (res.probability <= 0.48f) bearishCount++
+        }
+
+        if (wSum <= 0.0) {
+            return BacktestResult(0.5f, 0.0f, false)
+        }
+
+        val combinedProb = (probSum / wSum).coerceIn(0.0, 1.0)
+        val combinedRet = retSum / wSum
+        val combinedPayoff = if (payoffWSum > 0.0) (payoffSum / payoffWSum).toFloat().coerceAtMost(9.99f) else null
+        val avgSamplesPerModel = (totalSamples.toDouble() / weightedModels.size).roundToLong().toInt()
+
+        val activeModelCount = weightedModels.size
+        val maxDirectionalAgreement = maxOf(bullishCount, bearishCount)
+        val confidence = when {
+            activeModelCount >= 3 && maxDirectionalAgreement == activeModelCount && avgSamplesPerModel >= 8 -> BacktestConfidence.HIGH
+            activeModelCount >= 3 && maxDirectionalAgreement >= activeModelCount - 1 && avgSamplesPerModel >= 5 -> BacktestConfidence.MEDIUM
+            else -> BacktestConfidence.LOW
+        }
+
+        return BacktestResult(
+            probability = combinedProb.toFloat(),
+            returnRate = combinedRet.toFloat(),
+            hasData = true,
+            sampleCount = avgSamplesPerModel.coerceAtLeast(1),
+            payoffRatio = combinedPayoff,
+            maxDrawdown = worstDd,
+            confidence = confidence
+        )
     }
 
     private fun formatEpochMsToTime(epochMs: Long): String {
@@ -1216,6 +1591,7 @@ internal data class TwRealtimeQuote(
             0 -> historyDays + (if (forecastDays >= 20) 20 else 5)
             1 -> historyDays
             2, 3, 4, 5 -> historyDays + 20
+            6, 7, 8 -> historyDays + 25
             else -> historyDays
         }
         return when {
@@ -1387,6 +1763,7 @@ internal data class TwRealtimeQuote(
                         formatEpochMsToTime(postMarketTime * 1000)
                     } else null
 
+                    val historyVolumesDouble = filteredHistoryVolumes.map { it.toDouble() }
                     val backtest = when (strategy) {
                         0 -> calculateRangeBacktest(regPrice, filteredHistoryHighs, filteredHistoryLows, filteredHistoryCloses, historyDays, forecastDays, filterByMaTrend = true)
                         1 -> calculateRangeBacktest(regPrice, filteredHistoryHighs, filteredHistoryLows, filteredHistoryCloses, historyDays, forecastDays, filterByMaTrend = false)
@@ -1394,6 +1771,9 @@ internal data class TwRealtimeQuote(
                         3 -> calculateMaStateBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
                         4 -> calculateAlignmentBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
                         5 -> calculateSlopeBacktest(regPrice, filteredHistoryCloses, historyDays, forecastDays)
+                        6 -> calculateKnnPatternBacktest(regPrice, filteredHistoryCloses, historyVolumesDouble, historyDays, forecastDays)
+                        7 -> calculateVolumeMomentumBacktest(regPrice, filteredHistoryHighs, filteredHistoryLows, filteredHistoryCloses, historyVolumesDouble, historyDays, forecastDays)
+                        8 -> calculateEnsembleBacktest(regPrice, filteredHistoryHighs, filteredHistoryLows, filteredHistoryCloses, historyVolumesDouble, historyDays, forecastDays)
                         else -> calculateRangeBacktest(regPrice, filteredHistoryHighs, filteredHistoryLows, filteredHistoryCloses, historyDays, forecastDays, filterByMaTrend = true)
                     }
 
@@ -1415,7 +1795,11 @@ internal data class TwRealtimeQuote(
                         backtestProbability = backtest.probability,
                         backtestReturn = backtest.returnRate,
                         hasBacktestData = backtest.hasData,
-                        companyName = fetchedCompanyName
+                        companyName = fetchedCompanyName,
+                        backtestSampleCount = backtest.sampleCount,
+                        backtestPayoffRatio = backtest.payoffRatio,
+                        backtestMaxDrawdown = backtest.maxDrawdown,
+                        backtestConfidence = backtest.confidence
                     )
                     emit(quote)
                     hasEmittedValidQuote = true

@@ -1,5 +1,12 @@
 package com.tendchen.stockpricepred
 
+enum class BacktestConfidence {
+    NONE,
+    LOW,
+    MEDIUM,
+    HIGH
+}
+
 data class StockQuote(
     val currentPrice: Double,
     val change: Double,
@@ -18,7 +25,11 @@ data class StockQuote(
     val backtestProbability: Float,
     val backtestReturn: Float,
     val hasBacktestData: Boolean = true,
-    val companyName: String? = null
+    val companyName: String? = null,
+    val backtestSampleCount: Int = 0,
+    val backtestPayoffRatio: Float? = null,
+    val backtestMaxDrawdown: Float? = null,
+    val backtestConfidence: BacktestConfidence = BacktestConfidence.NONE
 )
 
 enum class TaiexDisplayMode(val code: Int, val shortLabel: String) {
