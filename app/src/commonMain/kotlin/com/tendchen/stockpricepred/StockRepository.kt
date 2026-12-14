@@ -310,28 +310,40 @@ class StockRepository(private val api: StockApi = StockApi()) {
         val queryLower = cleanQuery.lowercase()
 
         if (isTwMarket) {
-            val matched = cachedTwStocks.filter { stock ->
-                val substringMatch = stock.name.contains(cleanQuery, ignoreCase = true) ||
-                        stock.symbol.contains(cleanQuery, ignoreCase = true) ||
-                        stock.description.contains(cleanQuery, ignoreCase = true)
+            val rawUpper = cleanQuery.uppercase()
+            val bareQuery = rawUpper.removeSuffix(".TW").removeSuffix(".TWO")
+            val isNumericQuery = bareQuery.isNotEmpty() && bareQuery.all { it.isDigit() }
 
-                val charMatch = cleanQuery.all { char ->
-                    stock.name.contains(char, ignoreCase = true) ||
-                            stock.symbol.contains(char, ignoreCase = true) ||
-                            stock.description.contains(char, ignoreCase = true)
+            val scored = cachedTwStocks.mapNotNull { stock ->
+                val symUpper = stock.symbol.uppercase()
+                val bareSym = symUpper.removeSuffix(".TW").removeSuffix(".TWO")
+                val tier = when {
+                    symUpper == rawUpper ||
+                        (bareQuery.isNotEmpty() && bareSym == bareQuery) ||
+                        stock.name.equals(cleanQuery, ignoreCase = true) -> 0
+                    (bareQuery.isNotEmpty() && bareSym.startsWith(bareQuery)) ||
+                        stock.name.startsWith(cleanQuery, ignoreCase = true) -> 1
+                    (bareQuery.isNotEmpty() && bareSym.contains(bareQuery)) ||
+                        stock.name.contains(cleanQuery, ignoreCase = true) ||
+                        stock.description.contains(cleanQuery, ignoreCase = true) -> 2
+                    !isNumericQuery && (
+                        cleanQuery.all { char ->
+                            stock.name.contains(char, ignoreCase = true) ||
+                                stock.description.contains(char, ignoreCase = true)
+                        } || isFuzzyWordMatch(queryLower, stock.description)
+                    ) -> 3
+                    else -> null
                 }
+                tier?.let { Triple(it, bareSym, stock) }
+            }
+                .distinctBy { it.third.symbol.uppercase() }
+                .sortedWith(compareBy<Triple<Int, String, TwStockEntry>>({ it.first }, { it.second.length }, { it.second }))
 
-                val fuzzyMatch = isFuzzyWordMatch(queryLower, stock.description) ||
-                        isFuzzyWordMatch(queryLower, stock.symbol.removeSuffix(".TW").removeSuffix(".TWO"))
-
-                substringMatch || charMatch || fuzzyMatch
-            }.distinctBy { it.symbol.uppercase() }
-
-            return matched.take(15).map {
+            return scored.take(15).map { (_, _, stock) ->
                 YahooSearchQuote(
-                    symbol = it.symbol,
-                    shortname = it.name,
-                    longname = it.description,
+                    symbol = stock.symbol,
+                    shortname = stock.name,
+                    longname = stock.description,
                     exchDisp = "TW",
                     typeDisp = "Equity"
                 )

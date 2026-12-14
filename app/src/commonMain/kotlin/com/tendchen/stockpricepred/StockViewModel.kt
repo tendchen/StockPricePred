@@ -170,14 +170,9 @@ class StockViewModel {
         searchJob = viewModelScope.launch {
             val isTw = _market.value == "TW"
             val trimmed = query.trim()
-            val modifiedQuery = if (isTw && trimmed.all { it.isDigit() } && !trimmed.uppercase().endsWith(".TW") && !trimmed.uppercase().endsWith(".TWO")) {
-                "$trimmed.TW"
-            } else {
-                trimmed
-            }
 
-            // Show instant local results first (supports Chinese names & typo/fuzzy matching)
-            val localResults = repository.searchLocalSymbols(modifiedQuery, isTw)
+            // Show instant local results first (exact/prefix matches ranked first; supports Chinese names & fuzzy matching)
+            val localResults = repository.searchLocalSymbols(trimmed, isTw)
             if (localResults.isNotEmpty()) {
                 _searchResults.value = localResults
                 _isSearching.value = false
@@ -188,10 +183,11 @@ class StockViewModel {
             delay(300)
 
             val existingSymbols = localResults.map { it.symbol.uppercase() }.toSet()
-            val remoteQuery = if (!isTw && localResults.isNotEmpty() && trimmed.any { it.code > 127 }) {
-                localResults.first().symbol
-            } else {
-                modifiedQuery
+            val remoteQuery = when {
+                isTw && trimmed.all { it.isDigit() } && trimmed.length >= 4 &&
+                    !trimmed.uppercase().endsWith(".TW") && !trimmed.uppercase().endsWith(".TWO") -> "$trimmed.TW"
+                !isTw && localResults.isNotEmpty() && trimmed.any { it.code > 127 } -> localResults.first().symbol
+                else -> trimmed
             }
 
             val remoteResults = withTimeoutOrNull(5000) {
@@ -213,31 +209,39 @@ class StockViewModel {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return false
 
-        val existingFirst = _searchResults.value.firstOrNull()
-        if (existingFirst != null) {
-            addSymbol(existingFirst.symbol)
-            clearSearch()
-            return true
-        }
-
         searchJob?.cancel()
         val isTw = _market.value == "TW"
-        val modifiedQuery = if (isTw && trimmed.all { it.isDigit() } && !trimmed.uppercase().endsWith(".TW") && !trimmed.uppercase().endsWith(".TWO")) {
-            "$trimmed.TW"
-        } else {
-            trimmed
-        }
 
-        val localFirst = repository.searchLocalSymbols(modifiedQuery, isTw).firstOrNull()
+        val localFirst = repository.searchLocalSymbols(trimmed, isTw).firstOrNull()
         if (localFirst != null) {
             addSymbol(localFirst.symbol)
             clearSearch()
             return true
         }
 
+        val matchingExisting = _searchResults.value.firstOrNull { quote ->
+            val bareSym = quote.symbol.uppercase().removeSuffix(".TW").removeSuffix(".TWO")
+            val bareQuery = trimmed.uppercase().removeSuffix(".TW").removeSuffix(".TWO")
+            bareSym == bareQuery ||
+                quote.symbol.equals(trimmed, ignoreCase = true) ||
+                bareSym.startsWith(bareQuery) ||
+                quote.shortname?.contains(trimmed, ignoreCase = true) == true
+        }
+        if (matchingExisting != null) {
+            addSymbol(matchingExisting.symbol)
+            clearSearch()
+            return true
+        }
+
+        val remoteQuery = if (isTw && trimmed.all { it.isDigit() } && !trimmed.uppercase().endsWith(".TW") && !trimmed.uppercase().endsWith(".TWO")) {
+            "$trimmed.TW"
+        } else {
+            trimmed
+        }
+
         _isSearching.value = true
         val remoteFirst = withTimeoutOrNull(5000) {
-            repository.searchRemoteSymbols(modifiedQuery, emptySet())
+            repository.searchRemoteSymbols(remoteQuery, emptySet())
         }?.firstOrNull()
         _isSearching.value = false
 

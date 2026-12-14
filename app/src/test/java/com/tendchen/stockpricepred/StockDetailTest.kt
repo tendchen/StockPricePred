@@ -533,4 +533,20 @@ class StockDetailTest {
         )
         assertEquals(prevDayTs, preMarketTs)
     }
+
+    @Test
+    fun searchLocalSymbols_twExactCodeRanksFirstAndDoesNotMatchAnagrams() {
+        val exact = repository.searchLocalSymbols("2303", isTwMarket = true)
+        assertTrue(exact.isNotEmpty())
+        assertEquals("2303.TW", exact.first().symbol)
+        assertTrue("2303 should not match 2330.TW", exact.none { it.symbol == "2330.TW" })
+
+        val prefix = repository.searchLocalSymbols("230", isTwMarket = true)
+        assertTrue(prefix.any { it.symbol == "2303.TW" })
+        assertTrue("230 prefix should not match 2330.TW", prefix.none { it.symbol == "2330.TW" })
+
+        val byName = repository.searchLocalSymbols("聯電", isTwMarket = true)
+        assertTrue(byName.isNotEmpty())
+        assertEquals("2303.TW", byName.first().symbol)
+    }
 }
