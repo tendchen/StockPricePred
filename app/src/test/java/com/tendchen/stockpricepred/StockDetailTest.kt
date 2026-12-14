@@ -796,4 +796,95 @@ class StockDetailTest {
         assertEquals(TaiexDisplayMode.CARD, TaiexDisplayMode.fromCode(2))
         assertEquals(TaiexDisplayMode.CARD, TaiexDisplayMode.fromCode(99))
     }
+
+    @Test
+    fun parseTwStockQuoteDetails_parsesOpenAvgInnerOuterLimitsAndVolume() {
+        val json = """
+            [
+              {
+                "symbol": "2330.TW",
+                "regularMarketOpen": {"raw": "2045", "fmt": "2,045"},
+                "regularMarketDayHigh": {"raw": "2080", "fmt": "2,080"},
+                "regularMarketDayLow": {"raw": "2030", "fmt": "2,030"},
+                "regularMarketPreviousClose": {"raw": "2010", "fmt": "2,010"},
+                "limitUpPrice": {"raw": "2210", "fmt": "2,210"},
+                "limitDownPrice": {"raw": "1810", "fmt": "1,810"},
+                "volumeK": 15385,
+                "avgPrice": "2055.5",
+                "inMarket": 7836,
+                "outMarket": 6119,
+                "inMarketPercentage": "56.15%",
+                "outMarketPercentage": "43.85%"
+              }
+            ]
+        """.trimIndent()
+
+        val parsed = repository.parseTwStockQuoteDetails(json)
+        assertNotNull(parsed)
+        assertEquals(2045.0, parsed!!.openPrice!!, 0.001)
+        assertEquals(2080.0, parsed.dayHigh!!, 0.001)
+        assertEquals(2030.0, parsed.dayLow!!, 0.001)
+        assertEquals(2010.0, parsed.previousClose!!, 0.001)
+        assertEquals(2210.0, parsed.limitUpPrice!!, 0.001)
+        assertEquals(1810.0, parsed.limitDownPrice!!, 0.001)
+        assertEquals(15385L, parsed.totalVolumeLots)
+        assertEquals(2055.5, parsed.avgPrice!!, 0.001)
+        assertEquals(7836L, parsed.innerVolumeLots)
+        assertEquals(6119L, parsed.outerVolumeLots)
+        assertEquals(56.15, parsed.innerPercent!!, 0.01)
+        assertEquals(43.85, parsed.outerPercent!!, 0.01)
+
+        val amplitude = repository.computeAmplitudePercent(parsed.dayHigh, parsed.dayLow, parsed.previousClose)
+        assertNotNull(amplitude)
+        // (2080 - 2030) / 2010 * 100 = 2.48756...
+        assertEquals(2.4875, amplitude!!, 0.001)
+    }
+
+    @Test
+    fun parseTwStockQuoteDetails_computesInnerOuterPercentWhenOmitted() {
+        val json = """
+            [
+              {
+                "inMarket": 300,
+                "outMarket": 700,
+                "volumeK": 1000
+              }
+            ]
+        """.trimIndent()
+
+        val parsed = repository.parseTwStockQuoteDetails(json)
+        assertNotNull(parsed)
+        assertEquals(30.0, parsed!!.innerPercent!!, 0.01)
+        assertEquals(70.0, parsed.outerPercent!!, 0.01)
+    }
+
+    @Test
+    fun buildIntradayPointsWithVwap_computesCumulativeVwapAndLocalTimeLabels() {
+        // 2026-12-14 09:00, 09:01, 09:02 Taipei (UTC+8)
+        val ts = listOf(1797210000L, 1797210060L, 1797210120L)
+        val prices = listOf(100.0, 102.0, 105.0)
+        val volumes = listOf(0.0, 100.0, 300.0)
+
+        val pts = repository.buildIntradayPointsWithVwap(
+            timestamps = ts,
+            prices = prices,
+            volumes = volumes,
+            tzOffsetSec = 28800L
+        )
+        assertEquals(3, pts.size)
+        assertEquals("09:00", pts[0].timeLabel)
+        assertEquals("09:01", pts[1].timeLabel)
+        assertEquals("09:02", pts[2].timeLabel)
+
+        // Bar 0 has 0 vol -> fallback running avg = 100.0
+        assertEquals(100.0, pts[0].vwap, 0.001)
+        // Bar 1 has vol 100 @ 102 -> VWAP = 102.0
+        assertEquals(102.0, pts[1].vwap, 0.001)
+        // Bar 2 has vol 300 @ 105 -> VWAP = (102*100 + 105*300) / 400 = 41700 / 400 = 104.25
+        assertEquals(104.25, pts[2].vwap, 0.001)
+
+        // US EDT (-4h = -14400s): 2026-07-01 09:30 EDT = 13:30 UTC
+        val usLabel = repository.formatEpochSecToHHmm(1782912600L, -14400L)
+        assertEquals("09:30", usLabel)
+    }
 }

@@ -42,10 +42,31 @@ data class PriceVolumeLevel(
     val volumeLots: Long
 )
 
+data class IntradayPoint(
+    val timestampSec: Long,
+    val timeLabel: String,
+    val price: Double,
+    val vwap: Double,
+    val volume: Double
+)
+
 data class StockDetail(
     val symbol: String,
     val isTwMarket: Boolean,
     val referencePrice: Double? = null,
+    val openPrice: Double? = null,
+    val dayHigh: Double? = null,
+    val dayLow: Double? = null,
+    val limitUpPrice: Double? = null,
+    val limitDownPrice: Double? = null,
+    val totalVolume: Long? = null,
+    val innerVolume: Long? = null,
+    val outerVolume: Long? = null,
+    val innerPercent: Double? = null,
+    val outerPercent: Double? = null,
+    val avgPrice: Double? = null,
+    val amplitudePercent: Double? = null,
+    val intradayPoints: List<IntradayPoint> = emptyList(),
     val recentTrades: List<TradeTick> = emptyList(),
     val orderBook: TwOrderBook? = null,
     val priceVolumes: List<PriceVolumeLevel> = emptyList(),

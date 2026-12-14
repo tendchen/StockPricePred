@@ -32,6 +32,13 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         return client.get(wrapUrl(fullUrl)).body()
     }
 
+    suspend fun getTwStockQuoteDetails(symbol: String): String {
+        val normalized = symbol.uppercase().trim().encodeURLPathPart()
+        val nonce = currentEpochSeconds()
+        val fullUrl = "https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.stockList;fields=avgPrice,inMarket,outMarket,inMarketPercentage,outMarketPercentage,limitUpPrice,limitDownPrice,openPrice,volume;symbols=$normalized?_=$nonce"
+        return client.get(wrapUrl(fullUrl)).body()
+    }
+
     suspend fun getTwInstitutionalTrades(symbol: String, limit: Int = 25): String {
         val normalized = symbol.uppercase().trim().encodeURLPathPart()
         val fullUrl = "https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.tradesWithQuoteStats;limit=$limit;period=day;symbol=$normalized"

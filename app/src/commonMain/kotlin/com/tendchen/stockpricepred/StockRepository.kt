@@ -1628,6 +1628,262 @@ internal data class TwRealtimeQuote(
         }.sortedByDescending { it.price }
     }
 
+    internal data class TwQuoteExtra(
+        val openPrice: Double? = null,
+        val dayHigh: Double? = null,
+        val dayLow: Double? = null,
+        val previousClose: Double? = null,
+        val limitUpPrice: Double? = null,
+        val limitDownPrice: Double? = null,
+        val totalVolumeLots: Long? = null,
+        val avgPrice: Double? = null,
+        val innerVolumeLots: Long? = null,
+        val outerVolumeLots: Long? = null,
+        val innerPercent: Double? = null,
+        val outerPercent: Double? = null
+    )
+
+    internal fun parseTwStockQuoteDetails(jsonStr: String): TwQuoteExtra? {
+        val parsed = safeParseJson(jsonStr) ?: return null
+        val item = when (parsed) {
+            is JsonArray -> parsed.firstOrNull() as? JsonObject
+            is JsonObject -> parsed["list"]?.jsonArray?.firstOrNull() as? JsonObject ?: parsed
+            else -> null
+        } ?: return null
+
+        fun extractRawString(key: String): String? {
+            val elem = item[key] ?: return null
+            return when (elem) {
+                is JsonPrimitive -> elem.contentOrNull?.trim()
+                is JsonObject -> elem["raw"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: elem["fmt"]?.jsonPrimitive?.contentOrNull?.trim()
+                else -> null
+            }?.takeIf { it.isNotEmpty() && it != "-" && it != "null" }
+        }
+
+        fun extractPositiveDouble(key: String): Double? =
+            extractRawString(key)?.replace(",", "")?.toDoubleOrNull()?.takeIf { it > 0.0 }
+
+        fun extractNonNegLong(key: String): Long? =
+            extractRawString(key)?.replace(",", "")?.toDoubleOrNull()?.roundToLong()?.takeIf { it >= 0L }
+
+        fun extractPercent(key: String): Double? =
+            extractRawString(key)?.replace("%", "")?.replace(",", "")?.trim()?.toDoubleOrNull()
+                ?.takeIf { it in 0.0..100.0 }
+
+        val openPrice = extractPositiveDouble("regularMarketOpen") ?: extractPositiveDouble("openPrice")
+        val dayHigh = extractPositiveDouble("regularMarketDayHigh")
+        val dayLow = extractPositiveDouble("regularMarketDayLow")
+        val prevClose = extractPositiveDouble("regularMarketPreviousClose")
+        val limitUp = extractPositiveDouble("limitUpPrice")
+        val limitDown = extractPositiveDouble("limitDownPrice")
+        val avgPrice = extractPositiveDouble("avgPrice")
+        val volumeK = extractNonNegLong("volumeK")
+            ?: extractNonNegLong("volume")?.let { if (it >= 1000L) it / 1000L else it }
+            ?: extractNonNegLong("regularMarketVolume")?.let { if (it >= 1000L) it / 1000L else it }
+        val inMarket = extractNonNegLong("inMarket")
+        val outMarket = extractNonNegLong("outMarket")
+        var inPct = extractPercent("inMarketPercentage")
+        var outPct = extractPercent("outMarketPercentage")
+        if (inPct == null && outPct == null && inMarket != null && outMarket != null) {
+            val sum = (inMarket + outMarket).toDouble()
+            if (sum > 0.0) {
+                inPct = (inMarket / sum) * 100.0
+                outPct = (outMarket / sum) * 100.0
+            }
+        }
+
+        if (openPrice == null && dayHigh == null && dayLow == null && limitUp == null &&
+            limitDown == null && avgPrice == null && volumeK == null &&
+            inMarket == null && outMarket == null
+        ) {
+            return null
+        }
+
+        return TwQuoteExtra(
+            openPrice = openPrice,
+            dayHigh = dayHigh,
+            dayLow = dayLow,
+            previousClose = prevClose,
+            limitUpPrice = limitUp,
+            limitDownPrice = limitDown,
+            totalVolumeLots = volumeK,
+            avgPrice = avgPrice,
+            innerVolumeLots = inMarket,
+            outerVolumeLots = outMarket,
+            innerPercent = inPct,
+            outerPercent = outPct
+        )
+    }
+
+    internal fun formatEpochSecToHHmm(epochSec: Long, tzOffsetSec: Long): String {
+        if (epochSec <= 0L) return ""
+        val localSec = (((epochSec + tzOffsetSec) % 86400L) + 86400L) % 86400L
+        val hours = localSec / 3600L
+        val minutes = (localSec % 3600L) / 60L
+        val hStr = if (hours < 10L) "0$hours" else "$hours"
+        val mStr = if (minutes < 10L) "0$minutes" else "$minutes"
+        return "$hStr:$mStr"
+    }
+
+    internal fun buildIntradayPointsWithVwap(
+        timestamps: List<Long>,
+        prices: List<Double>,
+        volumes: List<Double>,
+        tzOffsetSec: Long
+    ): List<IntradayPoint> {
+        val count = minOf(timestamps.size, prices.size)
+        if (count == 0) return emptyList()
+        val points = ArrayList<IntradayPoint>(count)
+        var cumPV = 0.0
+        var cumV = 0.0
+        var sumPrice = 0.0
+        var validCount = 0
+
+        for (i in 0 until count) {
+            val ts = timestamps[i]
+            val price = prices[i]
+            if (ts <= 0L || !price.isFinite() || price <= 0.0) continue
+            val vol = volumes.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            validCount++
+            sumPrice += price
+            if (vol > 0.0) {
+                cumPV += price * vol
+                cumV += vol
+            }
+            val vwap = if (cumV > 0.0) cumPV / cumV else sumPrice / validCount
+            points.add(
+                IntradayPoint(
+                    timestampSec = ts,
+                    timeLabel = formatEpochSecToHHmm(ts, tzOffsetSec),
+                    price = price,
+                    vwap = vwap,
+                    volume = vol
+                )
+            )
+        }
+        return points
+    }
+
+    internal data class ParsedIntradayChart(
+        val referencePrice: Double? = null,
+        val openPrice: Double? = null,
+        val dayHigh: Double? = null,
+        val dayLow: Double? = null,
+        val totalVolume: Long? = null,
+        val tzOffsetSec: Long = 28800L,
+        val timestamps: List<Long> = emptyList(),
+        val prices: List<Double> = emptyList(),
+        val volumes: List<Double> = emptyList(),
+        val recentTrades: List<TradeTick> = emptyList()
+    )
+
+    internal fun parseIntradayChart(
+        jsonStr: String,
+        isTwMarket: Boolean,
+        tradesLimit: Int = 10
+    ): ParsedIntradayChart {
+        val twChart = parseTwRealtimeChartPayload(jsonStr)
+        val volumeAlreadyInLots = twChart != null
+        val result = twChart ?: run {
+            val root = safeParseJson(jsonStr)?.jsonObject ?: return ParsedIntradayChart()
+            root["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+                ?: return ParsedIntradayChart()
+        }
+        val metaObj = result["meta"]?.jsonObject
+        val referencePrice = metaObj?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            ?: metaObj?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+        val tzOffsetSec = if (isTwMarket) {
+            28800L
+        } else {
+            metaObj?.get("gmtoffset")?.jsonPrimitive?.longOrNull ?: -14400L
+        }
+        val metaDayHigh = metaObj?.get("regularMarketDayHigh")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+        val metaDayLow = metaObj?.get("regularMarketDayLow")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+        val metaVolRaw = metaObj?.get("regularMarketVolume")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+
+        val timestampsArr = result["timestamp"]?.jsonArray ?: emptyList()
+        val quoteArr = result["indicators"]?.jsonObject?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+        val openArr = quoteArr?.get("open")?.jsonArray ?: emptyList()
+        val highArr = quoteArr?.get("high")?.jsonArray ?: emptyList()
+        val lowArr = quoteArr?.get("low")?.jsonArray ?: emptyList()
+        val closeArr = quoteArr?.get("close")?.jsonArray ?: emptyList()
+        val volumeArr = quoteArr?.get("volume")?.jsonArray ?: emptyList()
+
+        val count = minOf(timestampsArr.size, closeArr.size)
+        val tsList = ArrayList<Long>(count)
+        val priceList = ArrayList<Double>(count)
+        val volList = ArrayList<Double>(count)
+
+        var firstOpen: Double? = null
+        var seriesHigh: Double? = null
+        var seriesLow: Double? = null
+
+        for (i in 0 until count) {
+            val ts = timestampsArr[i].jsonPrimitive.longOrNull ?: continue
+            val close = closeArr[i].jsonPrimitive.doubleOrNull ?: continue
+            if (close <= 0.0) continue
+
+            val barOpen = openArr.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            if (firstOpen == null) firstOpen = barOpen ?: close
+
+            val barHigh = highArr.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 } ?: close
+            val barLow = lowArr.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 } ?: close
+            seriesHigh = if (seriesHigh == null) maxOf(barHigh, close) else maxOf(seriesHigh, barHigh, close)
+            seriesLow = if (seriesLow == null) minOf(barLow, close) else minOf(seriesLow, barLow, close)
+
+            val rawVol = volumeArr.getOrNull(i)?.jsonPrimitive?.doubleOrNull ?: 0.0
+            val normalizedVol = if (isTwMarket) {
+                if (volumeAlreadyInLots) {
+                    round(rawVol).coerceAtLeast(0.0)
+                } else {
+                    when {
+                        rawVol >= 1000.0 -> round(rawVol / 1000.0)
+                        rawVol > 0.0 -> (round(rawVol / 100.0) / 10.0).coerceAtLeast(0.1)
+                        else -> 0.0
+                    }
+                }
+            } else {
+                round(rawVol).coerceAtLeast(0.0)
+            }
+
+            tsList.add(ts)
+            priceList.add(close)
+            volList.add(normalizedVol)
+        }
+
+        val (_, recentTrades) = parseYahooIntradayTrades(jsonStr, isTwMarket = isTwMarket, limit = tradesLimit)
+
+        val totalVolume = if (metaVolRaw != null) {
+            if (isTwMarket) {
+                if (volumeAlreadyInLots) metaVolRaw.roundToLong() else (metaVolRaw / 1000.0).roundToLong()
+            } else {
+                metaVolRaw.roundToLong()
+            }
+        } else {
+            volList.sum().roundToLong().takeIf { it > 0L }
+        }
+
+        return ParsedIntradayChart(
+            referencePrice = referencePrice,
+            openPrice = firstOpen,
+            dayHigh = metaDayHigh ?: seriesHigh,
+            dayLow = metaDayLow ?: seriesLow,
+            totalVolume = totalVolume,
+            tzOffsetSec = tzOffsetSec,
+            timestamps = tsList,
+            prices = priceList,
+            volumes = volList,
+            recentTrades = recentTrades
+        )
+    }
+
+    internal fun computeAmplitudePercent(dayHigh: Double?, dayLow: Double?, referencePrice: Double?): Double? {
+        if (dayHigh == null || dayLow == null || referencePrice == null) return null
+        if (dayHigh <= 0.0 || dayLow <= 0.0 || referencePrice <= 0.0 || dayHigh < dayLow) return null
+        return ((dayHigh - dayLow) / referencePrice) * 100.0
+    }
+
     fun getStockDetailFlow(symbol: String, isTwMarket: Boolean): Flow<StockDetail> = flow {
         val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
         emit(StockDetail(symbol = symbol, isTwMarket = isTw, isLoading = true))
@@ -1636,6 +1892,8 @@ internal data class TwRealtimeQuote(
         var lastLiveTickSignature: String? = null
         var cachedYahooTrades: List<TradeTick> = emptyList()
         var cachedPriceVolumes: List<PriceVolumeLevel> = emptyList()
+        var cachedTwExtra: TwQuoteExtra? = null
+        var cachedIntradayChart = ParsedIntradayChart()
         var cachedReferencePrice: Double? = null
         var pollIndex = 0
 
@@ -1644,8 +1902,17 @@ internal data class TwRealtimeQuote(
                 if (isTw) {
                     var orderBook: TwOrderBook? = null
                     var lastUpdated = ""
+                    var misOpen: Double? = null
+                    var misHigh: Double? = null
+                    var misLow: Double? = null
+                    var misLimitUp: Double? = null
+                    var misLimitDown: Double? = null
+                    var misTotalVolLots: Long? = null
+                    var misTradePrice: Double? = null
+                    var misTimestampSec: Long? = null
+                    var misHasRealTrade = false
 
-                    // 1. Fetch live TWSE/TPEX MIS (5-level order book + latest trade tick)
+                    // 1. Fetch live TWSE/TPEX MIS (5-level order book + latest trade tick + live OHLC/limits/volume)
                     val misItem = try {
                         fetchTwMisItem(symbol)
                     } catch (e: CancellationException) {
@@ -1661,22 +1928,34 @@ internal data class TwRealtimeQuote(
                             bStr = misItem["b"]?.jsonPrimitive?.contentOrNull,
                             gStr = misItem["g"]?.jsonPrimitive?.contentOrNull
                         )
-                        misItem["y"]?.jsonPrimitive?.doubleOrNull?.let { cachedReferencePrice = it }
+                        misItem["y"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }?.let { cachedReferencePrice = it }
+                        misOpen = misItem["o"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                        misHigh = misItem["h"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                        misLow = misItem["l"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                        misLimitUp = misItem["u"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                        misLimitDown = misItem["w"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                        misTotalVolLots = misItem["v"]?.jsonPrimitive?.contentOrNull?.replace(",", "")
+                            ?.toDoubleOrNull()?.roundToLong()?.takeIf { it >= 0L }
+
+                        val misTlong = misItem["tlong"]?.jsonPrimitive?.longOrNull
+                        misTimestampSec = misTlong?.let { it / 1000L }
 
                         val misTime = formatTwMisTime(
                             misItem["t"]?.jsonPrimitive?.contentOrNull,
-                            misItem["tlong"]?.jsonPrimitive?.longOrNull
+                            misTlong
                         )
                         if (misTime.isNotBlank()) {
                             lastUpdated = misTime
                         }
 
-                        val tradePrice = misItem["z"]?.jsonPrimitive?.doubleOrNull
+                        val tradePrice = misItem["z"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                        misTradePrice = tradePrice
                         val tradeLots = misItem["tv"]?.jsonPrimitive?.longOrNull
                             ?: misItem["s"]?.jsonPrimitive?.longOrNull
                         val totalDailyVol = misItem["v"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        misHasRealTrade = tradePrice != null && ((misTotalVolLots ?: 0L) > 0L || (tradeLots ?: 0L) > 0L)
 
-                        if (tradePrice != null && tradePrice > 0.0 && tradeLots != null && tradeLots > 0L && misTime.isNotBlank()) {
+                        if (tradePrice != null && tradeLots != null && tradeLots > 0L && misTime.isNotBlank()) {
                             val signature = "$misTime|$tradePrice|$tradeLots|$totalDailyVol"
                             if (signature != lastLiveTickSignature) {
                                 lastLiveTickSignature = signature
@@ -1696,8 +1975,8 @@ internal data class TwRealtimeQuote(
                         }
                     }
 
-                    // 2. Refresh real-time 1m intraday trades on first load & periodically for backfill up to 10 rows
-                    if (pollIndex % 6 == 0 || cachedYahooTrades.isEmpty()) {
+                    // 2. Refresh real-time 1m intraday chart + trades on first load & every 3 polls (~15s)
+                    if (pollIndex % 3 == 0 || cachedYahooTrades.isEmpty() || cachedIntradayChart.timestamps.isEmpty()) {
                         try {
                             val twChartStr = try {
                                 api.getTwRealtimeChart(symbol)
@@ -1706,31 +1985,52 @@ internal data class TwRealtimeQuote(
                             } catch (_: Throwable) {
                                 null
                             }
-                            val (twRef, twTrades) = if (twChartStr != null) {
-                                parseYahooIntradayTrades(twChartStr, isTwMarket = true, limit = 10)
+                            val parsedTw = if (twChartStr != null) {
+                                parseIntradayChart(twChartStr, isTwMarket = true, tradesLimit = 10)
                             } else {
-                                null to emptyList()
+                                ParsedIntradayChart()
                             }
-                            val (yahooRef, yahooTrades) = if (twTrades.isNotEmpty()) {
-                                twRef to twTrades
+                            val parsedChart = if (parsedTw.timestamps.isNotEmpty() || parsedTw.recentTrades.isNotEmpty()) {
+                                parsedTw
                             } else {
                                 val intradayStr = api.getChart(symbol, range = "1d", interval = "1m")
-                                parseYahooIntradayTrades(intradayStr, isTwMarket = true, limit = 10)
+                                parseIntradayChart(intradayStr, isTwMarket = true, tradesLimit = 10)
                             }
-                            if (cachedReferencePrice == null && yahooRef != null) {
-                                cachedReferencePrice = yahooRef
+                            if (cachedReferencePrice == null && parsedChart.referencePrice != null) {
+                                cachedReferencePrice = parsedChart.referencePrice
                             }
-                            if (yahooTrades.isNotEmpty()) {
-                                cachedYahooTrades = yahooTrades
+                            if (parsedChart.recentTrades.isNotEmpty()) {
+                                cachedYahooTrades = parsedChart.recentTrades
+                            }
+                            if (parsedChart.timestamps.isNotEmpty()) {
+                                cachedIntradayChart = parsedChart
                             }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Throwable) {
-                            // Keep existing cached Yahoo trades if transient error occurs
+                            // Keep existing cached chart/trades if transient error occurs
                         }
                     }
 
-                    // 3. Refresh TW intraday price-volume distribution (分價量表) on first load & periodically
+                    // 3. Refresh TW detailed quote fields (內外盤、均價、漲跌停、開盤、總量) on first load & every 3 polls
+                    if (pollIndex % 3 == 0 || cachedTwExtra == null) {
+                        try {
+                            val extraStr = api.getTwStockQuoteDetails(symbol)
+                            val parsedExtra = parseTwStockQuoteDetails(extraStr)
+                            if (parsedExtra != null) {
+                                cachedTwExtra = parsedExtra
+                                if (cachedReferencePrice == null && parsedExtra.previousClose != null) {
+                                    cachedReferencePrice = parsedExtra.previousClose
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Keep existing cached quote extra if transient error occurs
+                        }
+                    }
+
+                    // 4. Refresh TW intraday price-volume distribution (分價量表) on first load & periodically
                     if (pollIndex % 3 == 0 || cachedPriceVolumes.isEmpty()) {
                         try {
                             val pvStr = api.getTwPriceVolumes(symbol)
@@ -1745,6 +2045,49 @@ internal data class TwRealtimeQuote(
                         }
                     }
 
+                    // Resolve intraday series against live TWSE MIS so 09:00 open switches immediately to today's live session
+                    val (resolvedTs, resolvedPrices, resolvedVolsFloat) = resolveTwIntradaySeries(
+                        intradayTimestamps = cachedIntradayChart.timestamps,
+                        intradayCloses = cachedIntradayChart.prices,
+                        intradayVolumes = cachedIntradayChart.volumes.map { it.toFloat() },
+                        realtimeTimestampSec = misTimestampSec,
+                        realtimePrice = misTradePrice,
+                        realtimeOpen = misOpen,
+                        realtimeVolumeLots = misTotalVolLots?.toFloat(),
+                        hasRealTrade = misHasRealTrade
+                    )
+                    val intradayPoints = buildIntradayPointsWithVwap(
+                        timestamps = resolvedTs,
+                        prices = resolvedPrices,
+                        volumes = resolvedVolsFloat.map { it.toDouble() },
+                        tzOffsetSec = 28800L
+                    )
+
+                    val effectiveOpen = misOpen
+                        ?: cachedTwExtra?.openPrice
+                        ?: cachedIntradayChart.openPrice
+                        ?: intradayPoints.firstOrNull()?.price
+                    val effectiveHigh = listOfNotNull(
+                        misHigh,
+                        cachedTwExtra?.dayHigh,
+                        cachedIntradayChart.dayHigh,
+                        misTradePrice
+                    ).maxOrNull() ?: intradayPoints.maxOfOrNull { it.price }
+                    val effectiveLow = listOfNotNull(
+                        misLow,
+                        cachedTwExtra?.dayLow,
+                        cachedIntradayChart.dayLow,
+                        misTradePrice
+                    ).minOrNull() ?: intradayPoints.minOfOrNull { it.price }
+                    val effectiveLimitUp = misLimitUp ?: cachedTwExtra?.limitUpPrice
+                    val effectiveLimitDown = misLimitDown ?: cachedTwExtra?.limitDownPrice
+                    val effectiveTotalVol = misTotalVolLots?.takeIf { it > 0L }
+                        ?: cachedTwExtra?.totalVolumeLots
+                        ?: cachedIntradayChart.totalVolume
+                        ?: intradayPoints.sumOf { it.volume }.roundToLong().takeIf { it > 0L }
+                    val effectiveAvgPrice = cachedTwExtra?.avgPrice ?: intradayPoints.lastOrNull()?.vwap
+                    val effectiveAmplitude = computeAmplitudePercent(effectiveHigh, effectiveLow, cachedReferencePrice)
+
                     val mergedTrades = mergeTwTrades(liveTwTicks, cachedYahooTrades, limit = 10)
                     if (lastUpdated.isBlank()) {
                         lastUpdated = mergedTrades.firstOrNull()?.time.orEmpty()
@@ -1755,6 +2098,19 @@ internal data class TwRealtimeQuote(
                             symbol = symbol,
                             isTwMarket = true,
                             referencePrice = cachedReferencePrice,
+                            openPrice = effectiveOpen,
+                            dayHigh = effectiveHigh,
+                            dayLow = effectiveLow,
+                            limitUpPrice = effectiveLimitUp,
+                            limitDownPrice = effectiveLimitDown,
+                            totalVolume = effectiveTotalVol,
+                            innerVolume = cachedTwExtra?.innerVolumeLots,
+                            outerVolume = cachedTwExtra?.outerVolumeLots,
+                            innerPercent = cachedTwExtra?.innerPercent,
+                            outerPercent = cachedTwExtra?.outerPercent,
+                            avgPrice = effectiveAvgPrice,
+                            amplitudePercent = effectiveAmplitude,
+                            intradayPoints = intradayPoints,
                             recentTrades = mergedTrades,
                             orderBook = orderBook,
                             priceVolumes = cachedPriceVolumes,
@@ -1765,18 +2121,39 @@ internal data class TwRealtimeQuote(
                     )
                 } else {
                     val intradayStr = api.getChart(symbol, range = "1d", interval = "1m")
-                    val (yahooRef, yahooTrades) = parseYahooIntradayTrades(intradayStr, isTwMarket = false, limit = 10)
-                    if (yahooRef != null) {
-                        cachedReferencePrice = yahooRef
+                    val parsedChart = parseIntradayChart(intradayStr, isTwMarket = false, tradesLimit = 10)
+                    if (parsedChart.referencePrice != null) {
+                        cachedReferencePrice = parsedChart.referencePrice
                     }
-                    if (yahooTrades.isNotEmpty()) {
-                        cachedYahooTrades = yahooTrades
+                    if (parsedChart.recentTrades.isNotEmpty()) {
+                        cachedYahooTrades = parsedChart.recentTrades
                     }
+                    if (parsedChart.timestamps.isNotEmpty()) {
+                        cachedIntradayChart = parsedChart
+                    }
+                    val intradayPoints = buildIntradayPointsWithVwap(
+                        timestamps = cachedIntradayChart.timestamps,
+                        prices = cachedIntradayChart.prices,
+                        volumes = cachedIntradayChart.volumes,
+                        tzOffsetSec = cachedIntradayChart.tzOffsetSec
+                    )
+                    val effectiveHigh = cachedIntradayChart.dayHigh ?: intradayPoints.maxOfOrNull { it.price }
+                    val effectiveLow = cachedIntradayChart.dayLow ?: intradayPoints.minOfOrNull { it.price }
+                    val effectiveAvgPrice = intradayPoints.lastOrNull()?.vwap
+                    val effectiveAmplitude = computeAmplitudePercent(effectiveHigh, effectiveLow, cachedReferencePrice)
+
                     emit(
                         StockDetail(
                             symbol = symbol,
                             isTwMarket = false,
                             referencePrice = cachedReferencePrice,
+                            openPrice = cachedIntradayChart.openPrice ?: intradayPoints.firstOrNull()?.price,
+                            dayHigh = effectiveHigh,
+                            dayLow = effectiveLow,
+                            totalVolume = cachedIntradayChart.totalVolume,
+                            avgPrice = effectiveAvgPrice,
+                            amplitudePercent = effectiveAmplitude,
+                            intradayPoints = intradayPoints,
                             recentTrades = cachedYahooTrades,
                             orderBook = null,
                             lastUpdated = cachedYahooTrades.firstOrNull()?.time.orEmpty(),

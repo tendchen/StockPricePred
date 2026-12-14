@@ -45,6 +45,11 @@ fun StockDetailScreen(
     val tradingScrollState = rememberScrollState()
     val technicalScrollState = rememberScrollState()
     val fundamentalScrollState = rememberScrollState()
+    val settingsStorage = remember { SettingsStorage() }
+    var showDetailedSummary by remember {
+        mutableStateOf(settingsStorage.getString("trading_summary_detailed", "false") == "true")
+    }
+    var intradayChartExpanded by remember { mutableStateOf(true) }
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
     var recentTradesExpanded by remember { mutableStateOf(true) }
@@ -176,16 +181,33 @@ fun StockDetailScreen(
             ) {
                 when (selectedTab) {
                     DetailTab.TRADING -> {
-                        // 1. Price Summary Card
+                        // 1. Price Summary Card (精簡 / 詳細)
                         if (quote != null && quote.currentPrice >= 0.0) {
                             PriceSummaryCard(
                                 quote = quote,
+                                detail = detail,
                                 referencePrice = referencePrice,
-                                isTwMarket = effectiveIsTw
+                                isTwMarket = effectiveIsTw,
+                                isDetailed = showDetailedSummary,
+                                onSetDetailed = { detailed ->
+                                    showDetailedSummary = detailed
+                                    settingsStorage.putString("trading_summary_detailed", detailed.toString())
+                                }
                             )
                         }
 
-                        // 2. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
+                        // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價)
+                        IntradayPriceVwapChartCard(
+                            symbol = symbol,
+                            points = detail?.intradayPoints.orEmpty(),
+                            referencePrice = referencePrice,
+                            isTwMarket = effectiveIsTw,
+                            isLoading = detail?.isLoading == true,
+                            isExpanded = intradayChartExpanded,
+                            onToggleExpanded = { intradayChartExpanded = !intradayChartExpanded }
+                        )
+
+                        // 3. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
                         if (effectiveIsTw) {
                             TwOrderBookCard(
                                 orderBook = detail?.orderBook,
@@ -251,8 +273,11 @@ fun StockDetailScreen(
 @Composable
 private fun PriceSummaryCard(
     quote: StockQuote,
+    detail: StockDetail?,
     referencePrice: Double?,
-    isTwMarket: Boolean
+    isTwMarket: Boolean,
+    isDetailed: Boolean,
+    onSetDetailed: (Boolean) -> Unit
 ) {
     val isPositive = quote.change >= 0
     val changeColor = if (quote.change == 0.0) {
@@ -262,50 +287,334 @@ private fun PriceSummaryCard(
     }
     val sign = if (quote.change > 0.0) "+" else ""
 
+    val effectiveHigh = detail?.dayHigh ?: quote.dayHigh
+    val effectiveLow = detail?.dayLow ?: quote.dayLow
+    val effectiveAmplitude = detail?.amplitudePercent ?: run {
+        if (effectiveHigh != null && effectiveLow != null && referencePrice != null && referencePrice > 0.0 && effectiveHigh >= effectiveLow) {
+            ((effectiveHigh - effectiveLow) / referencePrice) * 100.0
+        } else {
+            null
+        }
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column {
-                Text(
-                    text = "$${formatPriceText(quote.currentPrice)}",
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = changeColor
-                )
-                Text(
-                    text = "$sign${formatPriceText(quote.change)} ($sign${quote.percentChange}%)",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = changeColor
-                )
-            }
-
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (referencePrice != null && referencePrice > 0.0) {
+            // Compact Header Row (always visible)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "昨收: ${formatPriceText(referencePrice)}",
-                        fontSize = 12.sp,
-                        color = Color.Gray
+                        text = "$${formatPriceText(quote.currentPrice)}",
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = changeColor,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = "$sign${formatPriceText(quote.change)} ($sign${quote.percentChange}%)",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = changeColor,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
-                if (quote.dayHigh != null && quote.dayLow != null) {
-                    Text(
-                        text = "高: ${formatPriceText(quote.dayHigh)}  低: ${formatPriceText(quote.dayLow)}",
-                        fontSize = 12.sp,
-                        color = Color.Gray
+
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    CompactDetailModeToggle(
+                        isDetailed = isDetailed,
+                        onSelectDetailed = onSetDetailed
                     )
+                    if (referencePrice != null && referencePrice > 0.0) {
+                        Text(
+                            text = "昨收: ${formatPriceText(referencePrice)}",
+                            fontSize = 12.sp,
+                            color = Color.Gray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    if (effectiveHigh != null && effectiveLow != null) {
+                        Text(
+                            text = "高: ${formatPriceText(effectiveHigh)}  低: ${formatPriceText(effectiveLow)}",
+                            fontSize = 12.sp,
+                            color = Color.Gray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            // Detailed Section (expandable via 精簡 / 詳細 toggle)
+            AnimatedVisibility(visible = isDetailed) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    // Row 1: 開盤價 / 均價 / 震幅
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SummaryMetricCell(
+                            label = "開盤",
+                            value = detail?.openPrice?.let { formatPriceText(it) } ?: "-",
+                            valueColor = priceColorAgainstRef(detail?.openPrice, referencePrice, isTwMarket),
+                            modifier = Modifier.weight(1f)
+                        )
+                        SummaryMetricCell(
+                            label = "均價",
+                            value = detail?.avgPrice?.let { formatPriceText(it) } ?: "-",
+                            valueColor = priceColorAgainstRef(detail?.avgPrice, referencePrice, isTwMarket),
+                            modifier = Modifier.weight(1f)
+                        )
+                        SummaryMetricCell(
+                            label = "震幅",
+                            value = effectiveAmplitude?.let { formatPercent2Decimals(it) } ?: "-",
+                            valueColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Row 2: 總量 / 漲停 / 跌停
+                    val totalVolLabel = detail?.totalVolume?.let { vol ->
+                        if (isTwMarket) {
+                            "${formatWithCommas(vol)} 張"
+                        } else {
+                            formatCompactShares(vol)
+                        }
+                    } ?: "-"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SummaryMetricCell(
+                            label = "總量",
+                            value = totalVolLabel,
+                            valueColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SummaryMetricCell(
+                            label = "漲停",
+                            value = detail?.limitUpPrice?.let { formatPriceText(it) } ?: "-",
+                            valueColor = if (detail?.limitUpPrice != null) {
+                                trendColor(isPositive = true, isTwMarket = isTwMarket)
+                            } else {
+                                Color.Gray
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SummaryMetricCell(
+                            label = "跌停",
+                            value = detail?.limitDownPrice?.let { formatPriceText(it) } ?: "-",
+                            valueColor = if (detail?.limitDownPrice != null) {
+                                trendColor(isPositive = false, isTwMarket = isTwMarket)
+                            } else {
+                                Color.Gray
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Row 3: 內盤量 / 外盤量 & 比例條 (台股)
+                    if (isTwMarket || detail?.innerVolume != null || detail?.outerVolume != null) {
+                        val innerVol = detail?.innerVolume
+                        val outerVol = detail?.outerVolume
+                        val innerPct = detail?.innerPercent
+                        val outerPct = detail?.outerPercent
+                        val innerColor = Color(0xFF2E7D32)
+                        val outerColor = Color(0xFFE53935)
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val innerPctSuffix = innerPct?.let { " (${formatPercentText(it)})" }.orEmpty()
+                                val outerPctSuffix = outerPct?.let { " (${formatPercentText(it)})" }.orEmpty()
+                                Text(
+                                    text = if (innerVol != null) {
+                                        "內盤 ${formatWithCommas(innerVol)}張$innerPctSuffix"
+                                    } else {
+                                        "內盤量: -"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (innerVol != null) innerColor else Color.Gray,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = if (outerVol != null) {
+                                        "外盤 ${formatWithCommas(outerVol)}張$outerPctSuffix"
+                                    } else {
+                                        "外盤量: -"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (outerVol != null) outerColor else Color.Gray,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+
+                            val inRatio = when {
+                                innerPct != null && outerPct != null && (innerPct + outerPct) > 0.0 ->
+                                    (innerPct / (innerPct + outerPct)).toFloat().coerceIn(0.02f, 0.98f)
+                                innerVol != null && outerVol != null && (innerVol + outerVol) > 0L ->
+                                    (innerVol.toFloat() / (innerVol + outerVol).toFloat()).coerceIn(0.02f, 0.98f)
+                                else -> null
+                            }
+                            if (inRatio != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(inRatio)
+                                            .fillMaxHeight()
+                                            .background(innerColor)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f - inRatio)
+                                            .fillMaxHeight()
+                                            .background(outerColor)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompactDetailModeToggle(
+    isDetailed: Boolean,
+    onSelectDetailed: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        listOf(false to "精簡", true to "詳細").forEach { (detailedOption, label) ->
+            val selected = isDetailed == detailedOption
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                    )
+                    .clickable { onSelectDetailed(detailedOption) }
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryMetricCell(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = Color.Gray,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = value,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private fun formatPercent2Decimals(percent: Double): String {
+    val scaled = (percent * 100.0).roundToLong()
+    val whole = scaled / 100
+    val frac = abs(scaled % 100)
+    val fracStr = if (frac < 10) "0$frac" else "$frac"
+    return "$whole.$fracStr%"
+}
+
+private fun formatCompactShares(shares: Long): String {
+    return when {
+        shares >= 1_000_000L -> {
+            val scaled = ((shares / 1_000_000.0) * 100.0).roundToLong()
+            val whole = scaled / 100
+            val frac = abs(scaled % 100)
+            val fracStr = if (frac < 10) "0$frac" else "$frac"
+            "$whole.${fracStr}M"
+        }
+        shares >= 10_000L -> {
+            val scaled = ((shares / 1_000.0) * 10.0).roundToLong()
+            "${scaled / 10}.${abs(scaled % 10)}K"
+        }
+        else -> formatWithCommas(shares)
     }
 }
 
