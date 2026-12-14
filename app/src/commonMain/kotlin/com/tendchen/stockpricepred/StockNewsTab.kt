@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
@@ -13,11 +15,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun NewsTabContent(
@@ -217,7 +222,17 @@ internal fun NewsArticleReaderScreen(
 ) {
     val scrollState = rememberScrollState()
     val uriHandler = LocalUriHandler.current
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
     var largeFont by remember { mutableStateOf(false) }
+    var copiedAll by remember(article.url) { mutableStateOf(false) }
+
+    LaunchedEffect(copiedAll) {
+        if (copiedAll) {
+            delay(2000L)
+            copiedAll = false
+        }
+    }
 
     PlatformBackHandler(enabled = true, onBack = onBack)
 
@@ -262,6 +277,26 @@ internal fun NewsArticleReaderScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (!article.isLoading && article.paragraphs.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            val fullText = buildString {
+                                append(article.title)
+                                append("\n\n")
+                                append(article.paragraphs.joinToString("\n\n"))
+                            }
+                            clipboardManager.setText(AnnotatedString(fullText))
+                            copiedAll = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (copiedAll) "已複製" else "複製全文",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
                 TextButton(
                     onClick = { largeFont = !largeFont },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
@@ -284,46 +319,87 @@ internal fun NewsArticleReaderScreen(
                     .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = article.title,
-                    fontSize = if (largeFont) 22.sp else 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = if (largeFont) 31.sp else 27.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text(
+                            text = article.title,
+                            fontSize = if (largeFont) 22.sp else 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = if (largeFont) 31.sp else 27.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (article.source.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
-                        ) {
-                            Text(
-                                text = article.source,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                        DisableSelection {
+                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (article.source.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer
+                                        ) {
+                                            Text(
+                                                text = article.source,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                    if (article.publishedAt.isNotBlank()) {
+                                        Text(
+                                            text = article.publishedAt,
+                                            fontSize = 12.sp,
+                                            color = Color.Gray,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            }
+                        }
+
+                        if (!article.isLoading) {
+                            if (!article.errorMessage.isNullOrBlank()) {
+                                DisableSelection {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = article.errorMessage,
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            val bodyFontSize = if (largeFont) 18.sp else 15.sp
+                            val bodyLineHeight = if (largeFont) 30.sp else 25.sp
+                            article.paragraphs.forEach { paragraph ->
+                                Text(
+                                    text = paragraph,
+                                    fontSize = bodyFontSize,
+                                    lineHeight = bodyLineHeight,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
-                    if (article.publishedAt.isNotBlank()) {
-                        Text(
-                            text = article.publishedAt,
-                            fontSize = 12.sp,
-                            color = Color.Gray,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
                 }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                 if (article.isLoading) {
                     Box(
@@ -340,43 +416,15 @@ internal fun NewsArticleReaderScreen(
                             Text(text = "正在抓取新聞全文...", fontSize = 13.sp, color = Color.Gray)
                         }
                     }
-                } else {
-                    if (!article.errorMessage.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = article.errorMessage,
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
-                    val bodyFontSize = if (largeFont) 18.sp else 15.sp
-                    val bodyLineHeight = if (largeFont) 30.sp else 25.sp
-                    article.paragraphs.forEach { paragraph ->
-                        Text(
-                            text = paragraph,
-                            fontSize = bodyFontSize,
-                            lineHeight = bodyLineHeight,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-
-                    if (article.url.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        OutlinedButton(
-                            onClick = {
-                                runCatching { uriHandler.openUri(article.url) }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(text = "在瀏覽器開啟原文", fontSize = 14.sp)
-                        }
+                } else if (article.url.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            runCatching { uriHandler.openUri(article.url) }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(text = "在瀏覽器開啟原文", fontSize = 14.sp)
                     }
                 }
             }
