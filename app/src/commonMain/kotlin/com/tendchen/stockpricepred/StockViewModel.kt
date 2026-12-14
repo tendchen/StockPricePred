@@ -89,6 +89,9 @@ class StockViewModel {
     private val _selectedAfterHoursData = MutableStateFlow<AfterHoursData?>(null)
     val selectedAfterHoursData: StateFlow<AfterHoursData?> = _selectedAfterHoursData.asStateFlow()
 
+    private val _marketSectorsData = MutableStateFlow<MarketSectorsData?>(null)
+    val marketSectorsData: StateFlow<MarketSectorsData?> = _marketSectorsData.asStateFlow()
+
     private val _selectedNewsData = MutableStateFlow<StockNewsData?>(null)
     val selectedNewsData: StateFlow<StockNewsData?> = _selectedNewsData.asStateFlow()
 
@@ -153,6 +156,7 @@ class StockViewModel {
     private var technicalJob: Job? = null
     private var fundamentalJob: Job? = null
     private var afterHoursJob: Job? = null
+    private var sectorsJob: Job? = null
     private var newsJob: Job? = null
     private var analystJob: Job? = null
     private var articleJob: Job? = null
@@ -529,6 +533,10 @@ class StockViewModel {
         _selectedTechnicalData.value = TechnicalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedFundamentalData.value = FundamentalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedAfterHoursData.value = if (isTw) AfterHoursData(symbol = target, isLoading = true) else null
+        val existingSectors = _marketSectorsData.value
+        if (existingSectors == null || existingSectors.isTwMarket != isTw || existingSectors.sectors.isEmpty()) {
+            _marketSectorsData.value = MarketSectorsData(isTwMarket = isTw, isLoading = true)
+        }
         _selectedNewsData.value = StockNewsData(symbol = target, isLoading = true)
         _selectedAnalystData.value = AnalystInsightsData(symbol = target, isLoading = true)
         _activeNewsArticle.value = null
@@ -537,6 +545,7 @@ class StockViewModel {
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
+        sectorsJob?.cancel()
         newsJob?.cancel()
         analystJob?.cancel()
         articleJob?.cancel()
@@ -557,6 +566,9 @@ class StockViewModel {
                 _selectedAfterHoursData.value = repository.fetchAfterHoursData(target)
             }
         } else null
+        sectorsJob = viewModelScope.launch {
+            _marketSectorsData.value = repository.fetchMarketSectors(isTw)
+        }
         newsJob = viewModelScope.launch {
             _selectedNewsData.value = repository.fetchStockNews(target, isTw)
         }
@@ -615,6 +627,7 @@ class StockViewModel {
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
+        sectorsJob?.cancel()
         newsJob?.cancel()
         analystJob?.cancel()
         articleJob?.cancel()
@@ -622,6 +635,7 @@ class StockViewModel {
         technicalJob = null
         fundamentalJob = null
         afterHoursJob = null
+        sectorsJob = null
         newsJob = null
         analystJob = null
         articleJob = null
@@ -656,7 +670,9 @@ class StockViewModel {
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
+        sectorsJob?.cancel()
         newsJob?.cancel()
+        analystJob?.cancel()
         articleJob?.cancel()
         taiexJob?.cancel()
         usIndicesJob?.cancel()

@@ -101,7 +101,8 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
 
     suspend fun getTwseRealtime(exCh: String): String {
         val nonce = kotlin.random.Random.nextLong()
-        val fullUrl = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$exCh&_=$nonce"
+        val encodedExCh = exCh.encodeURLQueryComponent()
+        val fullUrl = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$encodedExCh&_=$nonce"
         return client.get(wrapUrl(fullUrl)).body()
     }
 

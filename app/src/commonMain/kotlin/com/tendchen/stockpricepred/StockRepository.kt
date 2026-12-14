@@ -4795,4 +4795,221 @@ internal data class TwRealtimeQuote(
             )
         }
     }
+
+    // --- Market Sectors Performance (台股上市 30 類股指數 / 美股 12 大類股 ETF) ---
+
+    private val twSectorEntries: List<Pair<String, String>> = listOf(
+        "t01" to "水泥",
+        "t02" to "食品",
+        "t03" to "塑膠",
+        "t04" to "紡織纖維",
+        "t05" to "電機機械",
+        "t06" to "電器電纜",
+        "t07" to "化學生技",
+        "t08" to "玻璃陶瓷",
+        "t09" to "造紙",
+        "t10" to "鋼鐵",
+        "t11" to "橡膠",
+        "t12" to "汽車",
+        "t13" to "電子工業",
+        "t14" to "建材營造",
+        "t15" to "航運",
+        "t16" to "觀光餐旅",
+        "t17" to "金融保險",
+        "t18" to "貿易百貨",
+        "t20" to "其他",
+        "t21" to "化學",
+        "t22" to "生技醫療",
+        "t23" to "油電燃氣",
+        "t24" to "半導體",
+        "t25" to "電腦週邊",
+        "t26" to "光電",
+        "t27" to "通信網路",
+        "t28" to "電子零組件",
+        "t29" to "電子通路",
+        "t30" to "資訊服務",
+        "t31" to "其他電子"
+    )
+
+    private val twSectorNameByCode: Map<String, String> = twSectorEntries.toMap()
+
+    private val twSectorExChQuery: String =
+        twSectorEntries.joinToString("|") { (code, _) -> "tse_${code}.tw" }
+
+    private val usSectorEtfs: List<Pair<String, String>> = listOf(
+        "XLK" to "科技",
+        "SMH" to "半導體",
+        "XLF" to "金融",
+        "XLV" to "醫療保健",
+        "XLY" to "非必需消費",
+        "XLC" to "通訊服務",
+        "XLI" to "工業",
+        "XLP" to "必需消費",
+        "XLE" to "能源",
+        "XLU" to "公用事業",
+        "XLRE" to "房地產",
+        "XLB" to "原材料"
+    )
+
+    private var twSectorsCache: Pair<Long, MarketSectorsData>? = null
+    private var usSectorsCache: Pair<Long, MarketSectorsData>? = null
+    private val sectorsCacheTtlSec: Long = 60L
+
+    internal fun parseTwSectorsMisJson(jsonStr: String): MarketSectorsData {
+        val parsed = safeParseJson(jsonStr)?.jsonObject
+        val msgArray = parsed?.get("msgArray")?.jsonArray
+            ?: return MarketSectorsData(
+                isTwMarket = true,
+                isLoading = false,
+                errorMessage = "暫時無法取得台股類股漲跌資料"
+            )
+
+        var latestTime = ""
+        val items = mutableListOf<SectorPerformanceItem>()
+        for (elem in msgArray) {
+            val obj = elem as? JsonObject ?: continue
+            val code = obj["c"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+            if (code.isBlank()) continue
+
+            val prevClose = obj["y"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0.0 }
+                ?: continue
+            val zPrice = obj["z"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0.0 }
+            val oPrice = obj["o"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0.0 }
+            val price = zPrice ?: oPrice ?: prevClose
+            val change = price - prevClose
+            val pct = (change / prevClose) * 100.0
+
+            val rawName = obj["n"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                .removeSuffix("類指數")
+                .removeSuffix("指數")
+                .trim()
+            val cleanName = twSectorNameByCode[code] ?: rawName.ifBlank { code.uppercase() }
+
+            val tStr = obj["t"]?.jsonPrimitive?.contentOrNull
+            val tlong = obj["tlong"]?.jsonPrimitive?.longOrNull
+            val formattedTime = formatTwMisTime(tStr, tlong)
+            if (formattedTime.isNotBlank() && formattedTime > latestTime) {
+                latestTime = formattedTime
+            }
+
+            items.add(
+                SectorPerformanceItem(
+                    code = code.uppercase(),
+                    name = cleanName,
+                    price = price,
+                    change = change,
+                    percentChange = pct
+                )
+            )
+        }
+
+        val sorted = items.sortedByDescending { it.percentChange }
+        return MarketSectorsData(
+            isTwMarket = true,
+            sectors = sorted,
+            lastUpdated = latestTime,
+            isLoading = false,
+            errorMessage = if (sorted.isEmpty()) "暫無類股漲跌資料" else null
+        )
+    }
+
+    internal fun parseUsSectorChartItem(
+        jsonStr: String,
+        symbol: String,
+        name: String
+    ): Pair<SectorPerformanceItem, String>? {
+        val chartObj = safeParseJson(jsonStr)?.jsonObject
+            ?.get("chart")?.jsonObject
+            ?.get("result")?.jsonArray
+            ?.firstOrNull()?.jsonObject
+            ?: return null
+        val meta = chartObj["meta"]?.jsonObject ?: return null
+
+        val prevClose = (meta["chartPreviousClose"]?.jsonPrimitive?.doubleOrNull
+            ?: meta["previousClose"]?.jsonPrimitive?.doubleOrNull)
+            ?.takeIf { it > 0.0 }
+            ?: return null
+
+        val closes = chartObj["indicators"]?.jsonObject
+            ?.get("quote")?.jsonArray
+            ?.firstOrNull()?.jsonObject
+            ?.get("close")?.jsonArray
+            ?.mapNotNull { it.jsonPrimitive.doubleOrNull?.takeIf { v -> v > 0.0 } }
+            .orEmpty()
+
+        val price = meta["regularMarketPrice"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+            ?: closes.lastOrNull()
+            ?: prevClose
+
+        val change = price - prevClose
+        val pct = (change / prevClose) * 100.0
+        val regTime = meta["regularMarketTime"]?.jsonPrimitive?.longOrNull ?: 0L
+        val tzOffset = meta["gmtoffset"]?.jsonPrimitive?.longOrNull ?: -14400L
+        val timeStr = if (regTime > 0L) formatEpochSecToHHmm(regTime, tzOffset) else ""
+
+        return SectorPerformanceItem(
+            code = symbol,
+            name = name,
+            price = price,
+            change = change,
+            percentChange = pct
+        ) to timeStr
+    }
+
+    suspend fun fetchMarketSectors(isTwMarket: Boolean, forceRefresh: Boolean = false): MarketSectorsData {
+        val now = currentEpochSeconds()
+        val cached = if (isTwMarket) twSectorsCache else usSectorsCache
+        if (!forceRefresh && cached != null && (now - cached.first) < sectorsCacheTtlSec && cached.second.sectors.isNotEmpty()) {
+            return cached.second
+        }
+
+        return try {
+            val result = if (isTwMarket) {
+                val json = api.getTwseRealtime(twSectorExChQuery)
+                parseTwSectorsMisJson(json)
+            } else {
+                coroutineScope {
+                    val fetched = usSectorEtfs.map { (sym, name) ->
+                        async {
+                            try {
+                                val json = api.getChart(sym, range = "1d", interval = "1d")
+                                parseUsSectorChartItem(json, sym, name)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                    }.awaitAll().filterNotNull()
+
+                    val latestTime = fetched.map { it.second }.filter { it.isNotBlank() }.maxOrNull().orEmpty()
+                    val sorted = fetched.map { it.first }.sortedByDescending { it.percentChange }
+                    MarketSectorsData(
+                        isTwMarket = false,
+                        sectors = sorted,
+                        lastUpdated = latestTime,
+                        isLoading = false,
+                        errorMessage = if (sorted.isEmpty()) "暫時無法取得美股類股漲跌資料" else null
+                    )
+                }
+            }
+
+            if (result.sectors.isNotEmpty()) {
+                if (isTwMarket) {
+                    twSectorsCache = now to result
+                } else {
+                    usSectorsCache = now to result
+                }
+            }
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            cached?.second ?: MarketSectorsData(
+                isTwMarket = isTwMarket,
+                isLoading = false,
+                errorMessage = if (isTwMarket) "暫時無法取得台股類股漲跌資料" else "暫時無法取得美股類股漲跌資料"
+            )
+        }
+    }
 }

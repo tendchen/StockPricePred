@@ -304,3 +304,19 @@ data class AnalystInsightsData(
             (targetSummary != null && (targetSummary.targetMean != null || targetSummary.targetHigh != null || targetSummary.targetLow != null)) ||
             recentRatings.isNotEmpty()
 }
+
+data class SectorPerformanceItem(
+    val code: String,
+    val name: String,
+    val price: Double,
+    val change: Double,
+    val percentChange: Double
+)
+
+data class MarketSectorsData(
+    val isTwMarket: Boolean,
+    val sectors: List<SectorPerformanceItem> = emptyList(),
+    val lastUpdated: String = "",
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)

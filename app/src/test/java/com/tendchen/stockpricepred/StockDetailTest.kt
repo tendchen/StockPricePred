@@ -446,8 +446,8 @@ class StockDetailTest {
     @Test
     fun appVersionInfo_matchesExpectedTimestampFormat() {
         assertTrue(
-            "Expected 1.0.YYMMDD.HHMM but got ${AppVersionInfo.VERSION_NAME}",
-            Regex("""^1\.0\.\d{6}\.\d{4}$""").matches(AppVersionInfo.VERSION_NAME)
+            "Expected 1.1.YYMMDD.HHMM but got ${AppVersionInfo.VERSION_NAME}",
+            Regex("""^1\.1\.\d{6}\.\d{4}$""").matches(AppVersionInfo.VERSION_NAME)
         )
         assertEquals("v${AppVersionInfo.VERSION_NAME}", AppVersionInfo.DISPLAY_VERSION)
     }
@@ -1472,5 +1472,37 @@ class StockDetailTest {
             listOf(TwMarketIndex.TAIEX, TwMarketIndex.TPEX),
             TwMarketIndex.parseStoredList("otc_o00.tw,^TWII")
         )
+    }
+
+    @Test
+    fun parseTwSectorsMisJson_parsesSectorsComputesPctAndSortsDescending() {
+        val json = """
+            {
+              "msgArray": [
+                {"c": "t01", "n": "水泥類指數", "y": "100.00", "o": "99.50", "z": "98.50", "t": "13:30:00"},
+                {"c": "t24", "n": "半導體類指數", "y": "500.00", "o": "510.00", "z": "515.00", "t": "13:33:00"},
+                {"c": "t15", "n": "航運類指數", "y": "200.00", "o": "202.00", "z": "-", "t": "09:05:00"},
+                {"c": "t99", "n": "無效資料", "y": "0", "o": "-", "z": "-"}
+              ]
+            }
+        """.trimIndent()
+
+        val result = repository.parseTwSectorsMisJson(json)
+        assertTrue(result.isTwMarket)
+        assertNull(result.errorMessage)
+        assertEquals("13:33:00", result.lastUpdated)
+        assertEquals(3, result.sectors.size)
+
+        // Sorted descending by percentChange: 半導體 (+3.0%) > 航運 (+1.0%, falls back to open) > 水泥 (-1.5%)
+        assertEquals("半導體", result.sectors[0].name)
+        assertEquals("T24", result.sectors[0].code)
+        assertEquals(3.0, result.sectors[0].percentChange, 0.001)
+
+        assertEquals("航運", result.sectors[1].name)
+        assertEquals(202.0, result.sectors[1].price, 0.001)
+        assertEquals(1.0, result.sectors[1].percentChange, 0.001)
+
+        assertEquals("水泥", result.sectors[2].name)
+        assertEquals(-1.5, result.sectors[2].percentChange, 0.001)
     }
 }

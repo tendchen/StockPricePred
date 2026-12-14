@@ -13,7 +13,7 @@ plugins {
 val appVersionName: String = providers.gradleProperty("appVersion").orNull
     ?.takeIf { it.isNotBlank() }
     ?: ZonedDateTime.now(ZoneId.of("Asia/Taipei"))
-        .format(DateTimeFormatter.ofPattern("'1.0.'yyMMdd.HHmm"))
+        .format(DateTimeFormatter.ofPattern("'1.1.'yyMMdd.HHmm"))
 
 val appVersionOutputDir = layout.buildDirectory.dir("generated/source/appVersion/commonMain/kotlin")
 
