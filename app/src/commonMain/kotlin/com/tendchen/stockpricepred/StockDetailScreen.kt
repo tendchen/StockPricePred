@@ -79,8 +79,12 @@ fun StockDetailScreen(
             null
         }
     }
-    val shortSupportZone = tradingSrSummary?.shortTerm?.supports?.firstOrNull()
-    val shortResistanceZone = tradingSrSummary?.shortTerm?.resistances?.firstOrNull()
+    val nearestSupportLevel = remember(tradingSrSummary) {
+        tradingSrSummary?.nearestSupportAcrossHorizons()
+    }
+    val nearestResistanceLevel = remember(tradingSrSummary) {
+        tradingSrSummary?.nearestResistanceAcrossHorizons()
+    }
 
     if (activeNewsArticle != null) {
         NewsArticleReaderScreen(
@@ -222,14 +226,14 @@ fun StockDetailScreen(
             ) {
                 when (effectiveSelectedTab) {
                     DetailTab.TRADING -> {
-                        // 1. Price Summary Card (精簡 / 詳細，詳細模式含短期支撐／壓力價位)
+                        // 1. Price Summary Card (精簡 / 詳細，詳細模式含最近支撐／壓力價位與短中長標註)
                         if (quote != null && quote.currentPrice >= 0.0) {
                             PriceSummaryCard(
                                 quote = quote,
                                 detail = detail,
                                 referencePrice = referencePrice,
-                                shortSupport = shortSupportZone,
-                                shortResistance = shortResistanceZone,
+                                nearestSupport = nearestSupportLevel,
+                                nearestResistance = nearestResistanceLevel,
                                 isTwMarket = effectiveIsTw,
                                 isDetailed = showDetailedSummary,
                                 onSetDetailed = { detailed ->
@@ -239,7 +243,7 @@ fun StockDetailScreen(
                             )
                         }
 
-                        // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價，含平盤線與短期支撐／壓力線)
+                        // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價，含平盤線與最近支撐／壓力線)
                         IntradayPriceVwapChartCard(
                             symbol = symbol,
                             points = detail?.intradayPoints.orEmpty(),
@@ -247,8 +251,8 @@ fun StockDetailScreen(
                             currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
                             officialAvgPrice = detail?.avgPrice?.takeIf { it > 0.0 },
                             liveTimeLabel = detail?.lastUpdated?.takeIf { it.isNotBlank() } ?: quote?.lastUpdated,
-                            shortSupportPrice = shortSupportZone?.center,
-                            shortResistancePrice = shortResistanceZone?.center,
+                            nearestSupport = nearestSupportLevel,
+                            nearestResistance = nearestResistanceLevel,
                             isTwMarket = effectiveIsTw,
                             isLoading = detail?.isLoading == true,
                             isExpanded = intradayChartExpanded,
@@ -343,8 +347,8 @@ private fun PriceSummaryCard(
     quote: StockQuote,
     detail: StockDetail?,
     referencePrice: Double?,
-    shortSupport: SupportResistanceZone?,
-    shortResistance: SupportResistanceZone?,
+    nearestSupport: NearestSrLevel?,
+    nearestResistance: NearestSrLevel?,
     isTwMarket: Boolean,
     isDetailed: Boolean,
     onSetDetailed: (Boolean) -> Unit
@@ -505,28 +509,28 @@ private fun PriceSummaryCard(
                         )
                     }
 
-                    // Row 3: 短期支撐 / 短期壓力
+                    // Row 3: 最近支撐(短/中/長) / 最近壓力(短/中/長)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val supportLabel = shortSupport?.let {
-                            "短期支撐 (${formatOneDecimal(it.distancePct)}%)"
-                        } ?: "短期支撐"
-                        val resistanceLabel = shortResistance?.let {
-                            val signPct = if (it.distancePct >= 0.0) "+" else ""
-                            "短期壓力 ($signPct${formatOneDecimal(it.distancePct)}%)"
-                        } ?: "短期壓力"
+                        val supportLabel = nearestSupport?.let {
+                            "支撐(${it.shortTag}) ${formatOneDecimal(it.zone.distancePct)}%"
+                        } ?: "最近支撐"
+                        val resistanceLabel = nearestResistance?.let {
+                            val signPct = if (it.zone.distancePct >= 0.0) "+" else ""
+                            "壓力(${it.shortTag}) $signPct${formatOneDecimal(it.zone.distancePct)}%"
+                        } ?: "最近壓力"
                         SummaryMetricCell(
                             label = supportLabel,
-                            value = shortSupport?.let { formatPriceText(it.center) } ?: "-",
-                            valueColor = if (shortSupport != null) Color(0xFF00897B) else Color.Gray,
+                            value = nearestSupport?.let { formatPriceText(it.zone.center) } ?: "-",
+                            valueColor = if (nearestSupport != null) Color(0xFF00897B) else Color.Gray,
                             modifier = Modifier.weight(1f)
                         )
                         SummaryMetricCell(
                             label = resistanceLabel,
-                            value = shortResistance?.let { formatPriceText(it.center) } ?: "-",
-                            valueColor = if (shortResistance != null) Color(0xFFD84315) else Color.Gray,
+                            value = nearestResistance?.let { formatPriceText(it.zone.center) } ?: "-",
+                            valueColor = if (nearestResistance != null) Color(0xFFD84315) else Color.Gray,
                             modifier = Modifier.weight(1f)
                         )
                     }

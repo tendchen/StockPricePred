@@ -46,8 +46,8 @@ internal fun IntradayPriceVwapChartCard(
     currentPrice: Double? = null,
     officialAvgPrice: Double? = null,
     liveTimeLabel: String? = null,
-    shortSupportPrice: Double? = null,
-    shortResistancePrice: Double? = null,
+    nearestSupport: NearestSrLevel? = null,
+    nearestResistance: NearestSrLevel? = null,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
@@ -66,8 +66,8 @@ internal fun IntradayPriceVwapChartCard(
         symbol = symbol,
         points = syncedPoints,
         referencePrice = referencePrice,
-        shortSupportPrice = shortSupportPrice,
-        shortResistancePrice = shortResistancePrice,
+        nearestSupport = nearestSupport,
+        nearestResistance = nearestResistance,
         isTwMarket = isTwMarket,
         isLoading = isLoading,
         isExpanded = isExpanded,
@@ -80,8 +80,8 @@ private fun IntradayPriceVwapChartCardBody(
     symbol: String,
     points: List<IntradayPoint>,
     referencePrice: Double?,
-    shortSupportPrice: Double?,
-    shortResistancePrice: Double?,
+    nearestSupport: NearestSrLevel?,
+    nearestResistance: NearestSrLevel?,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
@@ -145,8 +145,10 @@ private fun IntradayPriceVwapChartCardBody(
                         val activeIdx = selectedIndex?.coerceIn(0, points.lastIndex) ?: points.lastIndex
                         val activePoint = points[activeIdx]
                         val ref = referencePrice?.takeIf { it > 0.0 }
-                        val shortSupport = shortSupportPrice?.takeIf { it > 0.0 }
-                        val shortResistance = shortResistancePrice?.takeIf { it > 0.0 }
+                        val nearSupportLevel = nearestSupport?.takeIf { it.zone.center > 0.0 }
+                        val nearResistanceLevel = nearestResistance?.takeIf { it.zone.center > 0.0 }
+                        val shortSupport = nearSupportLevel?.zone?.center
+                        val shortResistance = nearResistanceLevel?.zone?.center
                         val latestPoint = points.last()
 
                         val upColor = if (isTwMarket) Color(0xFFE53935) else Color(0xFF4CAF50)
@@ -224,18 +226,24 @@ private fun IntradayPriceVwapChartCardBody(
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 IntradayLegendItem(color = priceLineColor, label = "股價")
                                 IntradayLegendItem(color = VwapLineColor, label = "均價")
                                 if (ref != null) {
                                     IntradayLegendItem(color = Color.Gray, label = "平盤")
                                 }
-                                if (shortResistance != null) {
-                                    IntradayLegendItem(color = IntradayResistanceLineColor, label = "壓力")
+                                if (nearResistanceLevel != null) {
+                                    IntradayLegendItem(
+                                        color = IntradayResistanceLineColor,
+                                        label = "壓(${nearResistanceLevel.shortTag})"
+                                    )
                                 }
-                                if (shortSupport != null) {
-                                    IntradayLegendItem(color = IntradaySupportLineColor, label = "支撐")
+                                if (nearSupportLevel != null) {
+                                    IntradayLegendItem(
+                                        color = IntradaySupportLineColor,
+                                        label = "支(${nearSupportLevel.shortTag})"
+                                    )
                                 }
                             }
                         }
@@ -554,9 +562,9 @@ private fun IntradayPriceVwapChartCardBody(
                                     resTopDp = (mid - 9f).coerceIn(0f, 134f)
                                     supTopDp = (resTopDp + 18f).coerceAtMost(152f)
                                 }
-                                if (shortResistance != null && resTopDp != null) {
+                                if (nearResistanceLevel != null && resTopDp != null) {
                                     Text(
-                                        text = "壓 ${formatPriceText(shortResistance)}",
+                                        text = "壓(${nearResistanceLevel.shortTag}) ${formatPriceText(nearResistanceLevel.zone.center)}",
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = IntradayResistanceLineColor,
@@ -572,9 +580,9 @@ private fun IntradayPriceVwapChartCardBody(
                                         softWrap = false
                                     )
                                 }
-                                if (shortSupport != null && supTopDp != null) {
+                                if (nearSupportLevel != null && supTopDp != null) {
                                     Text(
-                                        text = "支 ${formatPriceText(shortSupport)}",
+                                        text = "支(${nearSupportLevel.shortTag}) ${formatPriceText(nearSupportLevel.zone.center)}",
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = IntradaySupportLineColor,
@@ -701,17 +709,17 @@ private fun IntradayPriceVwapChartCardBody(
 private fun IntradayLegendItem(color: Color, label: String) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(8.dp)
+                .size(7.dp)
                 .clip(CircleShape)
                 .background(color)
         )
         Text(
             text = label,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             color = Color.Gray,
             maxLines = 1,
             softWrap = false

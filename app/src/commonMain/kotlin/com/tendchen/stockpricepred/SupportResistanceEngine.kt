@@ -38,6 +38,18 @@ data class SupportResistanceHorizon(
     val supports: List<SupportResistanceZone>     // Near -> Far: [S1, S2]
 )
 
+data class NearestSrLevel(
+    val zone: SupportResistanceZone,
+    val timeframe: SrTimeframe
+) {
+    val shortTag: String
+        get() = when (timeframe) {
+            SrTimeframe.SHORT -> "短"
+            SrTimeframe.MEDIUM -> "中"
+            SrTimeframe.LONG -> "長"
+        }
+}
+
 data class SupportResistanceSummary(
     val currentPrice: Double,
     val shortTerm: SupportResistanceHorizon,
@@ -48,6 +60,33 @@ data class SupportResistanceSummary(
         SrTimeframe.SHORT -> shortTerm
         SrTimeframe.MEDIUM -> mediumTerm
         SrTimeframe.LONG -> longTerm
+    }
+
+    fun nearestSupportAcrossHorizons(): NearestSrLevel? {
+        val candidates = listOf(
+            SrTimeframe.SHORT to shortTerm.supports,
+            SrTimeframe.MEDIUM to mediumTerm.supports,
+            SrTimeframe.LONG to longTerm.supports
+        ).flatMap { (tf, zones) -> zones.map { NearestSrLevel(it, tf) } }
+        return candidates.minWithOrNull(
+            compareBy<NearestSrLevel> {
+                // Round to 0.01% bucket so identical/overlapping prices prefer 短 > 中 > 長
+                (abs(it.zone.distancePct) * 100.0).toLong()
+            }.thenBy { it.timeframe.ordinal }
+        )
+    }
+
+    fun nearestResistanceAcrossHorizons(): NearestSrLevel? {
+        val candidates = listOf(
+            SrTimeframe.SHORT to shortTerm.resistances,
+            SrTimeframe.MEDIUM to mediumTerm.resistances,
+            SrTimeframe.LONG to longTerm.resistances
+        ).flatMap { (tf, zones) -> zones.map { NearestSrLevel(it, tf) } }
+        return candidates.minWithOrNull(
+            compareBy<NearestSrLevel> {
+                (abs(it.zone.distancePct) * 100.0).toLong()
+            }.thenBy { it.timeframe.ordinal }
+        )
     }
 }
 

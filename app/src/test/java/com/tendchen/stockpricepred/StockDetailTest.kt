@@ -1338,4 +1338,64 @@ class StockDetailTest {
         assertEquals(650.0, series.monthEndPrices[12]!!, 0.001)
         assertNull(series.monthEndPrices[3])
     }
+
+    @Test
+    fun nearestAcrossHorizons_picksClosestLevelAndTagsHorizon() {
+        fun zone(code: String, isRes: Boolean, center: Double, cur: Double) = SupportResistanceZone(
+            code = code,
+            isResistance = isRes,
+            center = center,
+            low = center - 1.0,
+            high = center + 1.0,
+            distancePct = ((center - cur) / cur) * 100.0,
+            strength = SrStrength.MEDIUM,
+            score = 5.0,
+            touches = 2,
+            reasons = listOf("波段轉折")
+        )
+
+        val cur = 100.0
+        val summary = SupportResistanceSummary(
+            currentPrice = cur,
+            shortTerm = SupportResistanceHorizon(
+                timeframe = SrTimeframe.SHORT,
+                currentPrice = cur,
+                atr14 = 2.0,
+                resistances = listOf(zone("R1", true, 108.0, cur)),
+                supports = listOf(zone("S1", false, 94.0, cur))
+            ),
+            mediumTerm = SupportResistanceHorizon(
+                timeframe = SrTimeframe.MEDIUM,
+                currentPrice = cur,
+                atr14 = 2.0,
+                resistances = listOf(zone("R1", true, 106.0, cur)),
+                supports = listOf(zone("S1", false, 98.0, cur)) // closer support than short (94)
+            ),
+            longTerm = SupportResistanceHorizon(
+                timeframe = SrTimeframe.LONG,
+                currentPrice = cur,
+                atr14 = 2.0,
+                resistances = listOf(zone("R1", true, 103.0, cur)), // closer resistance than short & medium
+                supports = listOf(zone("S1", false, 90.0, cur))
+            )
+        )
+
+        val nearestSup = summary.nearestSupportAcrossHorizons()!!
+        assertEquals(98.0, nearestSup.zone.center, 0.001)
+        assertEquals(SrTimeframe.MEDIUM, nearestSup.timeframe)
+        assertEquals("中", nearestSup.shortTag)
+
+        val nearestRes = summary.nearestResistanceAcrossHorizons()!!
+        assertEquals(103.0, nearestRes.zone.center, 0.001)
+        assertEquals(SrTimeframe.LONG, nearestRes.timeframe)
+        assertEquals("長", nearestRes.shortTag)
+
+        // Tie-breaking: when short and medium have the same level, prefer 短
+        val tieSummary = summary.copy(
+            shortTerm = summary.shortTerm.copy(supports = listOf(zone("S1", false, 98.0, cur)))
+        )
+        val tieSup = tieSummary.nearestSupportAcrossHorizons()!!
+        assertEquals(SrTimeframe.SHORT, tieSup.timeframe)
+        assertEquals("短", tieSup.shortTag)
+    }
 }
