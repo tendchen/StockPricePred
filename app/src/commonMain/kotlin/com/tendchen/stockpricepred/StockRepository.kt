@@ -886,10 +886,14 @@ private data class TwRealtimeQuote(
         val price: Double,
         val change: Double,
         val percentChange: Double,
+        val open: Double?,
         val high: Double?,
         val low: Double?,
         val prevClose: Double,
-        val time: String?
+        val time: String?,
+        val timestampSec: Long?,
+        val volumeLots: Float?,
+        val hasRealTrade: Boolean
     )
 
     private suspend fun fetchTwMisItem(symbol: String): JsonObject? {
@@ -933,18 +937,23 @@ private data class TwRealtimeQuote(
 
             val zStr = item["z"]?.jsonPrimitive?.contentOrNull ?: "-"
             val yStr = item["y"]?.jsonPrimitive?.contentOrNull ?: "0"
+            val oStr = item["o"]?.jsonPrimitive?.contentOrNull ?: "-"
             val hStr = item["h"]?.jsonPrimitive?.contentOrNull ?: "-"
             val lStr = item["l"]?.jsonPrimitive?.contentOrNull ?: "-"
             val tStr = item["t"]?.jsonPrimitive?.contentOrNull ?: ""
             val tlong = item["tlong"]?.jsonPrimitive?.longOrNull
+            val tvVal = item["tv"]?.jsonPrimitive?.floatOrNull
+            val vVal = item["v"]?.jsonPrimitive?.floatOrNull
             val aStr = item["a"]?.jsonPrimitive?.contentOrNull?.split("_")?.firstOrNull() ?: "-"
             val bStr = item["b"]?.jsonPrimitive?.contentOrNull?.split("_")?.firstOrNull() ?: "-"
 
             val prevClose = yStr.toDoubleOrNull() ?: return null
+            val zPrice = zStr.toDoubleOrNull()?.takeIf { it > 0.0 }
+            val hasRealTrade = zPrice != null
 
-            val rawPrice = zStr.toDoubleOrNull()
-                ?: aStr.toDoubleOrNull()
-                ?: bStr.toDoubleOrNull()
+            val rawPrice = zPrice
+                ?: aStr.toDoubleOrNull()?.takeIf { it > 0.0 }
+                ?: bStr.toDoubleOrNull()?.takeIf { it > 0.0 }
                 ?: prevClose
 
             if (rawPrice <= 0.0) return null
@@ -952,8 +961,11 @@ private data class TwRealtimeQuote(
             val price = rawPrice
             val change = price - prevClose
             val percentChange = if (prevClose > 0) (change / prevClose) * 100 else 0.0
-            val high = hStr.toDoubleOrNull()
-            val low = lStr.toDoubleOrNull()
+            val open = oStr.toDoubleOrNull()?.takeIf { it > 0.0 }
+            val high = hStr.toDoubleOrNull()?.takeIf { it > 0.0 }
+            val low = lStr.toDoubleOrNull()?.takeIf { it > 0.0 }
+            val timestampSec = tlong?.takeIf { it > 0L }?.let { it / 1000L }
+            val volumeLots = (tvVal ?: vVal)?.coerceAtLeast(0f)
 
             val formattedTime = formatTwMisTime(tStr, tlong)
 
@@ -961,14 +973,61 @@ private data class TwRealtimeQuote(
                 price = price,
                 change = change,
                 percentChange = percentChange,
+                open = open,
                 high = high,
                 low = low,
                 prevClose = prevClose,
-                time = formattedTime
+                time = formattedTime,
+                timestampSec = timestampSec,
+                volumeLots = volumeLots,
+                hasRealTrade = hasRealTrade
             )
         } catch (e: Throwable) {
             null
         }
+    }
+
+    internal fun parseTwRealtimeChartPayload(jsonStr: String): JsonObject? {
+        val parsed = safeParseJson(jsonStr) ?: return null
+        val arr = parsed as? JsonArray ?: return null
+        val chartObj = arr.firstOrNull()?.jsonObject?.get("chart")?.jsonObject ?: return null
+        if (chartObj["meta"]?.jsonObject == null) return null
+        return chartObj
+    }
+
+    internal fun resolveTwIntradaySeries(
+        intradayTimestamps: List<Long>,
+        intradayCloses: List<Double>,
+        intradayVolumes: List<Float>,
+        realtimeTimestampSec: Long?,
+        realtimePrice: Double?,
+        realtimeOpen: Double?,
+        realtimeVolumeLots: Float?,
+        hasRealTrade: Boolean
+    ): Triple<List<Long>, List<Double>, List<Float>> {
+        if (hasRealTrade && realtimeTimestampSec != null && realtimePrice != null && realtimePrice > 0.0) {
+            val taipeiOffsetSec = 8L * 3600L
+            val twDay = (realtimeTimestampSec + taipeiOffsetSec) / 86400L
+            val chartDay = intradayTimestamps.lastOrNull()?.let { (it + taipeiOffsetSec) / 86400L }
+            if (chartDay == null || chartDay < twDay) {
+                val sessionOpenSec = twDay * 86400L - taipeiOffsetSec + 9L * 3600L
+                val vol = (realtimeVolumeLots ?: 0f).coerceAtLeast(0f)
+                return if (realtimeOpen != null && realtimeOpen > 0.0 && realtimeTimestampSec > sessionOpenSec + 30L) {
+                    Triple(
+                        listOf(sessionOpenSec, realtimeTimestampSec),
+                        listOf(realtimeOpen, realtimePrice),
+                        listOf(0f, vol)
+                    )
+                } else {
+                    Triple(
+                        listOf(realtimeTimestampSec),
+                        listOf(realtimePrice),
+                        listOf(vol)
+                    )
+                }
+            }
+        }
+        return Triple(intradayTimestamps, intradayCloses, intradayVolumes)
     }
 
     private fun getRangeString(historyDays: Int, strategy: Int, forecastDays: Int = 5): String {
@@ -990,16 +1049,38 @@ private data class TwRealtimeQuote(
 
     fun getStockQuoteFlow(symbol: String, historyDays: Int, forecastDays: Int, strategy: Int): Flow<StockQuote> = flow {
         var hasEmittedValidQuote = false
+        val isTwSymbol = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
         while (true) {
             try {
-                val intradayStr = api.getChart(symbol, range = "1d", interval = "5m")
-                val intradayRoot = safeParseJson(intradayStr)?.jsonObject
-                val intradayResult = intradayRoot?.get("chart")?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+                val intradayResult: JsonObject? = if (isTwSymbol) {
+                    val twChart = try {
+                        parseTwRealtimeChartPayload(api.getTwRealtimeChart(symbol))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    twChart ?: run {
+                        val fallbackStr = api.getChart(symbol, range = "1d", interval = "5m")
+                        safeParseJson(fallbackStr)?.jsonObject
+                            ?.get("chart")?.jsonObject
+                            ?.get("result")?.jsonArray
+                            ?.firstOrNull()?.jsonObject
+                    }
+                } else {
+                    val intradayStr = api.getChart(symbol, range = "1d", interval = "5m")
+                    safeParseJson(intradayStr)?.jsonObject
+                        ?.get("chart")?.jsonObject
+                        ?.get("result")?.jsonArray
+                        ?.firstOrNull()?.jsonObject
+                }
                 val metaObj = intradayResult?.get("meta")?.jsonObject
                 val timestampsArr = intradayResult?.get("timestamp")?.jsonArray ?: emptyList()
                 val indicatorsObj = intradayResult?.get("indicators")?.jsonObject
                 val quoteArr = indicatorsObj?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
                 val closeArr = quoteArr?.get("close")?.jsonArray ?: emptyList()
+                val highArr = quoteArr?.get("high")?.jsonArray ?: emptyList()
+                val lowArr = quoteArr?.get("low")?.jsonArray ?: emptyList()
 
                 val volumeArr = quoteArr?.get("volume")?.jsonArray ?: emptyList()
                 val rawVolumes = volumeArr.map { it.jsonPrimitive.floatOrNull ?: 0f }
@@ -1007,7 +1088,7 @@ private data class TwRealtimeQuote(
                 val rawTimestamps = timestampsArr.map { it.jsonPrimitive.longOrNull ?: 0L }
 
                 val validPairs = rawCloses.indices.filter { i ->
-                    i < rawTimestamps.size && rawCloses[i] != null
+                    i < rawTimestamps.size && rawCloses[i] != null && rawCloses[i]!! > 0.0
                 }.map { i ->
                     Triple(rawTimestamps[i], rawCloses[i]!!, if (i < rawVolumes.size) rawVolumes[i] else 0f)
                 }
@@ -1015,6 +1096,8 @@ private data class TwRealtimeQuote(
                 val intradayTimestamps = validPairs.map { it.first }
                 val intradayCloses = validPairs.map { it.second }
                 val intradayVolumes = validPairs.map { it.third }
+                val intradayHighFallback = highArr.mapNotNull { it.jsonPrimitive.doubleOrNull }.filter { it > 0.0 }.maxOrNull()
+                val intradayLowFallback = lowArr.mapNotNull { it.jsonPrimitive.doubleOrNull }.filter { it > 0.0 }.minOrNull()
 
                 val rangeStr = getRangeString(historyDays, strategy, forecastDays)
 
@@ -1050,8 +1133,8 @@ private data class TwRealtimeQuote(
                 val regularMarketPrice = metaObj?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull
                 val regularMarketTime = metaObj?.get("regularMarketTime")?.jsonPrimitive?.longOrNull
                 val chartPreviousClose = metaObj?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull
-                val regularMarketDayHigh = metaObj?.get("regularMarketDayHigh")?.jsonPrimitive?.doubleOrNull
-                val regularMarketDayLow = metaObj?.get("regularMarketDayLow")?.jsonPrimitive?.doubleOrNull
+                val regularMarketDayHigh = metaObj?.get("regularMarketDayHigh")?.jsonPrimitive?.doubleOrNull ?: intradayHighFallback
+                val regularMarketDayLow = metaObj?.get("regularMarketDayLow")?.jsonPrimitive?.doubleOrNull ?: intradayLowFallback
                 val postMarketPrice = metaObj?.get("postMarketPrice")?.jsonPrimitive?.doubleOrNull
                 val preMarketPrice = metaObj?.get("preMarketPrice")?.jsonPrimitive?.doubleOrNull
                 val fulldayPrice = metaObj?.get("fulldayPrice")?.jsonPrimitive?.doubleOrNull
@@ -1062,12 +1145,13 @@ private data class TwRealtimeQuote(
 
                 val fetchedCompanyName = metaObj?.get("shortName")?.jsonPrimitive?.contentOrNull
                     ?: metaObj?.get("longName")?.jsonPrimitive?.contentOrNull
+                    ?: metaObj?.get("name")?.jsonPrimitive?.contentOrNull
                     ?: usCompanyNameMap[symbol.uppercase().trim()]
 
                 val lastTradeTime = regularMarketTime ?: intradayTimestamps.lastOrNull()
                 val yahooTime = if (lastTradeTime != null && lastTradeTime > 0) formatEpochMsToTime(lastTradeTime * 1000) else ""
 
-                val realtimeTw = if (symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")) {
+                val realtimeTw = if (isTwSymbol) {
                     fetchTwRealtime(symbol)
                 } else {
                     null
@@ -1075,10 +1159,25 @@ private data class TwRealtimeQuote(
                 val currentTime = if (realtimeTw?.time?.isNotBlank() == true) realtimeTw.time else yahooTime
 
                 if (metaObj != null) {
-                    val useIntraday = intradayCloses.size >= 2
-                    val chartTimestamps = if (useIntraday) intradayTimestamps else filteredHistoryTimestamps.takeLast(20)
-                    val chartPoints = if (useIntraday) intradayCloses.map { it.toFloat() } else filteredHistoryCloses.takeLast(20).map { it.toFloat() }
-                    val chartVolumes = if (useIntraday) intradayVolumes else filteredHistoryVolumes.takeLast(20)
+                    val (resolvedTimestamps, resolvedCloses, resolvedVolumes) = if (isTwSymbol) {
+                        resolveTwIntradaySeries(
+                            intradayTimestamps = intradayTimestamps,
+                            intradayCloses = intradayCloses,
+                            intradayVolumes = intradayVolumes,
+                            realtimeTimestampSec = realtimeTw?.timestampSec,
+                            realtimePrice = realtimeTw?.price,
+                            realtimeOpen = realtimeTw?.open,
+                            realtimeVolumeLots = realtimeTw?.volumeLots,
+                            hasRealTrade = realtimeTw?.hasRealTrade == true
+                        )
+                    } else {
+                        Triple(intradayTimestamps, intradayCloses, intradayVolumes)
+                    }
+
+                    val useIntraday = resolvedCloses.isNotEmpty()
+                    val chartTimestamps = if (useIntraday) resolvedTimestamps else filteredHistoryTimestamps.takeLast(20)
+                    val chartPoints = if (useIntraday) resolvedCloses.map { it.toFloat() } else filteredHistoryCloses.takeLast(20).map { it.toFloat() }
+                    val chartVolumes = if (useIntraday) resolvedVolumes else filteredHistoryVolumes.takeLast(20)
 
                     val regPrice: Double = realtimeTw?.price ?: regularMarketPrice ?: filteredHistoryCloses.lastOrNull() ?: 0.0
                     val prevClose = realtimeTw?.prevClose ?: (if (filteredHistoryCloses.size >= 2) filteredHistoryCloses[filteredHistoryCloses.size - 2] else (chartPreviousClose ?: regPrice))
@@ -1233,9 +1332,13 @@ private data class TwRealtimeQuote(
         isTwMarket: Boolean,
         limit: Int = 10
     ): Pair<Double?, List<TradeTick>> {
-        val root = safeParseJson(jsonStr)?.jsonObject ?: return null to emptyList()
-        val result = root["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
-            ?: return null to emptyList()
+        val twChart = parseTwRealtimeChartPayload(jsonStr)
+        val volumeAlreadyInLots = twChart != null
+        val result = twChart ?: run {
+            val root = safeParseJson(jsonStr)?.jsonObject ?: return null to emptyList()
+            root["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+                ?: return null to emptyList()
+        }
         val metaObj = result["meta"]?.jsonObject
         val referencePrice = metaObj?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull
             ?: metaObj?.get("previousClose")?.jsonPrimitive?.doubleOrNull
@@ -1258,10 +1361,14 @@ private data class TwRealtimeQuote(
                 0.0
             }
             val displayVol = if (isTwMarket) {
-                when {
-                    rawVol >= 1000.0 -> round(rawVol / 1000.0)
-                    rawVol > 0.0 -> (round(rawVol / 100.0) / 10.0).coerceAtLeast(0.1)
-                    else -> 0.0
+                if (volumeAlreadyInLots) {
+                    round(rawVol).coerceAtLeast(0.0)
+                } else {
+                    when {
+                        rawVol >= 1000.0 -> round(rawVol / 1000.0)
+                        rawVol > 0.0 -> (round(rawVol / 100.0) / 10.0).coerceAtLeast(0.1)
+                        else -> 0.0
+                    }
                 }
             } else {
                 round(rawVol).coerceAtLeast(0.0)
@@ -1386,11 +1493,27 @@ private data class TwRealtimeQuote(
                         }
                     }
 
-                    // 2. Refresh Yahoo 1m intraday trades on first load & periodically for backfill up to 10 rows
+                    // 2. Refresh real-time 1m intraday trades on first load & periodically for backfill up to 10 rows
                     if (pollIndex % 6 == 0 || cachedYahooTrades.isEmpty()) {
                         try {
-                            val intradayStr = api.getChart(symbol, range = "1d", interval = "1m")
-                            val (yahooRef, yahooTrades) = parseYahooIntradayTrades(intradayStr, isTwMarket = true, limit = 10)
+                            val twChartStr = try {
+                                api.getTwRealtimeChart(symbol)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            val (twRef, twTrades) = if (twChartStr != null) {
+                                parseYahooIntradayTrades(twChartStr, isTwMarket = true, limit = 10)
+                            } else {
+                                null to emptyList()
+                            }
+                            val (yahooRef, yahooTrades) = if (twTrades.isNotEmpty()) {
+                                twRef to twTrades
+                            } else {
+                                val intradayStr = api.getChart(symbol, range = "1d", interval = "1m")
+                                parseYahooIntradayTrades(intradayStr, isTwMarket = true, limit = 10)
+                            }
                             if (cachedReferencePrice == null && yahooRef != null) {
                                 cachedReferencePrice = yahooRef
                             }

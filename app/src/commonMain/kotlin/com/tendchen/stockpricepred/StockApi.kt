@@ -17,6 +17,14 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         return client.get(wrapUrl(fullUrl)).body()
     }
 
+    suspend fun getTwRealtimeChart(symbol: String): String {
+        val normalized = symbol.uppercase().trim()
+        val encodedSymbols = "[\"$normalized\"]".encodeURLQueryComponent()
+        val refreshSec = currentEpochSeconds()
+        val fullUrl = "https://tw.stock.yahoo.com/_td-stock/api/resource/FinanceChartService.ApacLibraCharts;autoRefresh=$refreshSec;symbols=$encodedSymbols;type=tick"
+        return client.get(wrapUrl(fullUrl)).body()
+    }
+
     suspend fun getChartWithDividends(symbol: String, range: String = "5y", interval: String = "1d"): String {
         val encodedSymbol = symbol.encodeURLPathPart()
         val fullUrl = "https://query2.finance.yahoo.com/v8/finance/chart/$encodedSymbol?range=$range&interval=$interval&events=div"

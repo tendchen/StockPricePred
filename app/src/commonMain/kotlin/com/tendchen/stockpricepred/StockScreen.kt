@@ -656,7 +656,7 @@ fun StockSparklineWithVolume(
         i < timestamps.size && i < volumes.size && points[i].isFinite() && points[i] > 0f
     }
 
-    if (validIndices.size < 2) return
+    if (validIndices.isEmpty()) return
 
     val validPoints = validIndices.map { points[it] }
     val validTimestamps = validIndices.map { timestamps[it] }
@@ -690,13 +690,19 @@ fun StockSparklineWithVolume(
             val endTime = maxOf(validTimestamps.last().toDouble(), startTime + sessionSeconds)
             val timeSpan = (endTime - startTime).coerceAtLeast(1.0)
 
-            val currentTradingX = (((validTimestamps.last().toDouble() - startTime) / timeSpan) * width)
+            val rawTradingX = (((validTimestamps.last().toDouble() - startTime) / timeSpan) * width)
                 .toFloat().coerceIn(0f, width)
+            val currentTradingX = if (validPoints.size == 1) maxOf(rawTradingX, 8.dp.toPx().coerceAtMost(width)) else rawTradingX
 
             val flatY = priceHeight - ((safeClose - minPrice) / priceRange) * priceHeight
             drawDashedLine(y = flatY, width = currentTradingX, color = Color.Gray.copy(alpha = 0.7f))
 
-            val barWidth = ((width / timeSpan) * 300.0).toFloat().coerceIn(1.5f, 6f)
+            val intervalSec = if (validTimestamps.size >= 2) {
+                (validTimestamps[1] - validTimestamps[0]).coerceIn(60L, 3600L).toDouble()
+            } else {
+                60.0
+            }
+            val barWidth = ((width / timeSpan) * intervalSec).toFloat().coerceIn(1.2f, 6f)
 
             // 1. Draw Volume Bars
             validIndices.forEachIndexed { idx, _ ->
@@ -714,26 +720,37 @@ fun StockSparklineWithVolume(
                 )
             }
 
-            // 2. Draw Price Path
-            val path = Path()
-            validIndices.forEachIndexed { idx, _ ->
-                val t = validTimestamps[idx].toDouble()
-                val price = validPoints[idx]
-                val x = (((t - startTime) / timeSpan) * width).toFloat().coerceIn(0f, width)
-                val y = priceHeight - ((price - minPrice) / priceRange) * priceHeight
+            // 2. Draw Price Path (or single opening dot right at 09:00)
+            if (validPoints.size == 1) {
+                val x = (((validTimestamps[0].toDouble() - startTime) / timeSpan) * width)
+                    .toFloat().coerceIn(2.dp.toPx(), width)
+                val y = priceHeight - ((validPoints[0] - minPrice) / priceRange) * priceHeight
+                drawCircle(
+                    color = lineColor,
+                    radius = 2.5.dp.toPx(),
+                    center = Offset(x, y)
+                )
+            } else {
+                val path = Path()
+                validIndices.forEachIndexed { idx, _ ->
+                    val t = validTimestamps[idx].toDouble()
+                    val price = validPoints[idx]
+                    val x = (((t - startTime) / timeSpan) * width).toFloat().coerceIn(0f, width)
+                    val y = priceHeight - ((price - minPrice) / priceRange) * priceHeight
 
-                if (idx == 0) {
-                    path.moveTo(x, y)
-                } else {
-                    path.lineTo(x, y)
+                    if (idx == 0) {
+                        path.moveTo(x, y)
+                    } else {
+                        path.lineTo(x, y)
+                    }
                 }
-            }
 
-            drawPath(
-                path = path,
-                color = lineColor,
-                style = Stroke(width = 2.dp.toPx())
-            )
+                drawPath(
+                    path = path,
+                    color = lineColor,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
         } catch (e: Throwable) {
             // Ignore render error safely
         }

@@ -451,4 +451,86 @@ class StockDetailTest {
         )
         assertEquals("v${AppVersionInfo.VERSION_NAME}", AppVersionInfo.DISPLAY_VERSION)
     }
+
+    @Test
+    fun parseYahooIntradayTrades_parsesYahooTwRealtimeApacLibraChartsInLots() {
+        val json = """
+            [
+              {
+                "symbol": "2330.TW",
+                "chart": {
+                  "meta": {
+                    "symbol": "2330.TW",
+                    "regularMarketPrice": 2075.0,
+                    "chartPreviousClose": 2010.0,
+                    "previousClose": 2010.0
+                  },
+                  "timestamp": [1797210000, 1797210060],
+                  "indicators": {
+                    "quote": [
+                      {
+                        "open": [2045.0, 2060.0],
+                        "high": [2065.0, 2075.0],
+                        "low": [2045.0, 2060.0],
+                        "close": [2060.0, 2070.0],
+                        "volume": [2337, 343]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+        """.trimIndent()
+
+        val chart = repository.parseTwRealtimeChartPayload(json)
+        assertNotNull(chart)
+
+        val (refPrice, trades) = repository.parseYahooIntradayTrades(json, isTwMarket = true, limit = 10)
+        assertEquals(2010.0, refPrice!!, 0.001)
+        assertEquals(2, trades.size)
+        assertEquals(2070.0, trades[0].price, 0.001)
+        assertEquals(343.0, trades[0].volume, 0.001)
+        assertTrue(trades[0].isLots)
+        assertEquals(2060.0, trades[1].price, 0.001)
+        assertEquals(2337.0, trades[1].volume, 0.001)
+    }
+
+    @Test
+    fun resolveTwIntradaySeries_replacesPreviousDayChartWhenTodayTradeStarts() {
+        // Previous day 2026-12-11 13:25 & 13:30 Taipei (UTC+8)
+        val prevDayTs = listOf(1796966700L, 1796967000L)
+        val prevDayCloses = listOf(2005.0, 2010.0)
+        val prevDayVols = listOf(500f, 800f)
+
+        // Today 2026-12-14 09:02:00 Taipei = 1797210120
+        val todayTradeTs = 1797210120L
+        val (resolvedTs, resolvedCloses, resolvedVols) = repository.resolveTwIntradaySeries(
+            intradayTimestamps = prevDayTs,
+            intradayCloses = prevDayCloses,
+            intradayVolumes = prevDayVols,
+            realtimeTimestampSec = todayTradeTs,
+            realtimePrice = 2070.0,
+            realtimeOpen = 2045.0,
+            realtimeVolumeLots = 120f,
+            hasRealTrade = true
+        )
+
+        // Should discard previous day's chart and start at today's 09:00 open -> 09:02 trade
+        assertEquals(listOf(1797210000L, todayTradeTs), resolvedTs)
+        assertEquals(listOf(2045.0, 2070.0), resolvedCloses)
+        assertEquals(listOf(0f, 120f), resolvedVols)
+
+        // Before 09:00 (hasRealTrade = false), keep previous day's chart
+        val (preMarketTs, _, _) = repository.resolveTwIntradaySeries(
+            intradayTimestamps = prevDayTs,
+            intradayCloses = prevDayCloses,
+            intradayVolumes = prevDayVols,
+            realtimeTimestampSec = 1797209400L, // 08:50 Taipei
+            realtimePrice = 2010.0,
+            realtimeOpen = null,
+            realtimeVolumeLots = 0f,
+            hasRealTrade = false
+        )
+        assertEquals(prevDayTs, preMarketTs)
+    }
 }
