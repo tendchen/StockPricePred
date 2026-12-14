@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Close
@@ -292,19 +293,47 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                             focusedContainerColor = MaterialTheme.colorScheme.surface,
                             unfocusedContainerColor = MaterialTheme.colorScheme.surface
                         ),
-                        trailingIcon = if (searchQuery.isNotEmpty()) {
-                            {
-                                IconButton(onClick = {
-                                    searchQuery = ""
-                                    expanded = false
-                                    showNoResults = false
-                                    viewModel.clearSearch()
-                                }, modifier = Modifier.size(26.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(15.dp))
+                        trailingIcon = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(end = 6.dp)
+                            ) {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = {
+                                            searchQuery = ""
+                                            expanded = false
+                                            showNoResults = false
+                                            viewModel.clearSearch()
+                                        },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Clear",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                }
+                                Button(
+                                    onClick = { submitFirstSearchMatch() },
+                                    enabled = searchQuery.isNotBlank(),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .widthIn(min = 44.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text(
+                                        text = if (isTwMarket) "加入" else "Add",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
-                        } else {
-                            null
                         }
                     )
 
@@ -346,25 +375,6 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                             }
                         }
                     }
-                }
-
-                Spacer(modifier = Modifier.width(4.dp))
-
-                Button(
-                    onClick = { submitFirstSearchMatch() },
-                    enabled = searchQuery.isNotBlank(),
-                    modifier = Modifier
-                        .height(44.dp)
-                        .width(48.dp),
-                    contentPadding = PaddingValues(0.dp)
-                ) {
-                    Text(
-                        text = if (isTwMarket) "加入" else "Add",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        softWrap = false
-                    )
                 }
 
                 Spacer(modifier = Modifier.width(2.dp))

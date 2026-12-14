@@ -907,18 +907,19 @@ private fun Dividend5YearCard(
                         }
 
                         if (isTwMarket) {
+                            val isZeroYear = item.totalDividend <= 0.0
                             Text(
-                                text = formatPriceText(item.cashDividend),
+                                text = if (isZeroYear) "0" else formatPriceText(item.cashDividend),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = YearPaletteLatest,
+                                color = if (item.cashDividend > 0.0) YearPaletteLatest else Color.Gray,
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 softWrap = false,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = formatPriceText(item.stockDividend),
+                                text = if (isZeroYear) "0" else formatPriceText(item.stockDividend),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (item.stockDividend > 0.0) YearPaletteMid else Color.Gray,
@@ -928,16 +929,17 @@ private fun Dividend5YearCard(
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = formatPriceText(item.totalDividend),
+                                text = if (isZeroYear) "0" else formatPriceText(item.totalDividend),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = GrossMarginColor,
+                                color = if (isZeroYear) Color.Gray else GrossMarginColor,
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 softWrap = false,
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
+                            val isZeroYear = item.cashDividend <= 0.0
                             Text(
                                 text = "${item.payoutCount} 次",
                                 fontSize = 13.sp,
@@ -948,10 +950,10 @@ private fun Dividend5YearCard(
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = "$${formatPriceText(item.cashDividend)}",
+                                text = if (isZeroYear) "$0" else "$${formatPriceText(item.cashDividend)}",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = GrossMarginColor,
+                                color = if (isZeroYear) Color.Gray else GrossMarginColor,
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 softWrap = false,

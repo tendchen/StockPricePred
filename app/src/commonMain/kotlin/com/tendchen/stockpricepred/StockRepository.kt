@@ -1884,7 +1884,30 @@ private data class TwRealtimeQuote(
         )
     }
 
-    internal fun parseFinMindDividends(jsonStr: String): List<AnnualDividendSummary> {
+    internal fun fillContinuousFiveYearDividends(
+        summaries: List<AnnualDividendSummary>,
+        referenceEndYear: Int? = null
+    ): List<AnnualDividendSummary> {
+        if (summaries.isEmpty()) return emptyList()
+        val byYear = summaries.associateBy { it.year }
+        val maxYear = summaries.maxOf { it.year }
+        val endYear = if (referenceEndYear != null) maxOf(maxYear, referenceEndYear) else maxYear
+        val startYear = endYear - 4
+        return (startYear..endYear).map { yr ->
+            byYear[yr] ?: AnnualDividendSummary(
+                year = yr,
+                cashDividend = 0.0,
+                stockDividend = 0.0,
+                payoutCount = 0,
+                payouts = emptyList()
+            )
+        }
+    }
+
+    internal fun parseFinMindDividends(
+        jsonStr: String,
+        referenceEndYear: Int? = null
+    ): List<AnnualDividendSummary> {
         val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
         val dataArr = root["data"]?.jsonArray ?: return emptyList()
 
@@ -1925,9 +1948,8 @@ private data class TwRealtimeQuote(
             )
         }
 
-        return byYear.entries
+        val summaries = byYear.entries
             .sortedBy { it.key }
-            .takeLast(5)
             .map { (yr, acc) ->
                 val sortedPayouts = acc.payouts.sortedBy { it.exDate }
                 AnnualDividendSummary(
@@ -1938,9 +1960,14 @@ private data class TwRealtimeQuote(
                     payouts = sortedPayouts
                 )
             }
+        return fillContinuousFiveYearDividends(summaries, referenceEndYear)
     }
 
-    internal fun parseYahooDividends(jsonStr: String, defaultTzOffsetSec: Long = -18000L): List<AnnualDividendSummary> {
+    internal fun parseYahooDividends(
+        jsonStr: String,
+        defaultTzOffsetSec: Long = -18000L,
+        referenceEndYear: Int? = null
+    ): List<AnnualDividendSummary> {
         val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
         val result = root["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject ?: return emptyList()
         val tzOffset = result["meta"]?.jsonObject?.get("gmtoffset")?.jsonPrimitive?.longOrNull ?: defaultTzOffsetSec
@@ -1970,9 +1997,8 @@ private data class TwRealtimeQuote(
             )
         }
 
-        return byYear.entries
+        val summaries = byYear.entries
             .sortedBy { it.key }
-            .takeLast(5)
             .map { (yr, acc) ->
                 val sortedPayouts = acc.payouts.sortedBy { it.exDate }
                 AnnualDividendSummary(
@@ -1983,12 +2009,18 @@ private data class TwRealtimeQuote(
                     payouts = sortedPayouts
                 )
             }
+        return fillContinuousFiveYearDividends(summaries, referenceEndYear)
     }
 
     suspend fun fetchFundamentalData(symbol: String, isTwMarket: Boolean): FundamentalData {
         val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
         val nowSec = currentEpochSeconds()
-        val currentYear = formatEpochSecToDate(nowSec, 28800L).take(4).toIntOrNull() ?: 2026
+        val nowDate = formatEpochSecToDate(nowSec, 28800L)
+        val currentYear = nowDate.take(4).toIntOrNull() ?: 2026
+        val currentMonth = nowDate.substring(5, 7).toIntOrNull() ?: 12
+        // Avoid showing a premature "0" for the brand-new year in Jan–Jun before annual dividends are declared;
+        // once a stock actually declares a dividend for currentYear, maxYear already includes it.
+        val dividendEndYear = if (currentMonth >= 7) currentYear else currentYear - 1
         val startDate = "${currentYear - 5}-01-01"
         val yahooTypes = listOf(
             "quarterlyOperatingRevenue",
@@ -2027,7 +2059,8 @@ private data class TwRealtimeQuote(
 
                 var dividends = try {
                     parseFinMindDividends(
-                        api.getFinMindData("TaiwanStockDividend", code, startDate)
+                        api.getFinMindData("TaiwanStockDividend", code, startDate),
+                        referenceEndYear = dividendEndYear
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -2052,7 +2085,11 @@ private data class TwRealtimeQuote(
                 if (dividends.isEmpty()) {
                     try {
                         val divStr = api.getChartWithDividends(symbol, range = "10y", interval = "1d")
-                        dividends = parseYahooDividends(divStr, defaultTzOffsetSec = 28800L)
+                        dividends = parseYahooDividends(
+                            divStr,
+                            defaultTzOffsetSec = 28800L,
+                            referenceEndYear = dividendEndYear
+                        )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
@@ -2090,7 +2127,11 @@ private data class TwRealtimeQuote(
 
                 val dividends = try {
                     val divStr = api.getChartWithDividends(symbol, range = "10y", interval = "1d")
-                    parseYahooDividends(divStr, defaultTzOffsetSec = -18000L)
+                    parseYahooDividends(
+                        divStr,
+                        defaultTzOffsetSec = -18000L,
+                        referenceEndYear = dividendEndYear
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {

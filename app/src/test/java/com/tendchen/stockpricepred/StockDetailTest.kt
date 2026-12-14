@@ -417,4 +417,29 @@ class StockDetailTest {
         assertEquals("2026-05-08", parsed[4].payouts[0].exDate)
         assertEquals("2026-08-07", parsed[4].payouts[1].exDate)
     }
+
+    @Test
+    fun parseFinMindDividends_fillsMissingGapYearsWithZero() {
+        val json = """
+            {
+              "msg": "success",
+              "status": 200,
+              "data": [
+                {"date": "2022-08-01", "CashEarningsDistribution": 1.8, "CashStatutorySurplus": 0.0, "StockEarningsDistribution": 0.0, "StockStatutorySurplus": 0.0, "CashExDividendTradingDate": "2022-07-20"},
+                {"date": "2023-08-01", "CashEarningsDistribution": 1.35, "CashStatutorySurplus": 0.0, "StockEarningsDistribution": 0.0, "StockStatutorySurplus": 0.0, "CashExDividendTradingDate": "2023-07-18"},
+                {"date": "2026-08-01", "CashEarningsDistribution": 0.5, "CashStatutorySurplus": 0.0, "StockEarningsDistribution": 0.0, "StockStatutorySurplus": 0.0, "CashExDividendTradingDate": "2026-07-15"}
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseFinMindDividends(json, referenceEndYear = 2026)
+        assertEquals(listOf(2022, 2023, 2024, 2025, 2026), parsed.map { it.year })
+        assertEquals(1.8, parsed[0].totalDividend, 0.001)
+        assertEquals(1.35, parsed[1].totalDividend, 0.001)
+        assertEquals(0.0, parsed[2].totalDividend, 0.001)
+        assertEquals(0, parsed[2].payoutCount)
+        assertEquals(0.0, parsed[3].totalDividend, 0.001)
+        assertEquals(0, parsed[3].payoutCount)
+        assertEquals(0.5, parsed[4].totalDividend, 0.001)
+    }
 }
