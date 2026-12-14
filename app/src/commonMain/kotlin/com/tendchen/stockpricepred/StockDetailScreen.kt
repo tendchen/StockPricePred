@@ -55,6 +55,11 @@ fun StockDetailScreen(
     var showDetailedSummary by remember {
         mutableStateOf(settingsStorage.getString("trading_summary_detailed", "false") == "true")
     }
+    var recentTradesLimit by remember {
+        mutableStateOf(
+            if (settingsStorage.getString("trading_recent_trades_limit", "10") == "5") 5 else 10
+        )
+    }
     var intradayChartExpanded by remember { mutableStateOf(true) }
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
@@ -241,8 +246,26 @@ fun StockDetailScreen(
                                 isExpanded = orderBookExpanded,
                                 onToggleExpanded = { orderBookExpanded = !orderBookExpanded }
                             )
+                        }
 
-                            // 3. TW Intraday Price-Volume Distribution (分價量表) - Only for TW Market
+                        // 4. Recent Trades (前五筆 / 前十筆成交明細) - Placed right below 5-level order book
+                        RecentTradesCard(
+                            trades = detail?.recentTrades.orEmpty(),
+                            referencePrice = referencePrice,
+                            isTwMarket = effectiveIsTw,
+                            isLoading = detail?.isLoading == true,
+                            errorMessage = detail?.errorMessage,
+                            isExpanded = recentTradesExpanded,
+                            onToggleExpanded = { recentTradesExpanded = !recentTradesExpanded },
+                            tradeLimit = recentTradesLimit,
+                            onSelectTradeLimit = { limit ->
+                                recentTradesLimit = limit
+                                settingsStorage.putString("trading_recent_trades_limit", limit.toString())
+                            }
+                        )
+
+                        // 5. TW Intraday Price-Volume Distribution (分價量表) - Only for TW Market
+                        if (effectiveIsTw) {
                             TwPriceVolumeCard(
                                 symbol = symbol,
                                 priceVolumes = detail?.priceVolumes.orEmpty(),
@@ -254,18 +277,7 @@ fun StockDetailScreen(
                             )
                         }
 
-                        // 4. Last 10 Trades (前十筆成交明細)
-                        RecentTradesCard(
-                            trades = detail?.recentTrades.orEmpty(),
-                            referencePrice = referencePrice,
-                            isTwMarket = effectiveIsTw,
-                            isLoading = detail?.isLoading == true,
-                            errorMessage = detail?.errorMessage,
-                            isExpanded = recentTradesExpanded,
-                            onToggleExpanded = { recentTradesExpanded = !recentTradesExpanded }
-                        )
-
-                        // 5. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
+                        // 6. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
                         if (effectiveIsTw) {
                             TwAfterHoursCard(
                                 afterHoursData = afterHoursData,
@@ -1162,9 +1174,12 @@ private fun RecentTradesCard(
     isLoading: Boolean,
     errorMessage: String?,
     isExpanded: Boolean,
-    onToggleExpanded: () -> Unit
+    onToggleExpanded: () -> Unit,
+    tradeLimit: Int,
+    onSelectTradeLimit: (Int) -> Unit
 ) {
     val unitLabel = if (isTwMarket) "張" else "股"
+    val cardTitle = if (tradeLimit == 5) "前五筆成交明細" else "前十筆成交明細"
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1177,7 +1192,7 @@ private fun RecentTradesCard(
                 .padding(14.dp)
         ) {
             CollapsibleSectionHeader(
-                title = "前十筆成交明細",
+                title = cardTitle,
                 subtitle = "單位：$unitLabel",
                 isExpanded = isExpanded,
                 onToggle = onToggleExpanded
@@ -1190,6 +1205,51 @@ private fun RecentTradesCard(
                         .padding(top = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Toggle pill: 前5筆 / 前10筆
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "顯示筆數",
+                            fontSize = 12.sp,
+                            color = Color.Gray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                .padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(5 to "前5筆", 10 to "前10筆").forEach { (limitOption, label) ->
+                                val selected = tradeLimit == limitOption
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                        )
+                                        .clickable { onSelectTradeLimit(limitOption) }
+                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
 
             if (isLoading && trades.isEmpty()) {
                 Box(
@@ -1241,7 +1301,7 @@ private fun RecentTradesCard(
                     )
                 }
 
-                trades.take(10).forEachIndexed { idx, tick ->
+                trades.take(tradeLimit).forEachIndexed { idx, tick ->
                     val rowBg = if (idx % 2 == 1) {
                         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
                     } else {
