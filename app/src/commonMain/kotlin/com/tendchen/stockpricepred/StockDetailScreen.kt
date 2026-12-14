@@ -255,8 +255,12 @@ private fun PriceSummaryCard(
     isTwMarket: Boolean
 ) {
     val isPositive = quote.change >= 0
-    val changeColor = trendColor(isPositive, isTwMarket)
-    val sign = if (isPositive) "+" else ""
+    val changeColor = if (quote.change == 0.0) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        trendColor(isPositive, isTwMarket)
+    }
+    val sign = if (quote.change > 0.0) "+" else ""
 
     Card(
         modifier = Modifier.fillMaxWidth(),

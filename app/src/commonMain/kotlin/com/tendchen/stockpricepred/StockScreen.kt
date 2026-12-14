@@ -889,19 +889,23 @@ fun StockItem(
                 )
             } else {
                 val isPositive = quote.change >= 0
-                val color = if (isTwMarket) {
+                val isFlat = quote.change == 0.0
+                val color = if (isFlat) {
+                    MaterialTheme.colorScheme.onSurface
+                } else if (isTwMarket) {
                     if (isPositive) Color(0xFFE53935) else Color(0xFF43A047)
                 } else {
                     if (isPositive) Color(0xFF4CAF50) else Color(0xFFF44336)
                 }
-                val sign = if (isPositive) "+" else ""
+                val sign = if (quote.change > 0.0) "+" else ""
 
                 Column(horizontalAlignment = Alignment.End) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
                             text = "$${quote.currentPrice}",
                             fontSize = 22.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            color = color
                         )
                         if (quote.lastUpdated.isNotEmpty()) {
                             Spacer(modifier = Modifier.width(4.dp))
@@ -931,21 +935,33 @@ fun StockItem(
                     if (quote.afterHoursPrice != null && quote.afterHoursChange != null && quote.afterHoursPercentChange != null) {
                         Spacer(modifier = Modifier.height(4.dp))
                         val isAfterHoursPositive = quote.afterHoursChange >= 0
-                        val afterHoursColor = if (isTwMarket) {
+                        val isAfterHoursFlat = quote.afterHoursChange == 0.0
+                        val afterHoursColor = if (isAfterHoursFlat) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else if (isTwMarket) {
                             if (isAfterHoursPositive) Color(0xFFE53935) else Color(0xFF43A047)
                         } else {
                             if (isAfterHoursPositive) Color(0xFF4CAF50) else Color(0xFFF44336)
                         }
-                        val afterHoursSign = if (isAfterHoursPositive) "+" else ""
+                        val afterHoursSign = if (quote.afterHoursChange > 0.0) "+" else ""
 
                         val nightTimeLabel = if (!quote.afterHoursTime.isNullOrBlank()) " (${quote.afterHoursTime})" else ""
 
-                        Text(
-                            text = "Night: $${quote.afterHoursPrice}$nightTimeLabel",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.Gray
-                        )
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                text = "Night: $${quote.afterHoursPrice}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = afterHoursColor
+                            )
+                            if (nightTimeLabel.isNotEmpty()) {
+                                Text(
+                                    text = nightTimeLabel,
+                                    fontSize = 11.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                        }
                         Text(
                             text = "$afterHoursSign${quote.afterHoursChange} ($afterHoursSign${quote.afterHoursPercentChange}%)",
                             fontSize = 13.sp,
