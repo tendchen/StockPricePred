@@ -41,6 +41,39 @@ internal fun IntradayPriceVwapChartCard(
     symbol: String,
     points: List<IntradayPoint>,
     referencePrice: Double?,
+    currentPrice: Double? = null,
+    officialAvgPrice: Double? = null,
+    liveTimeLabel: String? = null,
+    isTwMarket: Boolean,
+    isLoading: Boolean,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit
+) {
+    val syncedPoints = remember(points, currentPrice, officialAvgPrice, liveTimeLabel, isTwMarket) {
+        syncIntradayPointsWithLiveQuote(
+            points = points,
+            livePrice = currentPrice,
+            officialAvgPrice = officialAvgPrice,
+            liveTimeLabel = liveTimeLabel,
+            isTwMarket = isTwMarket
+        )
+    }
+    IntradayPriceVwapChartCardBody(
+        symbol = symbol,
+        points = syncedPoints,
+        referencePrice = referencePrice,
+        isTwMarket = isTwMarket,
+        isLoading = isLoading,
+        isExpanded = isExpanded,
+        onToggleExpanded = onToggleExpanded
+    )
+}
+
+@Composable
+private fun IntradayPriceVwapChartCardBody(
+    symbol: String,
+    points: List<IntradayPoint>,
+    referencePrice: Double?,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
@@ -595,11 +628,67 @@ private data class IntradayXMapping(
 
 private fun parseHHmmToMinutes(timeLabel: String): Int? {
     val parts = timeLabel.split(":")
-    if (parts.size != 2) return null
+    if (parts.size < 2) return null
     val h = parts[0].toIntOrNull() ?: return null
     val m = parts[1].toIntOrNull() ?: return null
     if (h !in 0..23 || m !in 0..59) return null
     return h * 60 + m
+}
+
+internal fun syncIntradayPointsWithLiveQuote(
+    points: List<IntradayPoint>,
+    livePrice: Double?,
+    officialAvgPrice: Double?,
+    liveTimeLabel: String? = null,
+    isTwMarket: Boolean = true
+): List<IntradayPoint> {
+    if (points.isEmpty()) return points
+    val mutable = points.toMutableList()
+
+    // 1. Align latest price with the top PriceSummaryCard live quote price
+    if (livePrice != null && livePrice.isFinite() && livePrice > 0.0) {
+        val last = mutable.last()
+        val liveHHmm = liveTimeLabel?.trim()?.takeIf { it.length >= 5 }?.substring(0, 5)
+        val liveMin = liveHHmm?.let { parseHHmmToMinutes(it) }
+        val lastMin = parseHHmmToMinutes(last.timeLabel)
+        val sessionStartMin = if (isTwMarket) 9 * 60 else 9 * 60 + 30
+        val sessionEndMin = if (isTwMarket) 13 * 60 + 30 else 16 * 60
+
+        val canAppendNewMinute = liveMin != null &&
+            lastMin != null &&
+            liveMin > lastMin &&
+            liveMin in sessionStartMin..sessionEndMin
+
+        if (canAppendNewMinute) {
+            mutable.add(
+                IntradayPoint(
+                    timestampSec = last.timestampSec + (liveMin - lastMin) * 60L,
+                    timeLabel = liveHHmm,
+                    price = livePrice,
+                    vwap = officialAvgPrice?.takeIf { it > 0.0 } ?: last.vwap,
+                    volume = 0.0
+                )
+            )
+        } else if (abs(last.price - livePrice) > 0.0001) {
+            mutable[mutable.lastIndex] = last.copy(price = livePrice)
+        }
+    }
+
+    // 2. Smoothly calibrate VWAP curve so latest VWAP matches official avgPrice in PriceSummaryCard
+    if (officialAvgPrice != null && officialAvgPrice.isFinite() && officialAvgPrice > 0.0) {
+        val currentLastVwap = mutable.last().vwap
+        val delta = officialAvgPrice - currentLastVwap
+        if (abs(delta) > 0.0001 && abs(delta) / officialAvgPrice <= 0.05) {
+            val n = mutable.size.toDouble()
+            for (i in mutable.indices) {
+                val progress = (i + 1).toDouble() / n
+                val pt = mutable[i]
+                mutable[i] = pt.copy(vwap = pt.vwap + delta * progress)
+            }
+        }
+    }
+
+    return mutable
 }
 
 private fun computeIntradayXFractions(points: List<IntradayPoint>, isTwMarket: Boolean): IntradayXMapping {

@@ -976,4 +976,50 @@ class StockDetailTest {
         assertEquals("工商時報", items[0].source)
         assertEquals("2026/12/14 10:15", items[0].publishedAt)
     }
+
+    @Test
+    fun syncIntradayPointsWithLiveQuote_alignsLatestPriceAndCalibratesVwap() {
+        val base = listOf(
+            IntradayPoint(1797210000L, "09:00", 2045.0, 2045.0, 500.0),
+            IntradayPoint(1797221640L, "12:14", 2040.0, 2055.9, 22.0)
+        )
+
+        // Same minute: updates last price in-place and calibrates final VWAP to official 2054.0
+        val sameMin = syncIntradayPointsWithLiveQuote(
+            points = base,
+            livePrice = 2045.0,
+            officialAvgPrice = 2054.0,
+            liveTimeLabel = "12:14:35",
+            isTwMarket = true
+        )
+        assertEquals(2, sameMin.size)
+        assertEquals("12:14", sameMin.last().timeLabel)
+        assertEquals(2045.0, sameMin.last().price, 0.001)
+        assertEquals(2054.0, sameMin.last().vwap, 0.001)
+
+        // Newer minute within TW session: appends live point at 12:16
+        val nextMin = syncIntradayPointsWithLiveQuote(
+            points = base,
+            livePrice = 2050.0,
+            officialAvgPrice = 2054.0,
+            liveTimeLabel = "12:16:05",
+            isTwMarket = true
+        )
+        assertEquals(3, nextMin.size)
+        assertEquals("12:16", nextMin.last().timeLabel)
+        assertEquals(2050.0, nextMin.last().price, 0.001)
+        assertEquals(2054.0, nextMin.last().vwap, 0.001)
+
+        // After-hours timestamp (14:30) does not append past 13:30 session end
+        val afterClose = syncIntradayPointsWithLiveQuote(
+            points = base,
+            livePrice = 2045.0,
+            officialAvgPrice = 2054.0,
+            liveTimeLabel = "14:30:00",
+            isTwMarket = true
+        )
+        assertEquals(2, afterClose.size)
+        assertEquals(2045.0, afterClose.last().price, 0.001)
+        assertEquals(2054.0, afterClose.last().vwap, 0.001)
+    }
 }

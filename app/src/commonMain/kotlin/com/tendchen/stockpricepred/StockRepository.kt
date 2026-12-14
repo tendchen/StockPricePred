@@ -1360,10 +1360,16 @@ internal data class TwRealtimeQuote(
                     val chartPoints = if (useIntraday) resolvedCloses.map { it.toFloat() } else filteredHistoryCloses.takeLast(20).map { it.toFloat() }
                     val chartVolumes = if (useIntraday) resolvedVolumes else filteredHistoryVolumes.takeLast(20)
 
-                    val regPrice: Double = realtimeTw?.price ?: regularMarketPrice ?: filteredHistoryCloses.lastOrNull() ?: 0.0
+                    // Prefer actual live TWSE MIS trade price (z). When MIS returns z="-" (hasRealTrade=false),
+                    // prefer Yahoo zero-delay regularMarketPrice over MIS ask/bid fallback so price matches last trade.
+                    val regPrice: Double = if (realtimeTw?.hasRealTrade == true) {
+                        realtimeTw.price
+                    } else {
+                        regularMarketPrice ?: realtimeTw?.price ?: filteredHistoryCloses.lastOrNull() ?: 0.0
+                    }
                     val prevClose = realtimeTw?.prevClose ?: (if (filteredHistoryCloses.size >= 2) filteredHistoryCloses[filteredHistoryCloses.size - 2] else (chartPreviousClose ?: regPrice))
-                    val regChange = realtimeTw?.change ?: (regPrice - prevClose)
-                    val regPercentChange = realtimeTw?.percentChange ?: (if (prevClose != 0.0) (regChange / prevClose) * 100 else 0.0)
+                    val regChange = regPrice - prevClose
+                    val regPercentChange = if (prevClose != 0.0) (regChange / prevClose) * 100 else 0.0
                     val finalDayHigh = realtimeTw?.high ?: regularMarketDayHigh
                     val finalDayLow = realtimeTw?.low ?: regularMarketDayLow
 
@@ -1730,7 +1736,9 @@ internal data class TwRealtimeQuote(
         timestamps: List<Long>,
         prices: List<Double>,
         volumes: List<Double>,
-        tzOffsetSec: Long
+        tzOffsetSec: Long,
+        typicalPrices: List<Double> = emptyList(),
+        officialAvgPrice: Double? = null
     ): List<IntradayPoint> {
         val count = minOf(timestamps.size, prices.size)
         if (count == 0) return emptyList()
@@ -1745,10 +1753,11 @@ internal data class TwRealtimeQuote(
             val price = prices[i]
             if (ts <= 0L || !price.isFinite() || price <= 0.0) continue
             val vol = volumes.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            val barVwapPrice = typicalPrices.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: price
             validCount++
-            sumPrice += price
+            sumPrice += barVwapPrice
             if (vol > 0.0) {
-                cumPV += price * vol
+                cumPV += barVwapPrice * vol
                 cumV += vol
             }
             val vwap = if (cumV > 0.0) cumPV / cumV else sumPrice / validCount
@@ -1762,6 +1771,19 @@ internal data class TwRealtimeQuote(
                 )
             )
         }
+
+        if (points.isNotEmpty() && officialAvgPrice != null && officialAvgPrice > 0.0) {
+            val computedLast = points.last().vwap
+            val delta = officialAvgPrice - computedLast
+            if (kotlin.math.abs(delta) / officialAvgPrice <= 0.05) {
+                val n = points.size.toDouble()
+                for (i in points.indices) {
+                    val progress = (i + 1).toDouble() / n
+                    val pt = points[i]
+                    points[i] = pt.copy(vwap = pt.vwap + delta * progress)
+                }
+            }
+        }
         return points
     }
 
@@ -1774,6 +1796,7 @@ internal data class TwRealtimeQuote(
         val tzOffsetSec: Long = 28800L,
         val timestamps: List<Long> = emptyList(),
         val prices: List<Double> = emptyList(),
+        val typicalPrices: List<Double> = emptyList(),
         val volumes: List<Double> = emptyList(),
         val recentTrades: List<TradeTick> = emptyList()
     )
@@ -1813,6 +1836,7 @@ internal data class TwRealtimeQuote(
         val count = minOf(timestampsArr.size, closeArr.size)
         val tsList = ArrayList<Long>(count)
         val priceList = ArrayList<Double>(count)
+        val typicalList = ArrayList<Double>(count)
         val volList = ArrayList<Double>(count)
 
         var firstOpen: Double? = null
@@ -1829,6 +1853,8 @@ internal data class TwRealtimeQuote(
 
             val barHigh = highArr.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 } ?: close
             val barLow = lowArr.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 } ?: close
+            val effectiveOpen = barOpen ?: close
+            val typical = (effectiveOpen + barHigh + barLow + close) / 4.0
             seriesHigh = if (seriesHigh == null) maxOf(barHigh, close) else maxOf(seriesHigh, barHigh, close)
             seriesLow = if (seriesLow == null) minOf(barLow, close) else minOf(seriesLow, barLow, close)
 
@@ -1849,6 +1875,7 @@ internal data class TwRealtimeQuote(
 
             tsList.add(ts)
             priceList.add(close)
+            typicalList.add(typical)
             volList.add(normalizedVol)
         }
 
@@ -1873,6 +1900,7 @@ internal data class TwRealtimeQuote(
             tzOffsetSec = tzOffsetSec,
             timestamps = tsList,
             prices = priceList,
+            typicalPrices = typicalList,
             volumes = volList,
             recentTrades = recentTrades
         )
@@ -1975,8 +2003,8 @@ internal data class TwRealtimeQuote(
                         }
                     }
 
-                    // 2. Refresh real-time 1m intraday chart + trades on first load & every 3 polls (~15s)
-                    if (pollIndex % 3 == 0 || cachedYahooTrades.isEmpty() || cachedIntradayChart.timestamps.isEmpty()) {
+                    // 2. Refresh real-time 1m intraday chart + trades on first load & every 2 polls (~10s)
+                    if (pollIndex % 2 == 0 || cachedYahooTrades.isEmpty() || cachedIntradayChart.timestamps.isEmpty()) {
                         try {
                             val twChartStr = try {
                                 api.getTwRealtimeChart(symbol)
@@ -2012,8 +2040,8 @@ internal data class TwRealtimeQuote(
                         }
                     }
 
-                    // 3. Refresh TW detailed quote fields (內外盤、均價、漲跌停、開盤、總量) on first load & every 3 polls
-                    if (pollIndex % 3 == 0 || cachedTwExtra == null) {
+                    // 3. Refresh TW detailed quote fields (內外盤、均價、漲跌停、開盤、總量) on first load & every 2 polls (~10s)
+                    if (pollIndex % 2 == 0 || cachedTwExtra == null) {
                         try {
                             val extraStr = api.getTwStockQuoteDetails(symbol)
                             val parsedExtra = parseTwStockQuoteDetails(extraStr)
@@ -2056,11 +2084,14 @@ internal data class TwRealtimeQuote(
                         realtimeVolumeLots = misTotalVolLots?.toFloat(),
                         hasRealTrade = misHasRealTrade
                     )
+                    val useCachedTypical = resolvedTs.size == cachedIntradayChart.typicalPrices.size
                     val intradayPoints = buildIntradayPointsWithVwap(
                         timestamps = resolvedTs,
                         prices = resolvedPrices,
                         volumes = resolvedVolsFloat.map { it.toDouble() },
-                        tzOffsetSec = 28800L
+                        tzOffsetSec = 28800L,
+                        typicalPrices = if (useCachedTypical) cachedIntradayChart.typicalPrices else emptyList(),
+                        officialAvgPrice = cachedTwExtra?.avgPrice
                     )
 
                     val effectiveOpen = misOpen
@@ -2135,7 +2166,8 @@ internal data class TwRealtimeQuote(
                         timestamps = cachedIntradayChart.timestamps,
                         prices = cachedIntradayChart.prices,
                         volumes = cachedIntradayChart.volumes,
-                        tzOffsetSec = cachedIntradayChart.tzOffsetSec
+                        tzOffsetSec = cachedIntradayChart.tzOffsetSec,
+                        typicalPrices = cachedIntradayChart.typicalPrices
                     )
                     val effectiveHigh = cachedIntradayChart.dayHigh ?: intradayPoints.maxOfOrNull { it.price }
                     val effectiveLow = cachedIntradayChart.dayLow ?: intradayPoints.minOfOrNull { it.price }
