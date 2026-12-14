@@ -20,3 +20,13 @@ data class StockQuote(
     val hasBacktestData: Boolean = true,
     val companyName: String? = null
 )
+
+enum class TaiexDisplayMode(val code: Int, val shortLabel: String) {
+    HIDDEN(0, "隱藏"),
+    TEXT(1, "精簡"),
+    CARD(2, "名片");
+
+    companion object {
+        fun fromCode(code: Int): TaiexDisplayMode = entries.firstOrNull { it.code == code } ?: CARD
+    }
+}

@@ -897,7 +897,7 @@ class StockRepository(private val api: StockApi = StockApi()) {
     return "${pad(hours)}:${pad(minutes)}:${pad(seconds)}"
 }
 
-private data class TwRealtimeQuote(
+internal data class TwRealtimeQuote(
         val price: Double,
         val change: Double,
         val percentChange: Double,
@@ -999,6 +999,172 @@ private data class TwRealtimeQuote(
             )
         } catch (e: Throwable) {
             null
+        }
+    }
+
+    internal fun parseTaiexMisJson(jsonStr: String): TwRealtimeQuote? {
+        val parsed = safeParseJson(jsonStr)?.jsonObject ?: return null
+        val msgArray = parsed["msgArray"]?.jsonArray ?: return null
+        val item = msgArray.firstOrNull()?.jsonObject ?: return null
+
+        val zStr = item["z"]?.jsonPrimitive?.contentOrNull ?: "-"
+        val yStr = item["y"]?.jsonPrimitive?.contentOrNull ?: "0"
+        val oStr = item["o"]?.jsonPrimitive?.contentOrNull ?: "-"
+        val hStr = item["h"]?.jsonPrimitive?.contentOrNull ?: "-"
+        val lStr = item["l"]?.jsonPrimitive?.contentOrNull ?: "-"
+        val tStr = item["t"]?.jsonPrimitive?.contentOrNull ?: ""
+        val tlong = item["tlong"]?.jsonPrimitive?.longOrNull
+
+        val prevClose = yStr.toDoubleOrNull()?.takeIf { it > 0.0 } ?: return null
+        val zPrice = zStr.toDoubleOrNull()?.takeIf { it > 0.0 }
+        val hasRealTrade = zPrice != null
+        val price = zPrice ?: prevClose
+        val change = price - prevClose
+        val percentChange = (change / prevClose) * 100.0
+        val open = oStr.toDoubleOrNull()?.takeIf { it > 0.0 }
+        val high = hStr.toDoubleOrNull()?.takeIf { it > 0.0 }
+        val low = lStr.toDoubleOrNull()?.takeIf { it > 0.0 }
+        val timestampSec = tlong?.takeIf { it > 0L }?.let { it / 1000L }
+        val formattedTime = formatTwMisTime(tStr, tlong)
+
+        return TwRealtimeQuote(
+            price = price,
+            change = change,
+            percentChange = percentChange,
+            open = open,
+            high = high,
+            low = low,
+            prevClose = prevClose,
+            time = formattedTime,
+            timestampSec = timestampSec,
+            volumeLots = null,
+            hasRealTrade = hasRealTrade
+        )
+    }
+
+    fun getTaiexQuoteFlow(): Flow<StockQuote> = flow {
+        while (true) {
+            try {
+                val misQuote = try {
+                    parseTaiexMisJson(api.getTwseRealtime("tse_t00.tw"))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+
+                val chartObj = try {
+                    parseTwRealtimeChartPayload(api.getTwRealtimeChart("^TWII"))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                } ?: try {
+                    val fallbackStr = api.getChart("^TWII", range = "1d", interval = "1m")
+                    safeParseJson(fallbackStr)?.jsonObject
+                        ?.get("chart")?.jsonObject
+                        ?.get("result")?.jsonArray
+                        ?.firstOrNull()?.jsonObject
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+
+                val meta = chartObj?.get("meta")?.jsonObject
+                val timestampsRaw = chartObj?.get("timestamp")?.jsonArray?.mapNotNull { it.jsonPrimitive.longOrNull } ?: emptyList()
+                val quoteIndicators = chartObj?.get("indicators")?.jsonObject
+                    ?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+                val closeArr = quoteIndicators?.get("close")?.jsonArray
+                val highArr = quoteIndicators?.get("high")?.jsonArray
+                val lowArr = quoteIndicators?.get("low")?.jsonArray
+                val volArr = quoteIndicators?.get("volume")?.jsonArray
+
+                val intradayTs = mutableListOf<Long>()
+                val intradayCloses = mutableListOf<Double>()
+                val intradayVols = mutableListOf<Float>()
+                var chartDayHigh: Double? = null
+                var chartDayLow: Double? = null
+
+                for (i in timestampsRaw.indices) {
+                    val c = closeArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull
+                    if (c != null && c.isFinite() && c > 0.0) {
+                        val h = highArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: c
+                        val l = lowArr?.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: c
+                        val v = volArr?.getOrNull(i)?.jsonPrimitive?.floatOrNull?.takeIf { it.isFinite() && it >= 0f } ?: 0f
+                        intradayTs.add(timestampsRaw[i])
+                        intradayCloses.add(c)
+                        intradayVols.add(v)
+                        chartDayHigh = if (chartDayHigh == null) h else maxOf(chartDayHigh, h)
+                        chartDayLow = if (chartDayLow == null) l else minOf(chartDayLow, l)
+                    }
+                }
+
+                val resolved = resolveTwIntradaySeries(
+                    intradayTimestamps = intradayTs,
+                    intradayCloses = intradayCloses,
+                    intradayVolumes = intradayVols,
+                    realtimeTimestampSec = misQuote?.timestampSec,
+                    realtimePrice = misQuote?.price,
+                    realtimeOpen = misQuote?.open,
+                    realtimeVolumeLots = misQuote?.volumeLots,
+                    hasRealTrade = misQuote?.hasRealTrade == true
+                )
+
+                val metaPrevClose = meta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull
+                    ?: meta?.get("previousClose")?.jsonPrimitive?.doubleOrNull
+                val prevClose = misQuote?.prevClose
+                    ?: metaPrevClose
+                    ?: resolved.second.firstOrNull()
+                    ?: 0.0
+
+                val metaPrice = meta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                val rawPrice = misQuote?.price
+                    ?: metaPrice
+                    ?: resolved.second.lastOrNull()
+                    ?: prevClose
+
+                if (rawPrice > 0.0) {
+                    val change = rawPrice - prevClose
+                    val pct = if (prevClose > 0.0) (change / prevClose) * 100.0 else 0.0
+                    val rawHigh = misQuote?.high ?: chartDayHigh ?: resolved.second.maxOrNull()
+                    val rawLow = misQuote?.low ?: chartDayLow ?: resolved.second.minOrNull()
+
+                    val metaTimeSec = meta?.get("regularMarketTime")?.jsonPrimitive?.longOrNull
+                    val lastUpdated = misQuote?.time?.takeIf { it.isNotBlank() }
+                        ?: metaTimeSec?.takeIf { it > 0L }?.let { formatEpochMsToTime(it * 1000L) }
+                        ?: resolved.first.lastOrNull()?.let { formatEpochMsToTime(it * 1000L) }
+                        ?: ""
+
+                    emit(
+                        StockQuote(
+                            currentPrice = round(rawPrice * 100.0) / 100.0,
+                            change = round(change * 100.0) / 100.0,
+                            percentChange = round(pct * 100.0) / 100.0,
+                            dayHigh = rawHigh?.let { round(it * 100.0) / 100.0 },
+                            dayLow = rawLow?.let { round(it * 100.0) / 100.0 },
+                            afterHoursPrice = null,
+                            afterHoursChange = null,
+                            afterHoursPercentChange = null,
+                            afterHoursTime = null,
+                            lastUpdated = lastUpdated,
+                            chartPoints = resolved.second.map { it.toFloat() },
+                            chartTimestamps = resolved.first,
+                            chartVolumes = resolved.third,
+                            previousClose = prevClose.toFloat(),
+                            backtestProbability = 0f,
+                            backtestReturn = 0f,
+                            hasBacktestData = false,
+                            companyName = "加權指數"
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep previous quote on transient failure
+            }
+            delay(5000)
         }
     }
 

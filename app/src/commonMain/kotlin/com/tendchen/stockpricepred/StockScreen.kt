@@ -2,10 +2,13 @@ package com.tendchen.stockpricepred
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -102,6 +105,8 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val selectedTechnicalData by viewModel.selectedTechnicalData.collectAsState()
     val selectedFundamentalData by viewModel.selectedFundamentalData.collectAsState()
     val selectedAfterHoursData by viewModel.selectedAfterHoursData.collectAsState()
+    val taiexDisplayMode by viewModel.taiexDisplayMode.collectAsState()
+    val taiexQuote by viewModel.taiexQuote.collectAsState()
     val visitStats by viewModel.visitStats.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
@@ -428,6 +433,13 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 }
             }
 
+            if (isTwMarket) {
+                TaiexModeSelectorBar(
+                    currentMode = taiexDisplayMode,
+                    onSelectMode = { viewModel.setTaiexDisplayMode(it) }
+                )
+            }
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -442,8 +454,10 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                     .firstOrNull { item ->
                                         offset.y.toInt() in item.offset..(item.offset + item.size)
                                     }?.let { item ->
-                                        dragDropState.displaySymbols.getOrNull(item.index)?.let { symbol ->
-                                            dragDropState.startDrag(item.index, symbol)
+                                        val symKey = item.key as? String ?: return@let
+                                        val symIndex = dragDropState.displaySymbols.indexOf(symKey)
+                                        if (symIndex >= 0) {
+                                            dragDropState.startDrag(symIndex, symKey)
                                         }
                                     }
                             },
@@ -459,9 +473,26 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                             }
                         )
                     },
-                contentPadding = PaddingValues(bottom = 16.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (isTwMarket && taiexDisplayMode != TaiexDisplayMode.HIDDEN) {
+                    item(key = "__twii_header__") {
+                        when (taiexDisplayMode) {
+                            TaiexDisplayMode.TEXT -> TaiexTextBar(
+                                quote = taiexQuote,
+                                onClick = { viewModel.setTaiexDisplayMode(TaiexDisplayMode.CARD) }
+                            )
+                            TaiexDisplayMode.CARD -> TaiexFullCard(
+                                quote = taiexQuote,
+                                isLandscape = isLandscape,
+                                onClick = { viewModel.setTaiexDisplayMode(TaiexDisplayMode.TEXT) }
+                            )
+                            TaiexDisplayMode.HIDDEN -> Unit
+                        }
+                    }
+                }
+
                 itemsIndexed(dragDropState.displaySymbols, key = { _, it -> it }) { _, symbol ->
                     val isDragging = symbol == dragDropState.draggingItemKey
                     val zIndex = if (isDragging) 1f else 0f
@@ -1087,6 +1118,232 @@ class DragDropState(
         liveIndex = null
         draggingItemOffset = 0f
     }
+}
+
+@Composable
+private fun TaiexModeSelectorBar(
+    currentMode: TaiexDisplayMode,
+    onSelectMode: (TaiexDisplayMode) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "加權指數",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.Gray
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TaiexDisplayMode.entries.forEach { mode ->
+                val selected = currentMode == mode
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelectMode(mode) }
+                ) {
+                    Text(
+                        text = mode.shortLabel,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaiexTextBar(
+    quote: StockQuote?,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "加權指數",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (quote != null && quote.lastUpdated.isNotEmpty()) {
+                    Text(
+                        text = "(${quote.lastUpdated})",
+                        fontSize = 11.sp,
+                        color = Color.Gray
+                    )
+                }
+            }
+
+            if (quote == null) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                val color = taiexTrendColor(quote.change)
+                val sign = if (quote.change > 0.0) "+" else ""
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = formatIndexPoints(quote.currentPrice),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = color
+                    )
+                    Text(
+                        text = "$sign${formatIndexPoints(quote.change)} ($sign${formatPriceText(quote.percentChange)}%)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = color
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaiexFullCard(
+    quote: StockQuote?,
+    isLandscape: Boolean,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = "加權指數",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "TAIEX · 即時",
+                    fontSize = 12.sp,
+                    color = Color.Gray,
+                    maxLines = 1
+                )
+                if (quote != null && quote.chartPoints.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    StockSparklineWithVolume(
+                        points = quote.chartPoints,
+                        timestamps = quote.chartTimestamps,
+                        volumes = quote.chartVolumes,
+                        previousClose = quote.previousClose,
+                        isPositive = quote.change >= 0.0,
+                        isTwMarket = true,
+                        modifier = Modifier
+                            .width(if (isLandscape) 340.dp else 80.dp)
+                            .height(if (isLandscape) 44.dp else 36.dp)
+                    )
+                }
+            }
+
+            if (quote == null) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+            } else {
+                val color = taiexTrendColor(quote.change)
+                val sign = if (quote.change > 0.0) "+" else ""
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = formatIndexPoints(quote.currentPrice),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = color
+                        )
+                        if (quote.lastUpdated.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "(${quote.lastUpdated})",
+                                fontSize = 11.sp,
+                                color = Color.Gray,
+                                modifier = Modifier.padding(bottom = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "$sign${formatIndexPoints(quote.change)} ($sign${formatPriceText(quote.percentChange)}%)",
+                        fontSize = 14.sp,
+                        color = color
+                    )
+                    if (quote.dayHigh != null && quote.dayLow != null) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "H: ${formatIndexPoints(quote.dayHigh)}  L: ${formatIndexPoints(quote.dayLow)}",
+                            fontSize = 11.sp,
+                            color = Color.Gray
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun taiexTrendColor(change: Double): Color = when {
+    change > 0.0 -> Color(0xFFE53935)
+    change < 0.0 -> Color(0xFF43A047)
+    else -> MaterialTheme.colorScheme.onSurface
+}
+
+private fun formatIndexPoints(value: Double): String {
+    val scaled = kotlin.math.round(value * 100.0).toLong()
+    val isNeg = scaled < 0L
+    val absScaled = abs(scaled)
+    val whole = absScaled / 100L
+    val frac = absScaled % 100L
+    val fracStr = if (frac < 10L) "0$frac" else "$frac"
+    return "${if (isNeg) "-" else ""}${formatWithCommas(whole)}.$fracStr"
 }
 
 @Composable

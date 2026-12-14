@@ -760,4 +760,40 @@ class StockDetailTest {
         assertEquals("2026-09-18", events.first().date)
         assertEquals("2026-06-18", events.last().date)
     }
+
+    @Test
+    fun parseTaiexMisJson_parsesLiveIndexHighLowAndChange() {
+        val json = """
+            {
+              "msgArray": [
+                {
+                  "c": "t00",
+                  "n": "發行量加權股價指數",
+                  "o": "37321.96",
+                  "h": "37811.58",
+                  "l": "36922.06",
+                  "y": "36814.39",
+                  "z": "37204.89",
+                  "t": "10:40:00",
+                  "tlong": "1797216000000"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val quote = repository.parseTaiexMisJson(json)
+        assertNotNull(quote)
+        assertEquals(37204.89, quote!!.price, 0.001)
+        assertEquals(36814.39, quote.prevClose, 0.001)
+        assertEquals(390.50, quote.change, 0.01)
+        assertEquals(37811.58, quote.high!!, 0.001)
+        assertEquals(36922.06, quote.low!!, 0.001)
+        assertEquals("10:40:00", quote.time)
+        assertTrue(quote.hasRealTrade)
+
+        assertEquals(TaiexDisplayMode.HIDDEN, TaiexDisplayMode.fromCode(0))
+        assertEquals(TaiexDisplayMode.TEXT, TaiexDisplayMode.fromCode(1))
+        assertEquals(TaiexDisplayMode.CARD, TaiexDisplayMode.fromCode(2))
+        assertEquals(TaiexDisplayMode.CARD, TaiexDisplayMode.fromCode(99))
+    }
 }

@@ -89,6 +89,14 @@ class StockViewModel {
     private val _selectedAfterHoursData = MutableStateFlow<AfterHoursData?>(null)
     val selectedAfterHoursData: StateFlow<AfterHoursData?> = _selectedAfterHoursData.asStateFlow()
 
+    private val _taiexDisplayMode = MutableStateFlow(
+        TaiexDisplayMode.fromCode(storage.getString("taiex_display_mode", "2").toIntOrNull() ?: 2)
+    )
+    val taiexDisplayMode: StateFlow<TaiexDisplayMode> = _taiexDisplayMode.asStateFlow()
+
+    private val _taiexQuote = MutableStateFlow<StockQuote?>(null)
+    val taiexQuote: StateFlow<StockQuote?> = _taiexQuote.asStateFlow()
+
     private val _visitStats = MutableStateFlow(VisitStats(isLoading = true))
     val visitStats: StateFlow<VisitStats> = _visitStats.asStateFlow()
 
@@ -97,6 +105,7 @@ class StockViewModel {
     private var technicalJob: Job? = null
     private var fundamentalJob: Job? = null
     private var afterHoursJob: Job? = null
+    private var taiexJob: Job? = null
     private var visitJob: Job? = null
     private val pollingJobs = mutableMapOf<String, Job>()
 
@@ -105,8 +114,33 @@ class StockViewModel {
             repository.refreshTwStocks()
         }
         refreshVisitStats()
+        syncTaiexPolling()
         _symbols.value.forEach { symbol ->
             addSymbolInternal(symbol)
+        }
+    }
+
+    fun setTaiexDisplayMode(mode: TaiexDisplayMode) {
+        if (_taiexDisplayMode.value != mode) {
+            _taiexDisplayMode.value = mode
+            storage.putString("taiex_display_mode", mode.code.toString())
+            syncTaiexPolling()
+        }
+    }
+
+    private fun syncTaiexPolling() {
+        val shouldPoll = _market.value == "TW" && _taiexDisplayMode.value != TaiexDisplayMode.HIDDEN
+        if (shouldPoll) {
+            if (taiexJob?.isActive != true) {
+                taiexJob = viewModelScope.launch {
+                    repository.getTaiexQuoteFlow().collect { quote ->
+                        _taiexQuote.value = quote
+                    }
+                }
+            }
+        } else {
+            taiexJob?.cancel()
+            taiexJob = null
         }
     }
 
@@ -133,6 +167,7 @@ class StockViewModel {
 
             val loaded = if (newMarket == "TW") twSymbolsList.toList() else usSymbolsList.toList()
             _symbols.value = loaded
+            syncTaiexPolling()
             loaded.forEach { symbol ->
                 addSymbolInternal(symbol)
             }
@@ -409,6 +444,7 @@ class StockViewModel {
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
+        taiexJob?.cancel()
         visitJob?.cancel()
         viewModelScope.cancel()
         pollingJobs.values.forEach { it.cancel() }
