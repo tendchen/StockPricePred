@@ -132,6 +132,9 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val geminiApiKey by viewModel.geminiApiKey.collectAsState()
     val geminiModel by viewModel.geminiModel.collectAsState()
     val aiDiagnosisResult by viewModel.aiDiagnosisResult.collectAsState()
+    val availableGeminiModels by viewModel.availableGeminiModels.collectAsState()
+    val isLoadingGeminiModels by viewModel.isLoadingGeminiModels.collectAsState()
+    val geminiModelsError by viewModel.geminiModelsError.collectAsState()
 
     val portfolioSummary = remember(market, tradeTransactions, uiState) {
         calculatePortfolioSummary(
@@ -195,6 +198,10 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
         GeminiConfigDialog(
             currentApiKey = geminiApiKey,
             currentModelId = geminiModel,
+            discoveredModels = availableGeminiModels,
+            isDiscoveringModels = isLoadingGeminiModels,
+            discoverError = geminiModelsError,
+            onDiscoverModels = { key -> viewModel.discoverGeminiModels(key) },
             onDismiss = { showGeminiConfigDialog = false },
             onSave = { key, modelId ->
                 viewModel.updateGeminiSettings(key, modelId)

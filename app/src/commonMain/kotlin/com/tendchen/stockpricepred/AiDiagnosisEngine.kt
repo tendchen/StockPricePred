@@ -32,9 +32,22 @@ enum class GeminiModelOption(
     }
 }
 
+internal fun normalizeGeminiModelId(raw: String): String {
+    val clean = raw.trim().removePrefix("models/")
+    if (clean.isEmpty() || clean.equals("auto", ignoreCase = true)) return GeminiModelOption.AUTO.modelId
+    // Migrate retired legacy 2.5 defaults to AUTO
+    if (clean.equals("gemini-2.5-flash", ignoreCase = true) ||
+        clean.equals("gemini-2.5-pro", ignoreCase = true)
+    ) {
+        return GeminiModelOption.AUTO.modelId
+    }
+    return if (clean.startsWith("gemini-", ignoreCase = true)) clean else GeminiModelOption.AUTO.modelId
+}
+
 data class AiDiagnosisResult(
     val symbol: String,
     val modelUsed: String = GeminiModelOption.AUTO.modelId,
+    val statusMessage: String = "",
     val generatedAt: String = "",
     val sourceMode: String = "",
     val verdict: String = "",
@@ -297,6 +310,25 @@ internal fun buildWorkerAiProxyBody(prompt: String, modelId: String): String {
     return payload.toString()
 }
 
+internal fun extractGeminiErrorCode(rawResponse: String): Int? {
+    val root = try {
+        aiDiagnosisJson.parseToJsonElement(rawResponse.trim()).jsonObject
+    } catch (_: Throwable) {
+        return null
+    }
+    val err = root["error"] as? JsonObject ?: return null
+    val code = err["code"]?.jsonPrimitive?.intOrNull
+    if (code != null) return code
+    val status = err["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    return when (status.uppercase()) {
+        "NOT_FOUND" -> 404
+        "RESOURCE_EXHAUSTED" -> 429
+        "UNAVAILABLE" -> 503
+        "INTERNAL" -> 500
+        else -> null
+    }
+}
+
 internal fun isGeminiModelNotFoundError(rawResponse: String): Boolean {
     val root = try {
         aiDiagnosisJson.parseToJsonElement(rawResponse.trim()).jsonObject
@@ -341,14 +373,13 @@ internal fun parseAvailableGeminiTextModels(rawModelsJson: String): List<String>
     }.distinct()
 }
 
-internal fun pickBestAvailableGeminiModel(
+internal fun rankAvailableGeminiModels(
     availableModels: List<String>,
-    excludeModel: String? = null
-): String? {
-    val candidates = availableModels.filterNot {
-        excludeModel != null && it.equals(excludeModel.trim(), ignoreCase = true)
-    }
-    if (candidates.isEmpty()) return null
+    excludeModels: Set<String> = emptySet()
+): List<String> {
+    val excludeLower = excludeModels.map { it.trim().lowercase() }.toSet()
+    val candidates = availableModels.filterNot { it.trim().lowercase() in excludeLower }
+    if (candidates.isEmpty()) return emptyList()
 
     val preferredOrder = listOf(
         "gemini-4-hydrogen",
@@ -357,22 +388,39 @@ internal fun pickBestAvailableGeminiModel(
         "gemini-3.5-flash-lite",
         "gemini-3-flash-preview",
         "gemini-3.1-flash-lite",
-        "gemini-3.1-pro-preview",
-        "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
         "gemini-2.0-flash",
         "gemini-2.0-flash-lite",
-        "gemini-flash-latest"
+        "gemini-flash-latest",
+        "gemini-3.1-pro-preview",
+        "gemini-2.5-flash"
     )
+    val ranked = mutableListOf<String>()
+    val remaining = candidates.toMutableList()
     for (pref in preferredOrder) {
-        candidates.firstOrNull { it.equals(pref, ignoreCase = true) }?.let { return it }
+        val found = remaining.firstOrNull { it.equals(pref, ignoreCase = true) }
+        if (found != null) {
+            ranked += found
+            remaining.remove(found)
+        }
     }
-    // Fallback: prefer any flash / hydrogen general model over experimental/pro
-    candidates.firstOrNull {
+    // Prefer flash / hydrogen general models before pro / experimental models
+    val flashRest = remaining.filter {
         val l = it.lowercase()
         ("hydrogen" in l || "flash" in l) && "exp" !in l
-    }?.let { return it }
-    return candidates.first()
+    }
+    ranked += flashRest
+    remaining.removeAll(flashRest.toSet())
+    ranked += remaining
+    return ranked
+}
+
+internal fun pickBestAvailableGeminiModel(
+    availableModels: List<String>,
+    excludeModel: String? = null
+): String? {
+    val excluded = if (excludeModel != null) setOf(excludeModel) else emptySet()
+    return rankAvailableGeminiModels(availableModels, excluded).firstOrNull()
 }
 
 internal fun parseGeminiDiagnosisResponse(
@@ -430,9 +478,11 @@ internal fun parseGeminiDiagnosisResponse(
                 code == 401 || code == 403 ->
                     "Gemini API Key 權限不足或無效，請重新檢查設定。"
                 code == 429 || status == "RESOURCE_EXHAUSTED" ->
-                    "Gemini 免費額度／速率已達上限（429），請稍候 1 分鐘再試，或切換至 Gemini 2.5 Flash-Lite。"
+                    "模型 $modelUsed 免費額度／速率已達上限（429），請稍候 1 分鐘再試，或改用「自動選擇」／Flash-Lite 模型。"
+                code == 503 || status == "UNAVAILABLE" ->
+                    "模型 $modelUsed 目前尖峰過載忙碌（503），屬 Google 端暫時擁塞，請稍後重試或於設定切換其他可用模型。"
                 code == 404 ->
-                    "找不到模型 $modelUsed，請於設定切換其他 Gemini 模型。"
+                    "找不到模型 $modelUsed，請於設定按「偵測可用模型」或改選「自動選擇」。"
                 else ->
                     "Gemini API 錯誤${code?.let { " ($it)" }.orEmpty()}：${detail.ifBlank { status }}"
             }

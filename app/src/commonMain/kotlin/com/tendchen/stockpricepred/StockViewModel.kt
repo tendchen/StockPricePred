@@ -235,14 +235,23 @@ class StockViewModel {
     val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
 
     private val _geminiModel = MutableStateFlow(
-        GeminiModelOption.fromModelId(
+        normalizeGeminiModelId(
             storage.getString("gemini_model", GeminiModelOption.AUTO.modelId)
-        ).modelId
+        )
     )
     val geminiModel: StateFlow<String> = _geminiModel.asStateFlow()
 
     private val _aiDiagnosisResult = MutableStateFlow<AiDiagnosisResult?>(null)
     val aiDiagnosisResult: StateFlow<AiDiagnosisResult?> = _aiDiagnosisResult.asStateFlow()
+
+    private val _availableGeminiModels = MutableStateFlow<List<String>>(emptyList())
+    val availableGeminiModels: StateFlow<List<String>> = _availableGeminiModels.asStateFlow()
+
+    private val _isLoadingGeminiModels = MutableStateFlow(false)
+    val isLoadingGeminiModels: StateFlow<Boolean> = _isLoadingGeminiModels.asStateFlow()
+
+    private val _geminiModelsError = MutableStateFlow<String?>(null)
+    val geminiModelsError: StateFlow<String?> = _geminiModelsError.asStateFlow()
 
     private var txSeqCounter = 0L
     private var searchJob: Job? = null
@@ -1102,7 +1111,7 @@ class StockViewModel {
 
     fun updateGeminiSettings(apiKey: String, modelId: String) {
         val cleanKey = apiKey.trim()
-        val cleanModel = GeminiModelOption.fromModelId(modelId).modelId
+        val cleanModel = normalizeGeminiModelId(modelId)
         _geminiApiKey.value = cleanKey
         _geminiModel.value = cleanModel
         storage.putString("gemini_api_key", cleanKey)
@@ -1111,6 +1120,18 @@ class StockViewModel {
         val current = _aiDiagnosisResult.value
         if (current != null && current.needsApiKeyConfig && cleanKey.isNotEmpty()) {
             _aiDiagnosisResult.value = null
+        }
+    }
+
+    fun discoverGeminiModels(apiKeyInput: String) {
+        val key = apiKeyInput.trim().ifEmpty { _geminiApiKey.value }
+        _isLoadingGeminiModels.value = true
+        _geminiModelsError.value = null
+        viewModelScope.launch {
+            val (models, err) = repository.fetchAvailableGeminiModels(key)
+            _availableGeminiModels.value = models
+            _geminiModelsError.value = err
+            _isLoadingGeminiModels.value = false
         }
     }
 
@@ -1124,7 +1145,7 @@ class StockViewModel {
     ) {
         val target = symbol.uppercase().trim()
         if (target.isEmpty()) return
-        val modelId = _geminiModel.value
+        val modelId = normalizeGeminiModelId(_geminiModel.value)
         val apiKey = _geminiApiKey.value
         val horizonKey = signalReport?.horizon?.code ?: "NONE"
         val holdingKey = if (holdingPosition != null && holdingPosition.isOpen) {
@@ -1145,6 +1166,11 @@ class StockViewModel {
         _aiDiagnosisResult.value = AiDiagnosisResult(
             symbol = target,
             modelUsed = modelId,
+            statusMessage = if (modelId == GeminiModelOption.AUTO.modelId) {
+                "正在偵測可用 Gemini 模型…"
+            } else {
+                "正在使用 $modelId 分析中…"
+            },
             isLoading = true
         )
         aiDiagnosisJob = viewModelScope.launch {
@@ -1161,7 +1187,19 @@ class StockViewModel {
                 newsData = _selectedNewsData.value,
                 holdingPosition = holdingPosition,
                 userApiKey = apiKey,
-                modelId = modelId
+                modelId = modelId,
+                onProgress = { activeModel, statusMsg ->
+                    if (_selectedSymbol.value == target) {
+                        _aiDiagnosisResult.update { current ->
+                            if (current != null && current.isLoading && current.symbol == target) {
+                                current.copy(
+                                    modelUsed = activeModel,
+                                    statusMessage = statusMsg
+                                )
+                            } else current
+                        }
+                    }
+                }
             )
             if (_selectedSymbol.value == target) {
                 if (result.errorMessage == null && result.hasContent) {

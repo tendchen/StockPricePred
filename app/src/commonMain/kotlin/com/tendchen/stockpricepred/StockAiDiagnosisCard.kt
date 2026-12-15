@@ -39,7 +39,6 @@ internal fun DetailAiDiagnosisCard(
     modifier: Modifier = Modifier
 ) {
     val accentPurple = Color(0xFF6A1B9A)
-    val modelOption = GeminiModelOption.fromModelId(geminiModelId)
 
     val verdictColor = when {
         diagnosis == null || !diagnosis.hasContent -> accentPurple
@@ -139,6 +138,8 @@ internal fun DetailAiDiagnosisCard(
                     // Status / Action Strip
                     when {
                         diagnosis?.isLoading == true -> {
+                            val activeLoadingModel = diagnosis.modelUsed
+                                .takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(8.dp),
@@ -156,15 +157,15 @@ internal fun DetailAiDiagnosisCard(
                                         strokeWidth = 2.5.dp,
                                         color = accentPurple
                                     )
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text(
-                                            text = "Gemini 正在整合新聞、基本面與買賣位階分析中…",
+                                            text = diagnosis.statusMessage.ifBlank { "Gemini 正在整合新聞、基本面與買賣位階分析中…" },
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = accentPurple
                                         )
                                         Text(
-                                            text = "模型：${if (modelOption == GeminiModelOption.AUTO) "自動偵測最佳可用模型" else modelOption.modelId} · 涵蓋最新 $newsCount 則新聞${if (hasHolding) "與個人持股成本" else ""}",
+                                            text = "目前模型：${activeLoadingModel ?: "自動偵測中…"} · 最新 $newsCount 則新聞${if (hasHolding) "＋個人持股" else ""}",
                                             fontSize = 11.sp,
                                             color = Color.Gray
                                         )
@@ -185,6 +186,14 @@ internal fun DetailAiDiagnosisCard(
                                         .padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    val failedModel = diagnosis.modelUsed
+                                        .takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+                                    if (failedModel != null) {
+                                        AiMetaChip(
+                                            label = "使用模型：$failedModel",
+                                            color = Color(0xFFC62828)
+                                        )
+                                    }
                                     Text(
                                         text = diagnosis.errorMessage,
                                         fontSize = 12.sp,
@@ -195,15 +204,20 @@ internal fun DetailAiDiagnosisCard(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        if (diagnosis.needsApiKeyConfig || !hasUserApiKey) {
-                                            Button(
-                                                onClick = onOpenGeminiSettings,
-                                                colors = ButtonDefaults.buttonColors(containerColor = accentPurple),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                modifier = Modifier.height(34.dp)
-                                            ) {
-                                                Text("設定免費 Gemini Key", fontSize = 12.sp)
-                                            }
+                                        Button(
+                                            onClick = onOpenGeminiSettings,
+                                            colors = ButtonDefaults.buttonColors(containerColor = accentPurple),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.height(34.dp)
+                                        ) {
+                                            Text(
+                                                text = if (diagnosis.needsApiKeyConfig || !hasUserApiKey) {
+                                                    "設定免費 Gemini Key"
+                                                } else {
+                                                    "偵測／切換模型"
+                                                },
+                                                fontSize = 12.sp
+                                            )
                                         }
                                         OutlinedButton(
                                             onClick = { onRunDiagnosis(true) },
@@ -249,9 +263,10 @@ internal fun DetailAiDiagnosisCard(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        val cleanSelected = normalizeGeminiModelId(geminiModelId)
                                         Text(
                                             text = if (hasUserApiKey) {
-                                                val displayModel = if (modelOption == GeminiModelOption.AUTO) "自動選擇最佳模型" else modelOption.modelId
+                                                val displayModel = if (cleanSelected == GeminiModelOption.AUTO.modelId) "自動選擇最佳可用模型" else cleanSelected
                                                 "已設定本機 Key · $displayModel"
                                             } else {
                                                 "未填本機 Key（可點右上角設定免費 Key）"
@@ -308,7 +323,7 @@ private fun AiDiagnosisContentBody(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        // Metadata + Badges Row
+        // Metadata + Badges Row (explicitly shows actual model used)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -331,11 +346,9 @@ private fun AiDiagnosisContentBody(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "${diagnosis.generatedAt} · ${diagnosis.modelUsed}",
-                    fontSize = 10.sp,
-                    color = Color.Gray,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = diagnosis.generatedAt,
+                    fontSize = 10.5.sp,
+                    color = Color.Gray
                 )
                 IconButton(
                     onClick = onRefresh,
@@ -349,6 +362,13 @@ private fun AiDiagnosisContentBody(
                     )
                 }
             }
+        }
+
+        if (diagnosis.modelUsed.isNotBlank()) {
+            AiMetaChip(
+                label = "本次使用模型：${diagnosis.modelUsed}",
+                color = Color(0xFF6A1B9A)
+            )
         }
 
         if (diagnosis.rawFallbackText != null && diagnosis.summary.isBlank()) {
@@ -508,13 +528,17 @@ private fun AiSectionBlock(
 internal fun GeminiConfigDialog(
     currentApiKey: String,
     currentModelId: String,
+    discoveredModels: List<String> = emptyList(),
+    isDiscoveringModels: Boolean = false,
+    discoverError: String? = null,
+    onDiscoverModels: (apiKey: String) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (apiKey: String, modelId: String) -> Unit
 ) {
     var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
     var showKeyPlain by remember { mutableStateOf(false) }
-    var selectedModel by remember(currentModelId) {
-        mutableStateOf(GeminiModelOption.fromModelId(currentModelId))
+    var selectedModelId by remember(currentModelId) {
+        mutableStateOf(normalizeGeminiModelId(currentModelId))
     }
 
     AlertDialog(
@@ -555,11 +579,29 @@ internal fun GeminiConfigDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (apiKeyInput.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { onDiscoverModels(apiKeyInput) },
+                        enabled = apiKeyInput.isNotBlank() && !isDiscoveringModels,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
                     ) {
+                        if (isDiscoveringModels) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("偵測中…", fontSize = 11.5.sp)
+                        } else {
+                            Text("偵測我的 Key 可用模型", fontSize = 11.5.sp)
+                        }
+                    }
+                    if (apiKeyInput.isNotBlank()) {
                         TextButton(
                             onClick = { apiKeyInput = "" },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
@@ -569,55 +611,61 @@ internal fun GeminiConfigDialog(
                     }
                 }
 
+                if (!discoverError.isNullOrBlank()) {
+                    Text(
+                        text = discoverError,
+                        fontSize = 11.sp,
+                        color = Color(0xFFC62828),
+                        lineHeight = 15.sp
+                    )
+                }
+
                 HorizontalDivider()
 
                 Text(
-                    text = "選擇 Gemini 模型",
+                    text = if (discoveredModels.isNotEmpty()) {
+                        "選擇 Gemini 模型（已偵測到 ${discoveredModels.size} 個可用模型）"
+                    } else {
+                        "選擇 Gemini 模型"
+                    },
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GeminiModelOption.entries.forEach { option ->
-                        val isSelected = option == selectedModel
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { selectedModel = option },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    // Always show AUTO first
+                    val autoOption = GeminiModelOption.AUTO
+                    GeminiModelRadioRow(
+                        label = autoOption.label,
+                        desc = autoOption.desc,
+                        selected = selectedModelId.equals(autoOption.modelId, ignoreCase = true),
+                        onClick = { selectedModelId = autoOption.modelId }
+                    )
+
+                    if (discoveredModels.isNotEmpty()) {
+                        // Show exact live models returned by Google for this user's API key
+                        discoveredModels.forEach { liveModelId ->
+                            val preset = GeminiModelOption.entries.firstOrNull {
+                                it.modelId.equals(liveModelId, ignoreCase = true)
                             }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                RadioButton(
-                                    selected = isSelected,
-                                    onClick = { selectedModel = option },
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(
-                                        text = option.label,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = option.desc,
-                                        fontSize = 11.sp,
-                                        color = Color.Gray
-                                    )
-                                }
-                            }
+                            GeminiModelRadioRow(
+                                label = preset?.label ?: liveModelId,
+                                desc = preset?.desc ?: "API Key 實測可用模型 ($liveModelId)",
+                                selected = selectedModelId.equals(liveModelId, ignoreCase = true),
+                                onClick = { selectedModelId = liveModelId }
+                            )
                         }
+                    } else {
+                        GeminiModelOption.entries
+                            .filterNot { it == GeminiModelOption.AUTO }
+                            .forEach { option ->
+                                GeminiModelRadioRow(
+                                    label = option.label,
+                                    desc = option.desc,
+                                    selected = selectedModelId.equals(option.modelId, ignoreCase = true),
+                                    onClick = { selectedModelId = option.modelId }
+                                )
+                            }
                     }
                 }
             }
@@ -625,7 +673,7 @@ internal fun GeminiConfigDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(apiKeyInput.trim(), selectedModel.modelId)
+                    onSave(apiKeyInput.trim(), selectedModelId)
                     onDismiss()
                 }
             ) {
@@ -638,4 +686,51 @@ internal fun GeminiConfigDialog(
             }
         }
     )
+}
+
+@Composable
+private fun GeminiModelRadioRow(
+    label: String,
+    desc: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = onClick,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = label,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = desc,
+                    fontSize = 11.sp,
+                    color = Color.Gray
+                )
+            }
+        }
+    }
 }

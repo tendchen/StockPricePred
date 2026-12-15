@@ -4099,6 +4099,35 @@ internal data class TwRealtimeQuote(
         }
     }
 
+    suspend fun fetchAvailableGeminiModels(userApiKey: String): Pair<List<String>, String?> {
+        val cleanKey = userApiKey.trim()
+        if (cleanKey.isEmpty()) return emptyList<String>() to "請先填入 Gemini API Key"
+        return try {
+            val raw = api.listGeminiModels(cleanKey)
+            val errCode = extractGeminiErrorCode(raw)
+            if (errCode != null) {
+                val parsedErr = parseGeminiDiagnosisResponse(
+                    rawResponse = raw,
+                    symbol = "",
+                    modelUsed = "",
+                    generatedAt = "",
+                    sourceMode = "個人 API Key"
+                )
+                return emptyList<String>() to (parsedErr.errorMessage ?: "無法取得模型清單 ($errCode)")
+            }
+            val models = rankAvailableGeminiModels(parseAvailableGeminiTextModels(raw))
+            if (models.isEmpty()) {
+                emptyList<String>() to "此 API Key 未回傳可用的文字模型"
+            } else {
+                models to null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            emptyList<String>() to "無法連線取得模型清單：${e.message ?: "請檢查網路"}"
+        }
+    }
+
     suspend fun fetchAiDiagnosis(
         symbol: String,
         displayName: String,
@@ -4112,10 +4141,12 @@ internal data class TwRealtimeQuote(
         newsData: StockNewsData?,
         holdingPosition: StockPositionSummary?,
         userApiKey: String,
-        modelId: String
+        modelId: String,
+        onProgress: (modelUsed: String, statusMessage: String) -> Unit = { _, _ -> }
     ): AiDiagnosisResult {
         val cleanKey = userApiKey.trim()
-        val selectedOption = GeminiModelOption.fromModelId(modelId)
+        val normalizedModel = normalizeGeminiModelId(modelId)
+        val isAuto = normalizedModel.equals(GeminiModelOption.AUTO.modelId, ignoreCase = true)
         val generatedAt = formatEpochSecToHHmm(currentEpochSeconds(), tzOffsetSec = 28800L)
         val prompt = buildAiDiagnosisPrompt(
             symbol = symbol,
@@ -4142,50 +4173,118 @@ internal data class TwRealtimeQuote(
                     } catch (_: Throwable) {
                         ""
                     }
-                    return parseAvailableGeminiTextModels(listRaw).also { cachedModels = it }
+                    return rankAvailableGeminiModels(parseAvailableGeminiTextModels(listRaw))
+                        .also { cachedModels = it }
                 }
 
-                var activeModel = if (selectedOption == GeminiModelOption.AUTO) {
-                    pickBestAvailableGeminiModel(discoverModels()) ?: GeminiModelOption.HYDROGEN_4.modelId
-                } else {
-                    selectedOption.modelId
-                }
-
-                var raw = api.postGeminiDirect(
-                    apiKey = cleanKey,
-                    modelId = activeModel,
-                    requestJsonBody = body
+                val fallbackDefaults = listOf(
+                    GeminiModelOption.HYDROGEN_4.modelId,
+                    GeminiModelOption.FLASH_38.modelId,
+                    GeminiModelOption.FLASH_LITE_35.modelId,
+                    "gemini-3-flash-preview"
                 )
 
-                // Auto-fallback via live ListModels if the requested model returns 404 NOT_FOUND
-                if (isGeminiModelNotFoundError(raw)) {
-                    val fallbackModel = pickBestAvailableGeminiModel(
-                        availableModels = discoverModels(),
-                        excludeModel = activeModel
-                    )
-                    if (fallbackModel != null) {
-                        activeModel = fallbackModel
-                        raw = api.postGeminiDirect(
+                val candidateQueue: List<String> = if (isAuto) {
+                    onProgress("auto", "正在偵測你的 API Key 可用模型…")
+                    val discovered = discoverModels()
+                    (discovered.ifEmpty { fallbackDefaults }).distinct().take(5)
+                } else {
+                    listOf(normalizedModel)
+                }
+
+                val attempts = mutableListOf<String>()
+                var lastModel = candidateQueue.first()
+                var lastRaw = ""
+
+                if (isAuto) {
+                    for ((idx, candidate) in candidateQueue.withIndex()) {
+                        lastModel = candidate
+                        val msg = if (idx == 0) {
+                            "已選用 $candidate，正在整合新聞與財報分析中…"
+                        } else {
+                            "前一個模型暫時無法使用，自動切換至 $candidate 分析中…"
+                        }
+                        onProgress(candidate, msg)
+
+                        val raw = api.postGeminiDirect(
                             apiKey = cleanKey,
-                            modelId = activeModel,
+                            modelId = candidate,
                             requestJsonBody = body
                         )
+                        lastRaw = raw
+                        val errCode = extractGeminiErrorCode(raw)
+                        if (errCode == null) {
+                            return parseGeminiDiagnosisResponse(
+                                rawResponse = raw,
+                                symbol = symbol,
+                                modelUsed = candidate,
+                                generatedAt = generatedAt,
+                                sourceMode = "個人 API Key"
+                            )
+                        }
+                        attempts += "$candidate($errCode)"
+                        // Stop cascading on invalid API key (400/401/403)
+                        if (errCode == 400 || errCode == 401 || errCode == 403) {
+                            break
+                        }
+                        // Retry next available candidate on 404 / 429 / 500 / 503
+                        if (idx < candidateQueue.lastIndex) {
+                            delay(600L)
+                        }
+                    }
+                } else {
+                    onProgress(lastModel, "正在使用 $lastModel 整合新聞與財報分析中…")
+                    lastRaw = api.postGeminiDirect(
+                        apiKey = cleanKey,
+                        modelId = lastModel,
+                        requestJsonBody = body
+                    )
+                    val firstErrCode = extractGeminiErrorCode(lastRaw)
+                    if (firstErrCode == 503) {
+                        // Brief retry once for transient 503 overload
+                        onProgress(lastModel, "$lastModel 暫時過載忙碌(503)，自動重試中…")
+                        delay(1500L)
+                        lastRaw = api.postGeminiDirect(
+                            apiKey = cleanKey,
+                            modelId = lastModel,
+                            requestJsonBody = body
+                        )
+                    } else if (isGeminiModelNotFoundError(lastRaw)) {
+                        attempts += "$lastModel(404)"
+                        val fallback = pickBestAvailableGeminiModel(discoverModels(), excludeModel = lastModel)
+                        if (fallback != null) {
+                            lastModel = fallback
+                            onProgress(lastModel, "找不到原模型，自動切換至 $lastModel 分析中…")
+                            lastRaw = api.postGeminiDirect(
+                                apiKey = cleanKey,
+                                modelId = lastModel,
+                                requestJsonBody = body
+                            )
+                        }
                     }
                 }
 
-                parseGeminiDiagnosisResponse(
-                    rawResponse = raw,
+                val parsed = parseGeminiDiagnosisResponse(
+                    rawResponse = lastRaw,
                     symbol = symbol,
-                    modelUsed = activeModel,
+                    modelUsed = lastModel,
                     generatedAt = generatedAt,
                     sourceMode = "個人 API Key"
                 )
+                if (parsed.errorMessage != null && attempts.size > 1) {
+                    parsed.copy(
+                        errorMessage = "${parsed.errorMessage}\n已自動嘗試：${attempts.joinToString(" → ")}"
+                    )
+                } else {
+                    parsed
+                }
             } else {
-                val workerModel = if (selectedOption == GeminiModelOption.AUTO) {
+                val workerModel = if (isAuto) {
                     GeminiModelOption.HYDROGEN_4.modelId
                 } else {
-                    selectedOption.modelId
+                    normalizedModel
                 }
+                onProgress(workerModel, "正在透過 Cloudflare Worker 使用 $workerModel 分析中…")
                 val body = buildWorkerAiProxyBody(prompt = prompt, modelId = workerModel)
                 val raw = api.postWorkerAiDiagnose(requestJsonBody = body)
                 if (raw.contains("Missing url parameter", ignoreCase = true)) {
@@ -4212,7 +4311,7 @@ internal data class TwRealtimeQuote(
         } catch (e: Throwable) {
             AiDiagnosisResult(
                 symbol = symbol,
-                modelUsed = selectedOption.modelId,
+                modelUsed = normalizedModel,
                 generatedAt = generatedAt,
                 sourceMode = if (cleanKey.isNotEmpty()) "個人 API Key" else "Cloudflare Worker",
                 errorMessage = "連線 Gemini AI 失敗：${e.message ?: "請檢查網路狀態或稍後再試"}"

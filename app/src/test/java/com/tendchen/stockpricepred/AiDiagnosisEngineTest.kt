@@ -164,13 +164,31 @@ class AiDiagnosisEngineTest {
         val rateLimitResult = parseGeminiDiagnosisResponse(
             rawResponse = rateLimitJson,
             symbol = "NVDA",
-            modelUsed = "gemini-2.5-flash",
+            modelUsed = "gemini-3.1-pro-preview",
             generatedAt = "21:06",
             sourceMode = "個人 API Key"
         )
-        assertNotNull(rateLimitResult.errorMessage)
-        assertTrue(rateLimitResult.errorMessage!!.contains("429"))
+        val rateLimitError = rateLimitResult.errorMessage
+        assertNotNull(rateLimitError)
+        assertTrue(rateLimitError!!.contains("429"))
+        assertFalse(rateLimitError.contains("2.5"))
         assertFalse(rateLimitResult.needsApiKeyConfig)
+
+        val overloadJson = """
+            {"error":{"code":503,"message":"This model is currently experiencing high demand","status":"UNAVAILABLE"}}
+        """.trimIndent()
+        assertEquals(503, extractGeminiErrorCode(overloadJson))
+        val overloadResult = parseGeminiDiagnosisResponse(
+            rawResponse = overloadJson,
+            symbol = "NVDA",
+            modelUsed = "gemini-3.8-flash",
+            generatedAt = "21:06",
+            sourceMode = "個人 API Key"
+        )
+        val overloadError = overloadResult.errorMessage
+        assertNotNull(overloadError)
+        assertTrue(overloadError!!.contains("503"))
+        assertTrue(overloadError.contains("gemini-3.8-flash"))
 
         val workerNoKeyJson = """
             {"error":"尚未設定 Gemini API Key","code":"NO_API_KEY"}
@@ -178,7 +196,7 @@ class AiDiagnosisEngineTest {
         val noKeyResult = parseGeminiDiagnosisResponse(
             rawResponse = workerNoKeyJson,
             symbol = "NVDA",
-            modelUsed = "gemini-2.5-flash",
+            modelUsed = "gemini-4-hydrogen",
             generatedAt = "21:06",
             sourceMode = "Cloudflare Worker"
         )
@@ -194,7 +212,7 @@ class AiDiagnosisEngineTest {
         val result = parseGeminiDiagnosisResponse(
             rawResponse = raw,
             symbol = "AAPL",
-            modelUsed = "gemini-2.5-flash",
+            modelUsed = "gemini-4-hydrogen",
             generatedAt = "21:07",
             sourceMode = "個人 API Key"
         )
@@ -224,6 +242,10 @@ class AiDiagnosisEngineTest {
             listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"),
             models
         )
+        assertEquals(
+            listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
+            rankAvailableGeminiModels(models)
+        )
         assertEquals("gemini-4-hydrogen", pickBestAvailableGeminiModel(models))
         assertEquals(
             "gemini-3.8-flash",
@@ -232,7 +254,8 @@ class AiDiagnosisEngineTest {
         assertTrue(
             isGeminiModelNotFoundError("""{"error":{"code":404,"message":"models/gemini-2.5-flash is not found","status":"NOT_FOUND"}}""")
         )
-        // Legacy retired model ID gracefully maps to AUTO
-        assertEquals(GeminiModelOption.AUTO, GeminiModelOption.fromModelId("gemini-2.5-flash"))
+        // Legacy retired model ID gracefully maps to AUTO, while custom live gemini IDs are preserved
+        assertEquals("auto", normalizeGeminiModelId("gemini-2.5-flash"))
+        assertEquals("gemini-3.6-flash", normalizeGeminiModelId("gemini-3.6-flash"))
     }
 }
