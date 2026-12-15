@@ -1821,7 +1821,24 @@ internal data class TwRealtimeQuote(
 
                 val rangeStr = getRangeString(historyDays, strategy, forecastDays)
 
-                val historyStr = api.getChart(symbol, range = rangeStr, interval = "1d")
+                val shouldFetchUsOvernight = !isTwSymbol && isUsEquityForOvernight(symbol)
+                val (historyStr, rhOvernightJson) = coroutineScope {
+                    val histDeferred = async { api.getChart(symbol, range = rangeStr, interval = "1d") }
+                    val rhDeferred = if (shouldFetchUsOvernight) {
+                        async {
+                            try {
+                                api.getRobinhood24x5Historicals(symbol)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    Pair(histDeferred.await(), rhDeferred?.await())
+                }
                 val historyRoot = safeParseJson(historyStr)?.jsonObject
                 val historyResult = historyRoot?.get("chart")?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
                 val historyIndicators = historyResult?.get("indicators")?.jsonObject
@@ -1872,6 +1889,19 @@ internal data class TwRealtimeQuote(
                 val currentTime = if (realtimeTw?.time?.isNotBlank() == true) realtimeTw.time else yahooTime
 
                 if (metaObj != null) {
+                    val isTw = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
+                    val usPeriods = if (!isTw) parseUsTradingPeriods(metaObj) else null
+                    val usOvernightBars = if (!isTw && !rhOvernightJson.isNullOrBlank()) {
+                        extractRelevantUsOvernightBars(
+                            rh = parseRobinhood24x5Historicals(rhOvernightJson),
+                            yahooPeriods = usPeriods,
+                            lastYahooTs = intradayTimestamps.lastOrNull(),
+                            firstYahooTs = intradayTimestamps.firstOrNull()
+                        )
+                    } else {
+                        emptyList()
+                    }
+
                     val (resolvedTimestamps, resolvedCloses, resolvedVolumes) = if (isTwSymbol) {
                         resolveTwIntradaySeries(
                             intradayTimestamps = intradayTimestamps,
@@ -1883,9 +1913,21 @@ internal data class TwRealtimeQuote(
                             realtimeVolumeLots = realtimeTw?.volumeLots,
                             hasRealTrade = realtimeTw?.hasRealTrade == true
                         )
+                    } else if (usOvernightBars.isNotEmpty() && intradayTimestamps.isNotEmpty()) {
+                        val isAfterYahoo = usOvernightBars.first().timestampSec >= intradayTimestamps.last()
+                        val ovTs = usOvernightBars.map { it.timestampSec }
+                        val ovCloses = usOvernightBars.map { it.close }
+                        val ovVols = usOvernightBars.map { it.volume.toFloat() }
+                        if (isAfterYahoo) {
+                            Triple(intradayTimestamps + ovTs, intradayCloses + ovCloses, intradayVolumes + ovVols)
+                        } else {
+                            Triple(ovTs + intradayTimestamps, ovCloses + intradayCloses, ovVols + intradayVolumes)
+                        }
                     } else {
                         Triple(intradayTimestamps, intradayCloses, intradayVolumes)
                     }
+                    val overnightStartTs = usOvernightBars.firstOrNull()?.timestampSec
+                    val overnightEndTs = usOvernightBars.lastOrNull()?.timestampSec
 
                     val useIntraday = resolvedCloses.isNotEmpty()
                     val chartTimestamps = if (useIntraday) resolvedTimestamps else filteredHistoryTimestamps.takeLast(20)
@@ -1905,22 +1947,38 @@ internal data class TwRealtimeQuote(
                     val finalDayHigh = realtimeTw?.high ?: regularMarketDayHigh
                     val finalDayLow = realtimeTw?.low ?: regularMarketDayLow
 
-                    val isTw = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
-                    val resolvedExt = if (!isTw) {
-                        val periods = parseUsTradingPeriods(metaObj)
-                        val lastPostPrice = periods.regEnd?.let { rEnd ->
+                    val resolvedExt = if (!isTw && usPeriods != null) {
+                        val lastPostPrice = usPeriods.regEnd?.let { rEnd ->
                             validPairs.lastOrNull { it.first >= rEnd }?.second
                         }
                         val lastBarPair = validPairs.lastOrNull()
-                        resolveUsExtendedQuote(
+                        val baseExt = resolveUsExtendedQuote(
                             metaObj = metaObj,
                             regularPrice = regPrice,
-                            periods = periods,
+                            periods = usPeriods,
                             lastBarTimestampSec = lastBarPair?.first,
                             lastBarPrice = lastBarPair?.second,
                             lastPostBarPrice = lastPostPrice,
                             nowEpochSec = currentEpochSeconds()
                         )
+                        val activeOvernightTail = usOvernightBars.lastOrNull()?.takeIf { bar ->
+                            val postEnd = usPeriods.postEnd ?: intradayTimestamps.lastOrNull() ?: Long.MAX_VALUE
+                            bar.timestampSec >= postEnd
+                        }
+                        if (baseExt != null) {
+                            baseExt
+                        } else if (activeOvernightTail != null && regPrice > 0.0 && abs(activeOvernightTail.close - regPrice) > 0.0001) {
+                            val diff = activeOvernightTail.close - regPrice
+                            ResolvedUsExtendedQuote(
+                                session = UsExtendedSession.OVERNIGHT,
+                                price = activeOvernightTail.close,
+                                change = diff,
+                                percentChange = (diff / regPrice) * 100.0,
+                                timeLabel = formatEpochSecToHHmm(activeOvernightTail.timestampSec, usPeriods.tzOffsetSec)
+                            )
+                        } else {
+                            null
+                        }
                     } else {
                         null
                     }
@@ -1962,7 +2020,9 @@ internal data class TwRealtimeQuote(
                         backtestSampleCount = backtest.sampleCount,
                         backtestPayoffRatio = backtest.payoffRatio,
                         backtestMaxDrawdown = backtest.maxDrawdown,
-                        backtestConfidence = backtest.confidence
+                        backtestConfidence = backtest.confidence,
+                        overnightStartTimestamp = overnightStartTs,
+                        overnightEndTimestamp = overnightEndTs
                     )
                     emit(quote)
                     hasEmittedValidQuote = true
@@ -2489,6 +2549,219 @@ internal data class TwRealtimeQuote(
         )
     }
 
+    internal fun isUsEquityForOvernight(symbol: String): Boolean {
+        val norm = symbol.uppercase().trim()
+        if (norm.isBlank()) return false
+        if (norm.endsWith(".TW") || norm.endsWith(".TWO")) return false
+        if (norm.startsWith("^") || norm.contains("=") || norm.endsWith("-USD")) return false
+        return true
+    }
+
+    internal data class RobinhoodBar(
+        val timestampSec: Long,
+        val open: Double,
+        val high: Double,
+        val low: Double,
+        val close: Double,
+        val volume: Double,
+        val session: IntradaySession,
+        val interpolated: Boolean
+    )
+
+    internal data class ParsedRobinhood24x5(
+        val openTimeSec: Long? = null,
+        val bars: List<RobinhoodBar> = emptyList()
+    )
+
+    internal fun parseIsoUtcToEpochSec(iso: String): Long? {
+        val s = iso.trim()
+        // Expected: YYYY-MM-DDTHH:MM:SSZ (or with optional fractional seconds)
+        if (s.length < 19 || s[4] != '-' || s[7] != '-' || (s[10] != 'T' && s[10] != ' ')) return null
+        val year = s.substring(0, 4).toIntOrNull() ?: return null
+        val month = s.substring(5, 7).toIntOrNull() ?: return null
+        val day = s.substring(8, 10).toIntOrNull() ?: return null
+        val hour = s.substring(11, 13).toIntOrNull() ?: return null
+        val minute = s.substring(14, 16).toIntOrNull() ?: return null
+        val second = s.substring(17, 19).toIntOrNull() ?: return null
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+
+        val y = year - if (month <= 2) 1 else 0
+        val era = if (y >= 0) y / 400 else (y - 399) / 400
+        val yoe = y - era * 400
+        val doy = (153 * (month + if (month > 2) -3 else 9) + 2) / 5 + day - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        val days = era * 146097L + doe - 719468L
+        return days * 86400L + hour * 3600L + minute * 60L + second
+    }
+
+    internal fun parseRobinhood24x5Historicals(jsonStr: String): ParsedRobinhood24x5 {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return ParsedRobinhood24x5()
+        val openTimeSec = root["open_time"]?.jsonPrimitive?.contentOrNull?.let { parseIsoUtcToEpochSec(it) }
+        val arr = root["historicals"]?.jsonArray ?: return ParsedRobinhood24x5(openTimeSec = openTimeSec)
+        val bars = ArrayList<RobinhoodBar>(arr.size)
+        for (el in arr) {
+            val obj = el as? JsonObject ?: continue
+            val ts = obj["begins_at"]?.jsonPrimitive?.contentOrNull?.let { parseIsoUtcToEpochSec(it) } ?: continue
+            val close = obj["close_price"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: continue
+            val open = obj["open_price"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: close
+            val high = obj["high_price"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: maxOf(open, close)
+            val low = obj["low_price"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: minOf(open, close)
+            val vol = obj["volume"]?.jsonPrimitive?.doubleOrNull?.coerceAtLeast(0.0) ?: 0.0
+            val interpolated = obj["interpolated"]?.jsonPrimitive?.booleanOrNull ?: false
+            val session = when (obj["session"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
+                "overnight" -> IntradaySession.OVERNIGHT
+                "pre" -> IntradaySession.PRE_MARKET
+                "post" -> IntradaySession.POST_MARKET
+                else -> IntradaySession.REGULAR
+            }
+            bars.add(
+                RobinhoodBar(
+                    timestampSec = ts,
+                    open = open,
+                    high = high,
+                    low = low,
+                    close = close,
+                    volume = vol,
+                    session = session,
+                    interpolated = interpolated
+                )
+            )
+        }
+        bars.sortBy { it.timestampSec }
+        return ParsedRobinhood24x5(openTimeSec = openTimeSec, bars = bars)
+    }
+
+    /**
+     * Extracts the relevant US Overnight (20:00-04:00 ET) 5m bars from Robinhood's rolling 24h series:
+     * 1. During active overnight (after Yahoo's 20:00 post-market close): returns tonight's bars >= postEnd.
+     * 2. During Pre/Regular/Post (04:00-20:00 ET): returns the immediately preceding overnight bars [preStart - 8h, preStart).
+     * Requires at least one real (non-interpolated or volume > 0) overnight bar so non-24h stocks stay clean.
+     */
+    internal fun extractRelevantUsOvernightBars(
+        rh: ParsedRobinhood24x5,
+        yahooPeriods: UsTradingPeriods?,
+        lastYahooTs: Long?,
+        firstYahooTs: Long?
+    ): List<RobinhoodBar> {
+        if (rh.bars.isEmpty()) return emptyList()
+        val overnightOnly = rh.bars.filter { it.session == IntradaySession.OVERNIGHT }
+        if (overnightOnly.isEmpty()) return emptyList()
+
+        val postEnd = yahooPeriods?.postEnd ?: lastYahooTs?.let { it + 60L }
+        if (postEnd != null) {
+            val afterPost = overnightOnly.filter { it.timestampSec >= postEnd }
+            if (afterPost.any { !it.interpolated || it.volume > 0.0 }) {
+                return afterPost
+            }
+        }
+
+        val preStart = yahooPeriods?.preStart ?: firstYahooTs
+        if (preStart != null) {
+            val beforePre = overnightOnly.filter { it.timestampSec in (preStart - 8 * 3600L) until preStart }
+            if (beforePre.any { !it.interpolated || it.volume > 0.0 }) {
+                return beforePre
+            }
+        }
+
+        return emptyList()
+    }
+
+    internal fun mergeUsOvernightIntoParsedChart(
+        base: ParsedIntradayChart,
+        rh: ParsedRobinhood24x5,
+        nowEpochSec: Long = currentEpochSeconds()
+    ): Pair<ParsedIntradayChart, List<RobinhoodBar>> {
+        val ovBars = extractRelevantUsOvernightBars(
+            rh = rh,
+            yahooPeriods = base.usPeriods,
+            lastYahooTs = base.timestamps.lastOrNull(),
+            firstYahooTs = base.timestamps.firstOrNull()
+        )
+        if (ovBars.isEmpty()) return Pair(base, emptyList())
+
+        val ovTs = ovBars.map { it.timestampSec }
+        val ovPrices = ovBars.map { it.close }
+        val ovTypical = ovBars.map { (it.open + it.high + it.low + it.close) / 4.0 }
+        val ovVols = ovBars.map { it.volume }
+        val ovSessions = List(ovBars.size) { IntradaySession.OVERNIGHT }
+
+        val isAfterBase = base.timestamps.isEmpty() || ovBars.first().timestampSec >= base.timestamps.last()
+        val mergedTs = ArrayList<Long>(base.timestamps.size + ovTs.size + 1)
+        val mergedPrices = ArrayList<Double>(base.prices.size + ovPrices.size + 1)
+        val mergedTypical = ArrayList<Double>(base.typicalPrices.size + ovTypical.size + 1)
+        val mergedVols = ArrayList<Double>(base.volumes.size + ovVols.size + 1)
+        val mergedSessions = ArrayList<IntradaySession>(base.sessions.size + ovSessions.size + 1)
+
+        if (isAfterBase) {
+            mergedTs.addAll(base.timestamps)
+            mergedPrices.addAll(base.prices)
+            mergedTypical.addAll(base.typicalPrices)
+            mergedVols.addAll(base.volumes)
+            mergedSessions.addAll(base.sessions)
+
+            mergedTs.addAll(ovTs)
+            mergedPrices.addAll(ovPrices)
+            mergedTypical.addAll(ovTypical)
+            mergedVols.addAll(ovVols)
+            mergedSessions.addAll(ovSessions)
+
+            // Sync right-edge overnight tip with live Yahoo fulldayPrice when fresher than the latest 5m bar
+            val liveOv = base.extendedQuote
+            if (liveOv?.session == UsExtendedSession.OVERNIGHT && liveOv.price > 0.0 && mergedTs.isNotEmpty()) {
+                val lastOvTs = mergedTs.last()
+                val lastOvPrice = mergedPrices.last()
+                if (nowEpochSec >= lastOvTs + 60L && nowEpochSec <= lastOvTs + 15 * 60L) {
+                    mergedTs.add(nowEpochSec)
+                    mergedPrices.add(liveOv.price)
+                    mergedTypical.add(liveOv.price)
+                    mergedVols.add(0.0)
+                    mergedSessions.add(IntradaySession.OVERNIGHT)
+                } else if (abs(lastOvPrice - liveOv.price) > 0.0001) {
+                    mergedPrices[mergedPrices.lastIndex] = liveOv.price
+                }
+            }
+        } else {
+            mergedTs.addAll(ovTs)
+            mergedPrices.addAll(ovPrices)
+            mergedTypical.addAll(ovTypical)
+            mergedVols.addAll(ovVols)
+            mergedSessions.addAll(ovSessions)
+
+            mergedTs.addAll(base.timestamps)
+            mergedPrices.addAll(base.prices)
+            mergedTypical.addAll(base.typicalPrices)
+            mergedVols.addAll(base.volumes)
+            mergedSessions.addAll(base.sessions)
+        }
+
+        val effectiveExt = base.extendedQuote ?: run {
+            val regClose = base.regularClosePrice
+            val lastOv = ovBars.lastOrNull()
+            if (isAfterBase && regClose != null && regClose > 0.0 && lastOv != null && abs(lastOv.close - regClose) > 0.0001) {
+                val diff = lastOv.close - regClose
+                ResolvedUsExtendedQuote(
+                    session = UsExtendedSession.OVERNIGHT,
+                    price = lastOv.close,
+                    change = diff,
+                    percentChange = (diff / regClose) * 100.0,
+                    timeLabel = formatEpochSecToHHmm(lastOv.timestampSec, base.tzOffsetSec)
+                )
+            } else {
+                null
+            }
+        }
+
+        val mergedChart = base.copy(
+            timestamps = mergedTs,
+            prices = mergedPrices,
+            typicalPrices = mergedTypical,
+            volumes = mergedVols,
+            sessions = mergedSessions,
+            extendedQuote = effectiveExt
+        )
+        return Pair(mergedChart, ovBars)
+    }
+
     internal data class ParsedIntradayChart(
         val referencePrice: Double? = null,
         val regularClosePrice: Double? = null,
@@ -2497,6 +2770,7 @@ internal data class TwRealtimeQuote(
         val dayLow: Double? = null,
         val totalVolume: Long? = null,
         val tzOffsetSec: Long = 28800L,
+        val usPeriods: UsTradingPeriods? = null,
         val timestamps: List<Long> = emptyList(),
         val prices: List<Double> = emptyList(),
         val typicalPrices: List<Double> = emptyList(),
@@ -2644,6 +2918,7 @@ internal data class TwRealtimeQuote(
             dayLow = metaDayLow ?: seriesLow,
             totalVolume = totalVolume,
             tzOffsetSec = tzOffsetSec,
+            usPeriods = usPeriods,
             timestamps = tsList,
             prices = priceList,
             typicalPrices = typicalList,
@@ -2903,8 +3178,34 @@ internal data class TwRealtimeQuote(
                         )
                     )
                 } else {
-                    val intradayStr = api.getChart(symbol, range = "1d", interval = "1m", includePrePost = true)
-                    val parsedChart = parseIntradayChart(intradayStr, isTwMarket = false, tradesLimit = 10)
+                    val fetchRh = isUsEquityForOvernight(symbol)
+                    val (intradayStr, rhJson) = coroutineScope {
+                        val yDeferred = async { api.getChart(symbol, range = "1d", interval = "1m", includePrePost = true) }
+                        val rhDeferred = if (fetchRh) {
+                            async {
+                                try {
+                                    api.getRobinhood24x5Historicals(symbol)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                            }
+                        } else {
+                            null
+                        }
+                        Pair(yDeferred.await(), rhDeferred?.await())
+                    }
+                    val baseParsed = parseIntradayChart(intradayStr, isTwMarket = false, tradesLimit = 10)
+                    val (parsedChart, mergedOvernightBars) = if (!rhJson.isNullOrBlank()) {
+                        mergeUsOvernightIntoParsedChart(
+                            base = baseParsed,
+                            rh = parseRobinhood24x5Historicals(rhJson)
+                        )
+                    } else {
+                        Pair(baseParsed, emptyList())
+                    }
+
                     if (parsedChart.referencePrice != null) {
                         cachedReferencePrice = parsedChart.referencePrice
                     }
@@ -2914,6 +3215,18 @@ internal data class TwRealtimeQuote(
                     if (parsedChart.timestamps.isNotEmpty()) {
                         cachedIntradayChart = parsedChart
                     }
+
+                    // Populate overnight high/low from full tonight's Robinhood overnight bars (if active overnight)
+                    val postEndAnchor = parsedChart.usPeriods?.postEnd ?: baseParsed.timestamps.lastOrNull() ?: Long.MAX_VALUE
+                    val tonightOvernightBars = mergedOvernightBars.filter { it.timestampSec >= postEndAnchor }
+                    if (tonightOvernightBars.isNotEmpty()) {
+                        val barsHigh = tonightOvernightBars.maxOf { it.high }
+                        val barsLow = tonightOvernightBars.minOf { it.low }
+                        overnightTrackHigh = overnightTrackHigh?.let { maxOf(it, barsHigh) } ?: barsHigh
+                        overnightTrackLow = overnightTrackLow?.let { minOf(it, barsLow) } ?: barsLow
+                        overnightTrackCount = maxOf(overnightTrackCount, tonightOvernightBars.size)
+                    }
+
                     val ext = parsedChart.extendedQuote ?: cachedIntradayChart.extendedQuote
                     if (ext?.session == UsExtendedSession.OVERNIGHT && ext.price > 0.0) {
                         if (lastTrackedOvernightPrice == null || abs(ext.price - lastTrackedOvernightPrice!!) > 0.0001) {

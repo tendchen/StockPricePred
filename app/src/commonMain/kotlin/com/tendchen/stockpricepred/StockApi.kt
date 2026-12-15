@@ -23,6 +23,13 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         return client.get(wrapUrl(fullUrl)).body()
     }
 
+    suspend fun getRobinhood24x5Historicals(symbol: String): String {
+        val normalized = symbol.uppercase().trim().replace("-", ".")
+        val encodedSymbol = normalized.encodeURLPathPart()
+        val fullUrl = "https://api.robinhood.com/marketdata/historicals/$encodedSymbol/?interval=5minute&span=day&bounds=24_5"
+        return client.get(wrapUrl(fullUrl)).body()
+    }
+
     suspend fun getTwRealtimeChart(symbol: String): String {
         val normalized = symbol.uppercase().trim()
         val encodedSymbols = "[\"$normalized\"]".encodeURLQueryComponent()

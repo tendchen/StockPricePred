@@ -830,7 +830,9 @@ fun StockSparklineWithVolume(
     previousClose: Float,
     isPositive: Boolean,
     isTwMarket: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    overnightStartTimestamp: Long? = null,
+    overnightEndTimestamp: Long? = null
 ) {
     val validIndices = points.indices.filter { i ->
         i < timestamps.size && i < volumes.size && points[i].isFinite() && points[i] > 0f
@@ -884,6 +886,24 @@ fun StockSparklineWithVolume(
             }
             val barWidth = ((width / timeSpan) * intervalSec).toFloat().coerceIn(1.2f, 6f)
 
+            // 0. Subtle purple zone shading for US Overnight segment
+            val ovStart = overnightStartTimestamp
+            val ovEnd = overnightEndTimestamp
+            val hasOvernightRange = !isTwMarket && ovStart != null && ovEnd != null && ovEnd >= ovStart
+            if (hasOvernightRange && ovStart != null && ovEnd != null) {
+                val ovStartX = (((ovStart.toDouble() - startTime) / timeSpan) * width)
+                    .toFloat().coerceIn(0f, width)
+                val ovEndX = (((ovEnd.toDouble() - startTime) / timeSpan) * width)
+                    .toFloat().coerceIn(ovStartX, width)
+                if (ovEndX > ovStartX) {
+                    drawRect(
+                        color = Color(0xFF7E57C2).copy(alpha = 0.13f),
+                        topLeft = Offset(ovStartX, 0f),
+                        size = androidx.compose.ui.geometry.Size(width = ovEndX - ovStartX, height = totalHeight)
+                    )
+                }
+            }
+
             // 1. Draw Volume Bars
             validIndices.forEachIndexed { idx, _ ->
                 val t = validTimestamps[idx].toDouble()
@@ -892,9 +912,11 @@ fun StockSparklineWithVolume(
 
                 val barH = if (maxVol > 0f) (vol / maxVol) * volumeHeight else 0f
                 val y = volumeBottom - barH
+                val isOvVol = hasOvernightRange && ovStart != null && ovEnd != null &&
+                    validTimestamps[idx] in ovStart..ovEnd
 
                 drawRect(
-                    color = volumeColor,
+                    color = if (isOvVol) Color(0xFF7E57C2).copy(alpha = 0.45f) else volumeColor,
                     topLeft = Offset(x, y),
                     size = androidx.compose.ui.geometry.Size(width = barWidth, height = barH)
                 )
@@ -911,25 +933,66 @@ fun StockSparklineWithVolume(
                     center = Offset(x, y)
                 )
             } else {
-                val path = Path()
+                val mainPath = Path()
+                val overnightPath = Path()
+                var mainStarted = false
+                var ovStarted = false
+                var prevX = 0f
+                var prevY = 0f
+                var prevIsOv = false
+
                 validIndices.forEachIndexed { idx, _ ->
-                    val t = validTimestamps[idx].toDouble()
+                    val tsLong = validTimestamps[idx]
+                    val t = tsLong.toDouble()
                     val price = validPoints[idx]
                     val x = (((t - startTime) / timeSpan) * width).toFloat().coerceIn(0f, width)
                     val y = priceHeight - ((price - minPrice) / priceRange) * priceHeight
+                    val isOv = hasOvernightRange && ovStart != null && ovEnd != null && tsLong in ovStart..ovEnd
 
-                    if (idx == 0) {
-                        path.moveTo(x, y)
+                    if (isOv) {
+                        if (!ovStarted) {
+                            if (idx > 0 && !prevIsOv) {
+                                overnightPath.moveTo(prevX, prevY)
+                                overnightPath.lineTo(x, y)
+                            } else {
+                                overnightPath.moveTo(x, y)
+                            }
+                            ovStarted = true
+                        } else {
+                            overnightPath.lineTo(x, y)
+                        }
                     } else {
-                        path.lineTo(x, y)
+                        if (!mainStarted) {
+                            if (idx > 0 && prevIsOv) {
+                                mainPath.moveTo(prevX, prevY)
+                                mainPath.lineTo(x, y)
+                            } else {
+                                mainPath.moveTo(x, y)
+                            }
+                            mainStarted = true
+                        } else {
+                            mainPath.lineTo(x, y)
+                        }
                     }
+                    prevX = x
+                    prevY = y
+                    prevIsOv = isOv
                 }
 
-                drawPath(
-                    path = path,
-                    color = lineColor,
-                    style = Stroke(width = 2.dp.toPx())
-                )
+                if (mainStarted) {
+                    drawPath(
+                        path = mainPath,
+                        color = lineColor,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                }
+                if (ovStarted) {
+                    drawPath(
+                        path = overnightPath,
+                        color = Color(0xFF7E57C2),
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                }
             }
         } catch (e: Throwable) {
             // Ignore render error safely
@@ -1030,7 +1093,9 @@ fun StockItem(
                             previousClose = quote.previousClose,
                             isPositive = quote.change >= 0,
                             isTwMarket = isTwMarket,
-                            modifier = Modifier.width(if (isLandscape) 340.dp else 80.dp).height(if (isLandscape) 44.dp else 36.dp)
+                            modifier = Modifier.width(if (isLandscape) 340.dp else 80.dp).height(if (isLandscape) 44.dp else 36.dp),
+                            overnightStartTimestamp = quote.overnightStartTimestamp,
+                            overnightEndTimestamp = quote.overnightEndTimestamp
                         )
                     }
                 }

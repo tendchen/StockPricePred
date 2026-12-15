@@ -1657,4 +1657,102 @@ class StockDetailTest {
         assertFalse(repository.isUsOvernightWindow(1797264000L, -18000L)) // Mon 11:00 ET
         assertFalse(repository.isUsOvernightWindow(1797699600L, -18000L)) // Sat 12:00 ET
     }
+
+    @Test
+    fun parseRobinhood24x5Historicals_mergesOvernightAfterPostAndBeforePre() {
+        // Exact UTC ISO parsing checks (including leap day)
+        assertEquals(1709164800L, repository.parseIsoUtcToEpochSec("2024-02-29T00:00:00Z"))
+        assertEquals(1797296400L, repository.parseIsoUtcToEpochSec("2026-12-15T01:00:00Z")) // 20:00 ET
+
+        assertTrue(repository.isUsEquityForOvernight("NVDA"))
+        assertTrue(repository.isUsEquityForOvernight("BRK-B"))
+        assertFalse(repository.isUsEquityForOvernight("2330.TW"))
+        assertFalse(repository.isUsEquityForOvernight("^GSPC"))
+        assertFalse(repository.isUsEquityForOvernight("ES=F"))
+        assertFalse(repository.isUsEquityForOvernight("BTC-USD"))
+
+        // Robinhood JSON with previous night overnight (before 04:00 ET = 09:00 UTC),
+        // pre/reg/post bars, and tonight's live overnight (after 20:00 ET = 2026-12-15T01:00:00Z)
+        val rhJson = """
+            {
+              "symbol": "NVDA",
+              "open_time": "2026-12-15T01:00:00Z",
+              "historicals": [
+                {"begins_at":"2026-12-14T02:00:00Z","open_price":"129.0","close_price":"129.5","high_price":"129.8","low_price":"128.9","volume":5000,"session":"overnight","interpolated":false},
+                {"begins_at":"2026-12-14T12:30:00Z","open_price":"131.0","close_price":"131.2","high_price":"131.5","low_price":"130.5","volume":12000,"session":"pre","interpolated":false},
+                {"begins_at":"2026-12-15T01:00:00Z","open_price":"135.8","close_price":"136.4","high_price":"136.6","low_price":"135.7","volume":9200,"session":"overnight","interpolated":false},
+                {"begins_at":"2026-12-15T01:05:00Z","open_price":"136.4","close_price":"137.0","high_price":"137.2","low_price":"136.3","volume":8100,"session":"overnight","interpolated":false}
+              ]
+            }
+        """.trimIndent()
+
+        val parsedRh = repository.parseRobinhood24x5Historicals(rhJson)
+        assertEquals(1797296400L, parsedRh.openTimeSec)
+        assertEquals(4, parsedRh.bars.size)
+
+        val yahooPeriods = StockRepository.UsTradingPeriods(
+            preStart = 1797238800L,   // 04:00 ET (09:00 UTC)
+            preEnd = 1797258600L,     // 09:30 ET
+            regStart = 1797258600L,
+            regEnd = 1797282000L,     // 16:00 ET
+            postStart = 1797282000L,
+            postEnd = 1797296400L,    // 20:00 ET (2026-12-15T01:00:00Z)
+            tzOffsetSec = -18000L
+        )
+        val baseChart = StockRepository.ParsedIntradayChart(
+            referencePrice = 130.0,
+            regularClosePrice = 135.0,
+            tzOffsetSec = -18000L,
+            usPeriods = yahooPeriods,
+            timestamps = listOf(1797251400L, 1797260400L, 1797287400L),
+            prices = listOf(131.2, 135.0, 135.8),
+            typicalPrices = listOf(131.1, 134.5, 135.6),
+            volumes = listOf(12000.0, 800000.0, 45000.0),
+            sessions = listOf(IntradaySession.PRE_MARKET, IntradaySession.REGULAR, IntradaySession.POST_MARKET),
+            extendedQuote = StockRepository.ResolvedUsExtendedQuote(
+                session = UsExtendedSession.OVERNIGHT,
+                price = 137.25,
+                change = 2.25,
+                percentChange = (2.25 / 135.0) * 100.0,
+                timeLabel = "20:08"
+            )
+        )
+
+        // Active overnight after 20:00 ET -> appends tonight's 2 Robinhood bars + fresher live tip
+        val (mergedAfter, ovAfter) = repository.mergeUsOvernightIntoParsedChart(
+            base = baseChart,
+            rh = parsedRh,
+            nowEpochSec = 1797296880L // 20:08 ET (3 min after 20:05 bar)
+        )
+        assertEquals(2, ovAfter.size)
+        assertEquals(6, mergedAfter.timestamps.size) // 3 yahoo + 2 rh + 1 live tip
+        assertEquals(IntradaySession.OVERNIGHT, mergedAfter.sessions[3])
+        assertEquals(IntradaySession.OVERNIGHT, mergedAfter.sessions[4])
+        assertEquals(IntradaySession.OVERNIGHT, mergedAfter.sessions[5])
+        assertEquals(137.25, mergedAfter.prices.last(), 0.001)
+
+        // During daytime (only earlier overnight before 04:00 ET exists) -> prepends before pre-market
+        val rhBeforeOnly = parsedRh.copy(bars = parsedRh.bars.take(2))
+        val (mergedBefore, ovBefore) = repository.mergeUsOvernightIntoParsedChart(
+            base = baseChart.copy(extendedQuote = null),
+            rh = rhBeforeOnly,
+            nowEpochSec = 1797260400L
+        )
+        assertEquals(1, ovBefore.size)
+        assertEquals(4, mergedBefore.timestamps.size)
+        assertEquals(IntradaySession.OVERNIGHT, mergedBefore.sessions.first())
+        assertEquals(129.5, mergedBefore.prices.first(), 0.001)
+
+        // Interpolated-only non-24h stock returns empty overnight list
+        val fakeInterp = parsedRh.copy(
+            bars = listOf(
+                StockRepository.RobinhoodBar(1797296400L, 50.0, 50.0, 50.0, 50.0, 0.0, IntradaySession.OVERNIGHT, interpolated = true)
+            )
+        )
+        assertTrue(repository.extractRelevantUsOvernightBars(fakeInterp, yahooPeriods, 1797287400L, 1797251400L).isEmpty())
+
+        assertEquals(UsIntradaySessionMode.ALL, UsIntradaySessionMode.fromCode("unknown"))
+        assertEquals(UsIntradaySessionMode.REGULAR, UsIntradaySessionMode.fromCode("regular"))
+        assertEquals(UsIntradaySessionMode.OVERNIGHT, UsIntradaySessionMode.fromCode("overnight"))
+    }
 }

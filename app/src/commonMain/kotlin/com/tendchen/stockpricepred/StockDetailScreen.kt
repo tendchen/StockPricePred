@@ -69,8 +69,12 @@ fun StockDetailScreen(
             )
         )
     }
-    var showUsExtended by remember {
-        mutableStateOf(settingsStorage.getString("trading_us_intraday_extended", "true") != "false")
+    var usIntradayMode by remember {
+        mutableStateOf(
+            UsIntradaySessionMode.fromCode(
+                settingsStorage.getString("trading_us_intraday_mode", UsIntradaySessionMode.ALL.code)
+            )
+        )
     }
     var intradayChartExpanded by remember { mutableStateOf(true) }
     var orderBookExpanded by remember { mutableStateOf(true) }
@@ -266,6 +270,7 @@ fun StockDetailScreen(
                             symbol = symbol,
                             points = detail?.intradayPoints.orEmpty(),
                             referencePrice = referencePrice,
+                            regularClosePrice = detail?.regularClosePrice ?: quote?.currentPrice?.takeIf { it > 0.0 },
                             currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
                             officialAvgPrice = detail?.avgPrice?.takeIf { it > 0.0 },
                             liveTimeLabel = detail?.lastUpdated?.takeIf { it.isNotBlank() } ?: quote?.lastUpdated,
@@ -276,10 +281,10 @@ fun StockDetailScreen(
                                 intradaySrMode = mode
                                 settingsStorage.putString("trading_intraday_sr_mode", mode.code)
                             },
-                            showUsExtended = showUsExtended,
-                            onSelectShowUsExtended = { ext ->
-                                showUsExtended = ext
-                                settingsStorage.putString("trading_us_intraday_extended", ext.toString())
+                            usSessionMode = usIntradayMode,
+                            onSelectUsSessionMode = { mode ->
+                                usIntradayMode = mode
+                                settingsStorage.putString("trading_us_intraday_mode", mode.code)
                             },
                             extendedSessionLabel = effectiveExtLabel,
                             extendedPrice = effectiveExtPrice,
