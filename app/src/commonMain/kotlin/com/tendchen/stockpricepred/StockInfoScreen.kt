@@ -206,7 +206,9 @@ fun StockInfoScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "• 行情與技術線圖：Yahoo Finance、臺灣證券交易所、櫃買中心\n• 台股月營收與財報：FinMind 公開資料集",
+                            text = "• 行情與技術線圖：Yahoo Finance、臺灣證券交易所、櫃買中心\n" +
+                                "• 美股夜盤 5 分鐘走勢：Robinhood 公開 24/5 市場介面（20:00–04:00 ET）\n" +
+                                "• 台股月營收、財報與盤後籌碼：FinMind 公開資料集、Yahoo 奇摩股市",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             lineHeight = 20.sp
