@@ -1,5 +1,6 @@
 package com.tendchen.stockpricepred
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -559,43 +561,16 @@ internal fun DetailTradingHoldingCard(
     symbol: String,
     position: StockPositionSummary?,
     isTwMarket: Boolean,
+    isExpanded: Boolean = true,
+    onToggleExpanded: () -> Unit = {},
     onAddTrade: (TradeType) -> Unit,
     onOpenPortfolio: () -> Unit
 ) {
-    if (position == null || (!position.isOpen && abs(position.realizedPnl) < 1e-6)) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "尚無 $symbol 持股紀錄",
-                    fontSize = 12.sp,
-                    color = Color.Gray
-                )
-                FilledTonalButton(
-                    onClick = { onAddTrade(TradeType.BUY) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                    modifier = Modifier.height(30.dp)
-                ) {
-                    Text("+ 記錄買進", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-        return
-    }
-
-    val cumColor = portfolioPnlColor(position.cumulativePnl, isTwMarket)
-    val dayColor = portfolioPnlColor(position.dailyPnl, isTwMarket)
-    val unrealColor = portfolioPnlColor(position.unrealizedPnl, isTwMarket)
-    val hasRealized = abs(position.realizedPnl) >= (if (isTwMarket) 0.5 else 0.005)
+    val hasRecord = position != null && (position.isOpen || abs(position.realizedPnl) >= 1e-6)
+    val cumColor = if (hasRecord) portfolioPnlColor(position.cumulativePnl, isTwMarket) else Color.Gray
+    val dayColor = if (hasRecord) portfolioPnlColor(position.dailyPnl, isTwMarket) else Color.Gray
+    val unrealColor = if (hasRecord) portfolioPnlColor(position.unrealizedPnl, isTwMarket) else Color.Gray
+    val hasRealized = hasRecord && abs(position.realizedPnl) >= (if (isTwMarket) 0.5 else 0.005)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -606,15 +581,20 @@ internal fun DetailTradingHoldingCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
+            // Collapsible header row
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleExpanded() },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
                         text = "我的持股",
                         fontSize = 14.sp,
@@ -622,106 +602,170 @@ internal fun DetailTradingHoldingCard(
                     )
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
+                        color = if (hasRecord) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant
                     ) {
                         Text(
-                            text = if (position.isOpen) "${formatPortfolioShares(position.holdingShares)} 股" else "已清倉",
+                            text = when {
+                                !hasRecord -> "無紀錄"
+                                position.isOpen -> "${formatPortfolioShares(position.holdingShares)} 股"
+                                else -> "已清倉"
+                            },
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = if (hasRecord) MaterialTheme.colorScheme.onSecondaryContainer else Color.Gray,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.clickable { onAddTrade(TradeType.BUY) }
-                    ) {
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!isExpanded && hasRecord) {
                         Text(
-                            text = "+ 買進",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            text = "${formatPortfolioCurrency(position.cumulativePnl, isTwMarket, signed = true)} (${formatPortfolioSignedPercent(position.cumulativeReturnPct)})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cumColor,
+                            maxLines = 1
                         )
                     }
-                    if (position.isOpen) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
-                            modifier = Modifier.clickable { onAddTrade(TradeType.SELL) }
-                        ) {
-                            Text(
-                                text = "- 賣出",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.clickable { onOpenPortfolio() }
-                    ) {
-                        Text(
-                            text = "總覽",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isExpanded) "收折" else "展開",
+                        tint = Color.Gray,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                PortfolioMetricCell(
-                    label = "平均成本 / 投入",
-                    primaryValue = if (position.isOpen) formatPortfolioUnitPrice(position.averageCost, isTwMarket) else "--",
-                    secondaryValue = "成本 ${formatPortfolioCurrency(position.investedCost, isTwMarket)}",
-                    valueColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                PortfolioMetricCell(
-                    label = "目前個股總價值",
-                    primaryValue = formatPortfolioCurrency(position.marketValue, isTwMarket),
-                    secondaryValue = if (position.isOpen) "佔總資產 ${formatWithCommas(position.weightPct, 1)}%" else "已全數出清",
-                    valueColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                PortfolioMetricCell(
-                    label = "累積獲利／報酬率",
-                    primaryValue = formatPortfolioCurrency(position.cumulativePnl, isTwMarket, signed = true),
-                    secondaryValue = buildString {
-                        append(formatPortfolioSignedPercent(position.cumulativeReturnPct))
-                        if (hasRealized) {
-                            append("｜已實現 ${formatPortfolioCurrency(position.realizedPnl, isTwMarket, signed = true)}")
+            AnimatedVisibility(visible = isExpanded) {
+                if (!hasRecord) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "尚無 $symbol 持股紀錄",
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
+                        FilledTonalButton(
+                            onClick = { onAddTrade(TradeType.BUY) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text("+ 記錄買進", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
-                    },
-                    valueColor = cumColor,
-                    secondaryColor = if (hasRealized) Color.Gray else unrealColor,
-                    modifier = Modifier.weight(1f)
-                )
-                PortfolioMetricCell(
-                    label = "當日獲利／虧損",
-                    primaryValue = formatPortfolioCurrency(position.dailyPnl, isTwMarket, signed = true),
-                    secondaryValue = formatPortfolioSignedPercent(position.dailyReturnPct),
-                    valueColor = dayColor,
-                    secondaryColor = dayColor,
-                    modifier = Modifier.weight(1f)
-                )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.clickable { onAddTrade(TradeType.BUY) }
+                                ) {
+                                    Text(
+                                        text = "+ 買進",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                                if (position.isOpen) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
+                                        modifier = Modifier.clickable { onAddTrade(TradeType.SELL) }
+                                    ) {
+                                        Text(
+                                            text = "- 賣出",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.clickable { onOpenPortfolio() }
+                                ) {
+                                    Text(
+                                        text = "總覽",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PortfolioMetricCell(
+                                label = "平均成本 / 投入",
+                                primaryValue = if (position.isOpen) formatPortfolioUnitPrice(position.averageCost, isTwMarket) else "--",
+                                secondaryValue = "成本 ${formatPortfolioCurrency(position.investedCost, isTwMarket)}",
+                                valueColor = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            PortfolioMetricCell(
+                                label = "目前個股總價值",
+                                primaryValue = formatPortfolioCurrency(position.marketValue, isTwMarket),
+                                secondaryValue = if (position.isOpen) "佔總資產 ${formatWithCommas(position.weightPct, 1)}%" else "已全數出清",
+                                valueColor = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PortfolioMetricCell(
+                                label = "累積獲利／報酬率",
+                                primaryValue = formatPortfolioCurrency(position.cumulativePnl, isTwMarket, signed = true),
+                                secondaryValue = buildString {
+                                    append(formatPortfolioSignedPercent(position.cumulativeReturnPct))
+                                    if (hasRealized) {
+                                        append("｜已實現 ${formatPortfolioCurrency(position.realizedPnl, isTwMarket, signed = true)}")
+                                    }
+                                },
+                                valueColor = cumColor,
+                                secondaryColor = if (hasRealized) Color.Gray else unrealColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                            PortfolioMetricCell(
+                                label = "當日獲利／虧損",
+                                primaryValue = formatPortfolioCurrency(position.dailyPnl, isTwMarket, signed = true),
+                                secondaryValue = formatPortfolioSignedPercent(position.dailyReturnPct),
+                                valueColor = dayColor,
+                                secondaryColor = dayColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

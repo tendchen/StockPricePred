@@ -83,6 +83,9 @@ fun StockDetailScreen(
             )
         )
     }
+    var holdingExpanded by remember {
+        mutableStateOf(settingsStorage.getString("trading_holding_expanded", "true") != "false")
+    }
     var intradayChartExpanded by remember { mutableStateOf(true) }
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
@@ -266,11 +269,17 @@ fun StockDetailScreen(
                             )
                         }
 
-                        // 1.5 User Holding Summary for this stock (持股均價、個股現值、累積與當日損益)
+                        // 1.5 User Holding Summary for this stock (持股均價、個股現值、累積與當日損益，可收折)
                         DetailTradingHoldingCard(
                             symbol = symbol,
                             position = holdingPosition,
                             isTwMarket = effectiveIsTw,
+                            isExpanded = holdingExpanded,
+                            onToggleExpanded = {
+                                val next = !holdingExpanded
+                                holdingExpanded = next
+                                settingsStorage.putString("trading_holding_expanded", next.toString())
+                            },
                             onAddTrade = onAddTrade,
                             onOpenPortfolio = onOpenPortfolio
                         )
