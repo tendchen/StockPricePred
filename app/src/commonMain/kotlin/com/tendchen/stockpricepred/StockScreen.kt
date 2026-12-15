@@ -126,6 +126,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val stockCardDetailed by viewModel.stockCardDetailed.collectAsState()
     val visitStats by viewModel.visitStats.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
+    val isTradingRefreshing by viewModel.isTradingRefreshing.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
@@ -255,6 +256,8 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 onOpenNewsArticle = { viewModel.openNewsArticle(it) },
                 onCloseNewsArticle = { viewModel.closeNewsArticle() },
                 onRefreshNews = { viewModel.refreshStockNews() },
+                isTradingRefreshing = isTradingRefreshing,
+                onRefreshTrading = { viewModel.refreshTradingDetail() },
                 selectedTab = selectedDetailTab,
                 onSelectTab = { viewModel.selectDetailTab(it) },
                 isTwMarket = market == "TW",

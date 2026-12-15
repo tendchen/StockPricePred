@@ -12,6 +12,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StockDetailScreen(
     symbol: String,
@@ -41,6 +43,8 @@ fun StockDetailScreen(
     onOpenNewsArticle: (StockNewsItem) -> Unit = {},
     onCloseNewsArticle: () -> Unit = {},
     onRefreshNews: () -> Unit = {},
+    isTradingRefreshing: Boolean = false,
+    onRefreshTrading: () -> Unit = {},
     selectedTab: DetailTab,
     onSelectTab: (DetailTab) -> Unit,
     isTwMarket: Boolean,
@@ -227,23 +231,21 @@ fun StockDetailScreen(
                 }
             }
 
-            val activeScrollState = when (effectiveSelectedTab) {
-                DetailTab.TRADING -> tradingScrollState
-                DetailTab.TECHNICAL -> technicalScrollState
-                DetailTab.FUNDAMENTAL -> fundamentalScrollState
-                DetailTab.NEWS -> newsScrollState
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(activeScrollState)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                when (effectiveSelectedTab) {
-                    DetailTab.TRADING -> {
+            if (effectiveSelectedTab == DetailTab.TRADING) {
+                PullToRefreshBox(
+                    isRefreshing = isTradingRefreshing,
+                    onRefresh = onRefreshTrading,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(tradingScrollState)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
                         // 1. Price Summary Card (精簡 / 詳細，詳細模式含最近支撐／壓力價位與短中長標註)
                         if (quote != null && quote.currentPrice >= 0.0) {
                             PriceSummaryCard(
@@ -361,32 +363,52 @@ fun StockDetailScreen(
                             )
                         }
                     }
+                }
+            } else {
+                val activeScrollState = when (effectiveSelectedTab) {
+                    DetailTab.TECHNICAL -> technicalScrollState
+                    DetailTab.FUNDAMENTAL -> fundamentalScrollState
+                    DetailTab.NEWS -> newsScrollState
+                    DetailTab.TRADING -> tradingScrollState
+                }
 
-                    DetailTab.TECHNICAL -> {
-                        TechnicalTabContent(
-                            technicalData = technicalData,
-                            isTwMarket = effectiveIsTw,
-                            currentPrice = quote?.currentPrice?.takeIf { it > 0.0 }
-                        )
-                    }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(activeScrollState)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    when (effectiveSelectedTab) {
+                        DetailTab.TECHNICAL -> {
+                            TechnicalTabContent(
+                                technicalData = technicalData,
+                                isTwMarket = effectiveIsTw,
+                                currentPrice = quote?.currentPrice?.takeIf { it > 0.0 }
+                            )
+                        }
 
-                    DetailTab.FUNDAMENTAL -> {
-                        FundamentalTabContent(
-                            fundamentalData = fundamentalData,
-                            isTwMarket = effectiveIsTw,
-                            pricePoints = technicalData?.points.orEmpty()
-                        )
-                    }
+                        DetailTab.FUNDAMENTAL -> {
+                            FundamentalTabContent(
+                                fundamentalData = fundamentalData,
+                                isTwMarket = effectiveIsTw,
+                                pricePoints = technicalData?.points.orEmpty()
+                            )
+                        }
 
-                    DetailTab.NEWS -> {
-                        NewsTabContent(
-                            newsData = newsData,
-                            analystData = analystData,
-                            currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
-                            isTwMarket = effectiveIsTw,
-                            onOpenArticle = onOpenNewsArticle,
-                            onRefresh = onRefreshNews
-                        )
+                        DetailTab.NEWS -> {
+                            NewsTabContent(
+                                newsData = newsData,
+                                analystData = analystData,
+                                currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
+                                isTwMarket = effectiveIsTw,
+                                onOpenArticle = onOpenNewsArticle,
+                                onRefresh = onRefreshNews
+                            )
+                        }
+
+                        DetailTab.TRADING -> Unit
                     }
                 }
             }

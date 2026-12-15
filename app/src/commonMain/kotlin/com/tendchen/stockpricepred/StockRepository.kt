@@ -1,14 +1,17 @@
 package com.tendchen.stockpricepred
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import kotlin.math.abs
 import kotlin.math.exp
@@ -2955,7 +2958,11 @@ internal data class TwRealtimeQuote(
         return ((dayHigh - dayLow) / referencePrice) * 100.0
     }
 
-    fun getStockDetailFlow(symbol: String, isTwMarket: Boolean): Flow<StockDetail> = flow {
+    fun getStockDetailFlow(
+        symbol: String,
+        isTwMarket: Boolean,
+        manualRefreshSignals: ReceiveChannel<CompletableDeferred<Unit>>? = null
+    ): Flow<StockDetail> = flow {
         val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
         emit(StockDetail(symbol = symbol, isTwMarket = isTw, isLoading = true))
 
@@ -2970,6 +2977,7 @@ internal data class TwRealtimeQuote(
         var overnightTrackLow: Double? = null
         var overnightTrackCount = 0
         var lastTrackedOvernightPrice: Double? = null
+        var activeRefreshAck: CompletableDeferred<Unit>? = null
 
         while (true) {
             try {
@@ -3308,9 +3316,18 @@ internal data class TwRealtimeQuote(
                         errorMessage = if (cachedYahooTrades.isEmpty() && liveTwTicks.isEmpty()) "讀取詳細資料失敗，請稍後再試" else null
                     )
                 )
+            } finally {
+                activeRefreshAck?.complete(Unit)
+                activeRefreshAck = null
             }
 
-            delay(QUOTE_POLL_INTERVAL_MS)
+            if (manualRefreshSignals != null) {
+                activeRefreshAck = withTimeoutOrNull(QUOTE_POLL_INTERVAL_MS) {
+                    manualRefreshSignals.receive()
+                }
+            } else {
+                delay(QUOTE_POLL_INTERVAL_MS)
+            }
         }
     }
 

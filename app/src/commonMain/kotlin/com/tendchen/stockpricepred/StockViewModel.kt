@@ -1,6 +1,7 @@
 package com.tendchen.stockpricepred
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -217,8 +218,13 @@ class StockViewModel {
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
     private val manualRefreshPending = MutableStateFlow(false)
 
+    private val _isTradingRefreshing = MutableStateFlow(false)
+    val isTradingRefreshing: StateFlow<Boolean> = _isTradingRefreshing.asStateFlow()
+
     private var searchJob: Job? = null
     private var detailJob: Job? = null
+    private var tradingRefreshJob: Job? = null
+    private var detailRefreshChannel: Channel<CompletableDeferred<Unit>>? = null
     private var technicalJob: Job? = null
     private var fundamentalJob: Job? = null
     private var afterHoursJob: Job? = null
@@ -760,6 +766,10 @@ class StockViewModel {
         _activeNewsArticle.value = null
 
         detailJob?.cancel()
+        tradingRefreshJob?.cancel()
+        detailRefreshChannel?.close()
+        detailRefreshChannel = Channel(Channel.CONFLATED)
+        _isTradingRefreshing.value = false
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
@@ -768,8 +778,13 @@ class StockViewModel {
         analystJob?.cancel()
         articleJob?.cancel()
 
+        val refreshChannel = detailRefreshChannel
         detailJob = viewModelScope.launch {
-            repository.getStockDetailFlow(target, isTw).collect { detail ->
+            repository.getStockDetailFlow(
+                symbol = target,
+                isTwMarket = isTw,
+                manualRefreshSignals = refreshChannel
+            ).collect { detail ->
                 _selectedStockDetail.value = detail
             }
         }
@@ -792,6 +807,68 @@ class StockViewModel {
         }
         analystJob = viewModelScope.launch {
             _selectedAnalystData.value = repository.fetchAnalystInsights(target)
+        }
+    }
+
+    fun refreshTradingDetail() {
+        val target = _selectedSymbol.value ?: return
+        if (_isTradingRefreshing.value) return
+        val isTw = _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
+        _isTradingRefreshing.value = true
+        tradingRefreshJob?.cancel()
+        tradingRefreshJob = viewModelScope.launch {
+            val startMs = nowElapsedMs()
+            try {
+                // 1. Trigger immediate poll on the active detail flow (preserves live ticks & overnight tracking)
+                val ack = CompletableDeferred<Unit>()
+                val channel = detailRefreshChannel
+                if (channel != null && detailJob?.isActive == true) {
+                    channel.trySend(ack)
+                    withTimeoutOrNull(15_000L) { ack.await() }
+                }
+
+                // 2. Refresh StockQuote for the PriceSummaryCard header
+                delay(MANUAL_REFRESH_STAGGER_MS)
+                if (_selectedSymbol.value == target) {
+                    val existingValid = (_uiState.value[target]?.currentPrice ?: -1.0) > 0.0
+                    val quote = repository.fetchStockQuoteOnce(
+                        symbol = target,
+                        historyDays = _historyDays.value,
+                        forecastDays = _forecastDays.value,
+                        strategy = _strategy.value,
+                        hasExistingValidQuote = existingValid
+                    )
+                    if (quote != null && target in _symbols.value) {
+                        _uiState.update { currentMap ->
+                            if (target in _symbols.value) currentMap + (target to quote) else currentMap
+                        }
+                    }
+                }
+
+                // 3. Refresh Market Sectors & (for TW) After-Hours info without clearing existing UI
+                delay(MANUAL_REFRESH_STAGGER_MS)
+                if (_selectedSymbol.value == target) {
+                    val sectors = repository.fetchMarketSectors(isTw)
+                    if (sectors.sectors.isNotEmpty() || _marketSectorsData.value?.sectors.isNullOrEmpty()) {
+                        _marketSectorsData.value = sectors
+                    }
+                }
+                if (isTw && _selectedSymbol.value == target) {
+                    delay(MANUAL_REFRESH_STAGGER_MS)
+                    val afterHours = repository.fetchAfterHoursData(target)
+                    if (afterHours.errorMessage == null || _selectedAfterHoursData.value == null) {
+                        _selectedAfterHoursData.value = afterHours
+                    }
+                }
+
+                val minIndicatorMs = 450L
+                val elapsed = nowElapsedMs() - startMs
+                if (elapsed < minIndicatorMs) {
+                    delay(minIndicatorMs - elapsed)
+                }
+            } finally {
+                _isTradingRefreshing.value = false
+            }
         }
     }
 
@@ -842,6 +919,8 @@ class StockViewModel {
 
     fun closeStockDetail() {
         detailJob?.cancel()
+        tradingRefreshJob?.cancel()
+        detailRefreshChannel?.close()
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
@@ -850,6 +929,8 @@ class StockViewModel {
         analystJob?.cancel()
         articleJob?.cancel()
         detailJob = null
+        tradingRefreshJob = null
+        detailRefreshChannel = null
         technicalJob = null
         fundamentalJob = null
         afterHoursJob = null
@@ -857,6 +938,7 @@ class StockViewModel {
         newsJob = null
         analystJob = null
         articleJob = null
+        _isTradingRefreshing.value = false
         _selectedSymbol.value = null
         _selectedStockDetail.value = null
         _selectedTechnicalData.value = null
@@ -885,6 +967,8 @@ class StockViewModel {
 
     fun onCleared() {
         detailJob?.cancel()
+        tradingRefreshJob?.cancel()
+        detailRefreshChannel?.close()
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
@@ -897,6 +981,8 @@ class StockViewModel {
         visitJob?.cancel()
         quoteSchedulerJob?.cancel()
         schedulerWakeChannel.close()
+        _isRefreshing.value = false
+        _isTradingRefreshing.value = false
         viewModelScope.cancel()
     }
 }
