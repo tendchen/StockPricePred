@@ -250,6 +250,14 @@ internal fun DetailTradeSignalCard(
                             }
                         }
 
+                        // Row 4.5: Dow Theory & Elliott Wave Structural Inference
+                        report.dowWaveAnalysis?.let { dowWave ->
+                            DowWaveStructureCard(
+                                analysis = dowWave,
+                                isTwMarket = isTwMarket
+                            )
+                        }
+
                         // Row 5: Holding-Aware (or Flat) Action Advice
                         val advice = report.holdingAdvice
                         val adviceColor = when (advice.severity) {
@@ -328,7 +336,7 @@ internal fun DetailTradeSignalCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (showFactorDetails) "收合五維度評分明細" else "展開五維度評分明細（位階／趨勢／動能／回測／籌碼）",
+                                text = if (showFactorDetails) "收合六維度評分明細" else "展開六維度評分明細（位階／趨勢／道氏波浪／動能／回測／籌碼）",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.primary
@@ -357,7 +365,7 @@ internal fun DetailTradeSignalCard(
                         }
 
                         Text(
-                            text = "※ 量化規則引擎綜合支撐壓力、均線、RSI/KD、歷史回測與籌碼／分析師共識計算，僅供研究參考，不構成投資建議。",
+                            text = "※ 量化規則引擎綜合支撐壓力、均線、道氏／波浪結構、RSI/KD、歷史回測與籌碼／分析師共識計算，僅供研究參考，不構成投資建議。",
                             fontSize = 10.5.sp,
                             color = Color.Gray,
                             lineHeight = 14.sp
@@ -576,3 +584,172 @@ private fun FactorScoreRow(factor: SignalFactorScore) {
         )
     }
 }
+
+@Composable
+private fun DowWaveStructureCard(
+    analysis: DowWaveAnalysis,
+    isTwMarket: Boolean
+) {
+    val fmt: (Double) -> String = { p -> formatPortfolioUnitPrice(p, isTwMarket) }
+    val dow = analysis.dow
+    val wave = analysis.wave
+
+    val dowColor = when (dow.trendState) {
+        DowTrendState.UPTREND, DowTrendState.REVERSAL_UP -> Color(0xFF00796B)
+        DowTrendState.DOWNTREND, DowTrendState.REVERSAL_DOWN -> Color(0xFFD84315)
+        DowTrendState.CONSOLIDATION -> Color(0xFF546E7A)
+    }
+    val waveColor = when (wave.phase.isBullishBias) {
+        true -> Color(0xFF1565C0)
+        false -> Color(0xFFE65100)
+        null -> Color(0xFF546E7A)
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 11.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "道氏趨勢 × 波浪結構推斷",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "${analysis.horizon.label}波段 · ${analysis.compositeScore}分",
+                    fontSize = 10.5.sp,
+                    color = Color.Gray
+                )
+            }
+
+            // 1. Dow Theory block
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = dowColor.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = "道氏｜${dow.trendLabel}",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = dowColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Text(
+                        text = dow.structureLabel,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val dowLevels = buildList {
+                    dow.keyDefensePrice?.let { add("關鍵防守 ${fmt(it)}") }
+                    dow.keyBreakoutPrice?.let { add("突破確認 ${fmt(it)}") }
+                    add(dow.volumeConfirmation)
+                }.joinToString(" · ")
+                Text(
+                    text = dowLevels,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 15.sp
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+            // 2. Elliott Wave block
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = waveColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "波浪｜${wave.stageLabel}",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = waveColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = "信心 ${wave.confidenceLabel}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Text(
+                    text = wave.summary,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 16.sp
+                )
+                val waveLevels = buildList {
+                    val label = wave.fibRefLabel
+                    val pLow = wave.fibRefPrice
+                    val pHigh = wave.fibRefPriceHigh
+                    if (label != null && pLow != null && pHigh != null) {
+                        add("$label：${formatSignalPriceRange(minOf(pLow, pHigh), maxOf(pLow, pHigh), isTwMarket)}")
+                    } else if (label != null && pLow != null) {
+                        add("$label：${fmt(pLow)}")
+                    }
+                    if (wave.invalidationPrice != null && wave.invalidationLabel != null) {
+                        add("${wave.invalidationLabel} ${fmt(wave.invalidationPrice)}")
+                    }
+                }.joinToString(" · ")
+                if (waveLevels.isNotBlank()) {
+                    Text(
+                        text = waveLevels,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = waveColor,
+                        lineHeight = 15.sp
+                    )
+                }
+            }
+
+            Text(
+                text = "※ 波浪屬多情境量化推估，實戰請以道氏關鍵價位與風報比紀律為主。",
+                fontSize = 10.sp,
+                color = Color.Gray,
+                lineHeight = 13.5.sp
+            )
+        }
+    }
+}
+

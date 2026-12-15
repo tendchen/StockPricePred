@@ -84,7 +84,8 @@ data class TradeSignalReport(
     val pricePlan: TradePricePlan,
     val factors: List<SignalFactorScore>,
     val holdingAdvice: HoldingActionAdvice,
-    val keyHighlights: List<String>
+    val keyHighlights: List<String>,
+    val dowWaveAnalysis: DowWaveAnalysis? = null
 )
 
 internal fun computeTradeSignalReport(
@@ -189,7 +190,7 @@ internal fun computeTradeSignalReport(
         resistanceRefCode = r1?.code
     )
 
-    // 2. Score Factor 1: Support/Resistance Position & Risk-Reward (Weight 0.30)
+    // 2. Score Factor 1: Support/Resistance Position & Risk-Reward (Weight 0.26)
     val positionFactor = scorePositionAndRr(
         livePrice = livePrice,
         s1 = s1,
@@ -197,26 +198,53 @@ internal fun computeTradeSignalReport(
         pricePlan = pricePlan
     )
 
-    // 3. Score Factor 2: Trend & Volume (Weight 0.25)
+    // 3. Score Factor 2: Trend & Volume (Weight 0.20)
     val trendFactor = scoreTrendAndVolume(
         livePrice = livePrice,
         points = technicalPoints
     )
 
-    // 4. Score Factor 3: Momentum RSI / KD (Weight 0.20)
+    // 4. Score Factor 3: Dow Theory & Elliott Wave Structure (Weight 0.16)
+    val dowWaveAnalysis = computeDowWaveAnalysis(
+        points = technicalPoints,
+        livePrice = livePrice,
+        atr14 = atr14,
+        horizon = horizon
+    )
+    val dowWaveFactor = if (dowWaveAnalysis != null) {
+        SignalFactorScore(
+            key = "dow_wave",
+            name = "道氏／波浪",
+            score = dowWaveAnalysis.compositeScore,
+            weight = 0.16,
+            summary = dowWaveAnalysis.combinedSummary,
+            isAvailable = true
+        )
+    } else {
+        SignalFactorScore(
+            key = "dow_wave",
+            name = "道氏／波浪",
+            score = 50,
+            weight = 0.16,
+            summary = "K線轉折波段不足，暫無法判讀道氏與波浪結構",
+            isAvailable = false
+        )
+    }
+
+    // 5. Score Factor 4: Momentum RSI / KD (Weight 0.16)
     val momentumFactor = scoreMomentum(points = technicalPoints)
 
-    // 5. Score Factor 4: Backtest Strategy Consensus (Weight 0.15)
+    // 6. Score Factor 5: Backtest Strategy Consensus (Weight 0.12)
     val backtestFactor = scoreBacktest(quote = quote)
 
-    // 6. Score Factor 5: Chips (TW) or Analyst Targets (US) (Weight 0.10)
+    // 7. Score Factor 6: Chips (TW) or Analyst Targets (US) (Weight 0.10)
     val flowFactor = if (isTwMarket) {
         scoreTwInstitutionalFlow(afterHoursData = afterHoursData)
     } else {
         scoreUsAnalystConsensus(livePrice = livePrice, analystData = analystData)
     }
 
-    val allFactors = listOf(positionFactor, trendFactor, momentumFactor, backtestFactor, flowFactor)
+    val allFactors = listOf(positionFactor, trendFactor, dowWaveFactor, momentumFactor, backtestFactor, flowFactor)
     val activeFactors = allFactors.filter { it.isAvailable && it.weight > 0.0 }
     val totalWeight = activeFactors.sumOf { it.weight }
     val compositeScore = if (totalWeight > 0.0) {
@@ -225,7 +253,7 @@ internal fun computeTradeSignalReport(
         50
     }
 
-    // 7. Determine Action Stance with Risk-Reward guardrail
+    // 8. Determine Action Stance with Risk-Reward guardrail
     val rr = currentRiskReward ?: 0.0
     val stance = when {
         compositeScore >= 72 && rr >= 1.5 -> TradeActionStance.STRONG_BUY
@@ -235,7 +263,7 @@ internal fun computeTradeSignalReport(
         else -> TradeActionStance.SELL_CAUTION
     }
 
-    // 8. Position-Aware Holding Advice
+    // 9. Position-Aware Holding Advice
     val holdingAdvice = buildHoldingAdvice(
         livePrice = livePrice,
         isTwMarket = isTwMarket,
@@ -246,7 +274,7 @@ internal fun computeTradeSignalReport(
         holdingPosition = holdingPosition
     )
 
-    // 9. Key human-readable highlights (top 3 most impactful insights)
+    // 10. Key human-readable highlights (top 3 most impactful insights)
     val highlights = buildKeyHighlights(
         pricePlan = pricePlan,
         factors = activeFactors,
@@ -262,7 +290,8 @@ internal fun computeTradeSignalReport(
         pricePlan = pricePlan,
         factors = allFactors,
         holdingAdvice = holdingAdvice,
-        keyHighlights = highlights
+        keyHighlights = highlights,
+        dowWaveAnalysis = dowWaveAnalysis
     )
 }
 
@@ -311,7 +340,7 @@ private fun scorePositionAndRr(
         key = "sr_rr",
         name = "位階與風報比",
         score = score.roundToInt().coerceIn(0, 100),
-        weight = 0.30,
+        weight = 0.26,
         summary = notes.joinToString("，"),
         isAvailable = true
     )
@@ -322,7 +351,7 @@ private fun scoreTrendAndVolume(
     points: List<TechnicalPoint>
 ): SignalFactorScore {
     if (points.size < 5) {
-        return SignalFactorScore("trend", "趨勢與量能", 50, 0.25, "K線資料不足", isAvailable = false)
+        return SignalFactorScore("trend", "趨勢與量能", 50, 0.20, "K線資料不足", isAvailable = false)
     }
     val last = points.last()
     val ma5 = last.ma5
@@ -401,7 +430,7 @@ private fun scoreTrendAndVolume(
         key = "trend",
         name = "趨勢與量能",
         score = score.roundToInt().coerceIn(0, 100),
-        weight = 0.25,
+        weight = 0.20,
         summary = notes.joinToString("，").ifBlank { "趨勢中性" },
         isAvailable = true
     )
@@ -409,7 +438,7 @@ private fun scoreTrendAndVolume(
 
 private fun scoreMomentum(points: List<TechnicalPoint>): SignalFactorScore {
     if (points.size < 2) {
-        return SignalFactorScore("momentum", "動能 RSI/KD", 50, 0.20, "動能資料不足", isAvailable = false)
+        return SignalFactorScore("momentum", "動能 RSI/KD", 50, 0.16, "動能資料不足", isAvailable = false)
     }
     val last = points.last()
     val prev = points[points.size - 2]
@@ -418,7 +447,7 @@ private fun scoreMomentum(points: List<TechnicalPoint>): SignalFactorScore {
     val d = last.d9
 
     if (rsi == null && (k == null || d == null)) {
-        return SignalFactorScore("momentum", "動能 RSI/KD", 50, 0.20, "指標尚未產生", isAvailable = false)
+        return SignalFactorScore("momentum", "動能 RSI/KD", 50, 0.16, "指標尚未產生", isAvailable = false)
     }
 
     var score = 50.0
@@ -493,7 +522,7 @@ private fun scoreMomentum(points: List<TechnicalPoint>): SignalFactorScore {
         key = "momentum",
         name = "動能 RSI/KD",
         score = score.roundToInt().coerceIn(0, 100),
-        weight = 0.20,
+        weight = 0.16,
         summary = notes.joinToString("，"),
         isAvailable = true
     )
@@ -505,7 +534,7 @@ private fun scoreBacktest(quote: StockQuote?): SignalFactorScore {
         quote.backtestConfidence == BacktestConfidence.NONE ||
         quote.backtestSampleCount < 3
     ) {
-        return SignalFactorScore("backtest", "歷史回測", 50, 0.15, "回測樣本不足", isAvailable = false)
+        return SignalFactorScore("backtest", "歷史回測", 50, 0.12, "回測樣本不足", isAvailable = false)
     }
 
     val prob = quote.backtestProbability.toDouble().coerceIn(0.0, 100.0)
@@ -535,7 +564,7 @@ private fun scoreBacktest(quote: StockQuote?): SignalFactorScore {
         key = "backtest",
         name = "歷史回測",
         score = score,
-        weight = 0.15,
+        weight = 0.12,
         summary = summary,
         isAvailable = true
     )

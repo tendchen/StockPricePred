@@ -141,6 +141,20 @@ internal fun buildAiDiagnosisPrompt(
             val pb = plan.pullbackRiskReward?.let { "；若等拉回買區風報比 ${formatOneDecimal(it)}x" }.orEmpty()
             sb.appendLine("- 現價風報比：${formatOneDecimal(rr)}x$pb")
         }
+        signalReport.dowWaveAnalysis?.let { dw ->
+            sb.appendLine("- 道氏理論推斷：${dw.dow.trendLabel}（${dw.dow.structureLabel}，${dw.dow.volumeConfirmation}）" +
+                (dw.dow.keyDefensePrice?.let { "，關鍵防守 ${fmt(it)}" }.orEmpty()) +
+                (dw.dow.keyBreakoutPrice?.let { "，突破確認 ${fmt(it)}" }.orEmpty()))
+            val fibNote = when {
+                dw.wave.fibRefLabel != null && dw.wave.fibRefPrice != null && dw.wave.fibRefPriceHigh != null ->
+                    "，${dw.wave.fibRefLabel} ${fmt(dw.wave.fibRefPrice)}~${fmt(dw.wave.fibRefPriceHigh)}"
+                dw.wave.fibRefLabel != null && dw.wave.fibRefPrice != null ->
+                    "，${dw.wave.fibRefLabel} ${fmt(dw.wave.fibRefPrice)}"
+                else -> ""
+            }
+            val invNote = dw.wave.invalidationPrice?.let { "，失效位 ${fmt(it)}" }.orEmpty()
+            sb.appendLine("- 波浪理論推估（信心${dw.wave.confidenceLabel}）：${dw.wave.stageLabel}$fibNote$invNote；${dw.wave.summary}")
+        }
         signalReport.factors.filter { it.isAvailable }.forEach { f ->
             sb.appendLine("  * ${f.name} (${f.score}/100)：${f.summary}")
         }
