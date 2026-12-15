@@ -1,0 +1,129 @@
+# StockPricePred — 台美股即時報價、持股損益與歷史回測系統
+
+[![Deploy Compose Web](https://github.com/tendchen/StockPricePred/actions/workflows/deploy.yml/badge.svg)](https://github.com/tendchen/StockPricePred/actions/workflows/deploy.yml)
+
+**StockPricePred** 是一款以 **Kotlin Multiplatform (KMP)** 與 **Compose Multiplatform** 打造的跨平台股市分析工具，同時支援 **Android App** 與 **網頁版（WebAssembly / JS）**，整合台股與美股即時行情、9 種歷史統計回測策略、多維度個股分析（交易／技術／盤後籌碼／基本面／新聞與分析師評等）以及個人持股與交易損益管理。
+
+🌐 **線上網頁版（GitHub Pages）**：https://tendchen.github.io/StockPricePred/
+
+---
+
+## 主要功能
+
+### 1. 台美股自選清單與市場總覽
+- **跨市場支援**：支援台灣上市／上櫃股票與 ETF（自動同步證交所／櫃買清單）以及美股個股／ETF 搜尋與自選管理。
+- **市場大盤與板塊**：即時檢視台股加權指數、美股主要指數與各產業板塊漲跌表現。
+- **流量分散輪詢與下拉刷新**：自選清單與交易面採每 20 秒輪流抓取、自動錯開請求節奏，降低資料來源壓力；支援 **下拉更新（Pull-to-Refresh）** 立即觸發即時報價。
+
+### 2. 內建 9 種歷史統計回測策略（策略 0 ~ 8）
+針對個股歷史走勢提供多套可切換之量化回測模型，卡片同步呈現歷史命中 **樣本數**、**盈虧比（R/R）** 與 **信心等級（高／中／低）**：
+- **策略 0（預設）**：歷史股價區間回溯搭配 5MA／20MA 走勢與 ±1% 平盤區間（含真實創高／破底回測與即時價校正）。
+- **策略 1**：原始歷史股價區間回溯預測（不限均線斜率方向）。
+- **策略 2**：20 日布林通道相對位置（4 區間）回溯預測。
+- **策略 3 ~ 5**：1MA／5MA／20MA 均線排列與斜率狀態回溯模型（48／6／8 狀態）。
+- **策略 6（KNN 形態相似）**：萃取近 5 日標準化漲跌幅、5MA／20MA 乖離、RSI14 與相對量能 9 維特徵，以 KNN 搜尋歷史最相似 K 線形態並依相似度與時間衰減加權。
+- **策略 7（量價動能複合）**：結合 20MA 趨勢、RSI14／KD9 動能超買超賣與交叉、以及 5 日相對量能變化。
+- **策略 8（多策略綜合集成・推薦）**：整合 KNN (35%)、量價動能 (25%)、布林通道 (20%) 與區間均線 (20%)，依樣本可靠度與多因子共識動態加權。
+
+### 3. 個股多維度深度分析
+- **交易面**：即時分時走勢圖（支援美股盤前／盤中／盤後與 24/5 夜盤走勢）、成交資訊、可收折之個股持股摘要，並支援下拉即時刷新。
+- **技術面**：互動式 K 線圖、多組均線、技術指標與自動 **支撐／壓力區間偵測**。
+- **盤後籌碼（台股）**：三大法人買賣超、主力籌碼動向、分點券商明細與股東會／除權息行事曆。
+- **基本面**：月營收趨勢、毛利率／財務指標、單季與年度 EPS 彙整。
+- **新聞與分析師評等**：個股相關新聞與內建文章閱讀器、華爾街分析師目標價區間與評等變化。
+
+### 4. 我的持股與交易紀錄（Portfolio Ledger）
+- 支援依台股／美股分別紀錄每筆 **買進／賣出日期、成交價與股數**。
+- 採用 **移動加權平均成本法** 自動計算：
+  - 總資產層級：投入總金額、目前總市值、累積總損益與報酬率、當日精確損益與漲跌幅。
+  - 個股層級：平均持股成本、持有股數、目前市值、累積損益（率）與當日損益（率）。
+- 個股「交易面」同步嵌入可收折之個人持股卡片，看盤與檢視成本損益一次完成。
+
+### 5. 使用人數與即時在線統計
+- 資訊頁（Info）透過 Cloudflare Worker + KV 即時顯示：
+  - **目前在線人數**（總計 + 網頁版／手機 App 拆解，以 4 分鐘活躍視窗與背景心跳維持）。
+  - **今日造訪與累積造訪人數**（合計與網頁版／手機 App 各自統計，以台灣時間 UTC+8 每日去重）。
+
+---
+
+## 技術架構
+
+| 項目 | 技術選型 |
+| --- | --- |
+| 跨平台框架 | Kotlin Multiplatform (`2.2.21`) + Compose Multiplatform (`1.9.3`) |
+| UI 設計系統 | Jetpack Compose Material 3 |
+| 目標平台 | Android（`minSdk 24` / `compileSdk 35`）、Web（WasmJS + JS 相容發佈） |
+| 網路與序列化 | Ktor Client (`3.0.0`, OkHttp / JS Engine)、`kotlinx.serialization`、`kotlinx.coroutines` |
+| 代理與統計後端 | Cloudflare Workers + Workers KV（`cloudflare-worker/`） |
+| 自動化部署 | GitHub Actions（推送 `main` 自動編譯並部署至 GitHub Pages） |
+
+### 專案目錄結構
+
+```text
+StockPricePred/
+├── app/
+│   ├── build.gradle.kts
+│   └── src/
+│       ├── commonMain/kotlin/com/tendchen/stockpricepred/
+│       │   ├── StockApi.kt                  # 跨平台 API 請求層
+│       │   ├── StockRepository.kt           # 行情解析、歷史回測策略與資料整合
+│       │   ├── StockViewModel.kt            # 狀態管理、20 秒輪詢排程與在線心跳
+│       │   ├── PortfolioEngine.kt           # 移動加權平均成本與當日／累積損益引擎
+│       │   ├── SupportResistanceEngine.kt   # 技術面支撐與壓力區間演算法
+│       │   ├── StockScreen.kt               # 主畫面（自選清單、指數、板塊、入口導覽）
+│       │   ├── StockDetailScreen.kt         # 個股詳細頁（交易面與分頁容器）
+│       │   ├── StockIntradayChartCard.kt    # 即時分時與美股夜盤走勢圖
+│       │   ├── StockTechnicalTab.kt         # 技術面 K 線與指標頁
+│       │   ├── StockFundamentalTab.kt       # 基本面財報與營收頁
+│       │   ├── StockAfterHoursSection.kt    # 盤後籌碼與分點明細頁
+│       │   ├── StockNewsTab.kt              # 新聞與分析師評等頁
+│       │   ├── StockPortfolioScreen.kt      # 我的持股與交易紀錄管理頁
+│       │   └── StockInfoScreen.kt           # 資訊頁（在線／造訪統計與策略說明）
+│       ├── androidMain/                     # Android 平台實作（SharedPreferences、OkHttp 等）
+│       ├── webMain/                         # Web 平台實作（localStorage、Wasm/JS 入口）
+│       └── test/                            # JVM 單元測試（回測、解析、持股引擎等）
+├── cloudflare-worker/
+│   ├── worker.js                            # CORS 代理與 Web/App 造訪＋在線統計 Worker
+│   └── README.md                            # Cloudflare Worker 與 KV 部署教學
+└── .github/workflows/
+    └── deploy.yml                           # GitHub Pages 自動建置與部署流程
+```
+
+---
+
+## 本機建置與測試
+
+### 環境需求
+- **JDK 17**
+- **Android Studio**（建議最新版本，含 Android SDK 35）
+
+### 常用 Gradle 指令
+
+```bash
+# 執行全部單元測試
+./gradlew :app:testDebugUnitTest
+
+# 建置 Android Debug APK
+./gradlew :app:assembleDebug
+
+# 檢查網頁版 JS 與 WasmJS 編譯
+./gradlew :app:compileKotlinJs :app:compileKotlinWasmJs
+
+# 建置網頁版正式相容發佈包（輸出至 app/build/dist/composeWebCompatibility/productionExecutable）
+./gradlew :app:composeCompatibilityBrowserDistribution
+```
+
+> Windows PowerShell 請將 `./gradlew` 改為 `.\gradlew.bat`。
+
+### Cloudflare Worker 部署
+網頁版的跨來源代理（CORS）與全平台造訪／在線人數統計由 Cloudflare Worker 提供，詳細設定步驟與 KV 綁定說明請參閱 [cloudflare-worker/README.md](cloudflare-worker/README.md)。
+
+---
+
+## 資料來源與免責聲明
+
+- **行情與技術線圖**：Yahoo Finance、臺灣證券交易所（TWSE）、證券櫃檯買賣中心（TPEx）
+- **美股夜盤走勢**：Robinhood 公開 24/5 市場介面（20:00–04:00 ET）
+- **台股月營收、財報與盤後籌碼**：FinMind 公開資料集、Yahoo 奇摩股市
+
+> **免責聲明**：本專案所呈現之報價、勝率、期望報酬、支撐壓力與技術／基本面圖表均為歷史資料統計與研究用途，**不構成任何投資建議**。投資人應自行審慎評估市場風險並自負盈虧。
