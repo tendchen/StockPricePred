@@ -1,5 +1,6 @@
 package com.tendchen.stockpricepred
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,8 +16,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.TimeSource
 
-internal const val INITIAL_STOCK_STAGGER_MS = 450L
-internal const val MIN_STEADY_STOCK_STEP_MS = 1_200L
+internal const val INITIAL_STOCK_STAGGER_MS = 350L
+internal const val MANUAL_REFRESH_STAGGER_MS = 250L
+internal const val MIN_STEADY_STOCK_STEP_MS = 500L
+internal const val MIN_POST_FETCH_COOLDOWN_MS = 250L
 
 internal fun computeSteadyRoundRobinStepMs(
     symbolCount: Int,
@@ -40,16 +43,18 @@ internal fun computeNextRoundRobinDelayMs(
     targetSymbol: String,
     symbolCount: Int,
     lastFetchedAtMs: Map<String, Long>,
-    lastAnyFetchAtMs: Long?,
+    lastAnyFetchStartedAtMs: Long?,
+    lastAnyFetchFinishedAtMs: Long?,
     nowMs: Long,
     cycleMs: Long = QUOTE_POLL_INTERVAL_MS,
     initialStaggerMs: Long = INITIAL_STOCK_STAGGER_MS,
-    minSteadyStepMs: Long = MIN_STEADY_STOCK_STEP_MS
+    minSteadyStepMs: Long = MIN_STEADY_STOCK_STEP_MS,
+    minPostFetchCooldownMs: Long = MIN_POST_FETCH_COOLDOWN_MS
 ): Long {
     val lastForTarget = lastFetchedAtMs[targetSymbol]
     if (lastForTarget == null) {
-        if (lastAnyFetchAtMs == null) return 0L
-        return (initialStaggerMs - (nowMs - lastAnyFetchAtMs)).coerceAtLeast(0L)
+        if (lastAnyFetchFinishedAtMs == null) return 0L
+        return (initialStaggerMs - (nowMs - lastAnyFetchFinishedAtMs)).coerceAtLeast(0L)
     }
     val steadyStepMs = computeSteadyRoundRobinStepMs(
         symbolCount = symbolCount,
@@ -57,12 +62,17 @@ internal fun computeNextRoundRobinDelayMs(
         minStepMs = minSteadyStepMs
     )
     val waitForSymbolCycle = cycleMs - (nowMs - lastForTarget)
-    val waitForInterStockGap = if (lastAnyFetchAtMs != null) {
-        steadyStepMs - (nowMs - lastAnyFetchAtMs)
+    val waitForStepSchedule = if (lastAnyFetchStartedAtMs != null) {
+        steadyStepMs - (nowMs - lastAnyFetchStartedAtMs)
     } else {
         0L
     }
-    return maxOf(waitForSymbolCycle, waitForInterStockGap, 0L)
+    val waitForCooldown = if (lastAnyFetchFinishedAtMs != null) {
+        minPostFetchCooldownMs - (nowMs - lastAnyFetchFinishedAtMs)
+    } else {
+        0L
+    }
+    return maxOf(waitForSymbolCycle, waitForStepSchedule, waitForCooldown, 0L)
 }
 
 class StockViewModel {
@@ -203,6 +213,10 @@ class StockViewModel {
     private val _visitStats = MutableStateFlow(VisitStats(isLoading = true))
     val visitStats: StateFlow<VisitStats> = _visitStats.asStateFlow()
 
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+    private val manualRefreshPending = MutableStateFlow(false)
+
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var technicalJob: Job? = null
@@ -232,6 +246,13 @@ class StockViewModel {
 
     private fun nowElapsedMs(): Long = monotonicClockStart.elapsedNow().inWholeMilliseconds
 
+    fun refreshNow() {
+        if (_isRefreshing.value) return
+        _isRefreshing.value = true
+        manualRefreshPending.value = true
+        wakeQuoteScheduler()
+    }
+
     private fun wakeQuoteScheduler() {
         if (quoteSchedulerJob?.isActive != true) {
             startQuoteScheduler()
@@ -242,6 +263,8 @@ class StockViewModel {
 
     private fun restartQuoteScheduler() {
         quoteSchedulerJob?.cancel()
+        manualRefreshPending.value = false
+        _isRefreshing.value = false
         _uiState.value = _symbols.value.associateWith { null }
         startQuoteScheduler()
     }
@@ -250,11 +273,92 @@ class StockViewModel {
         quoteSchedulerJob?.cancel()
         quoteSchedulerJob = viewModelScope.launch {
             val lastFetchedAtMs = mutableMapOf<String, Long>()
-            var lastAnyFetchAtMs: Long? = null
+            var lastAnyFetchStartedAtMs: Long? = null
+            var lastAnyFetchFinishedAtMs: Long? = null
 
             while (true) {
                 while (schedulerWakeChannel.tryReceive().isSuccess) {
-                    // Drain stale wake signals before inspecting latest symbols snapshot
+                    // Drain stale wake signals before inspecting latest symbols/refresh snapshot
+                }
+
+                if (manualRefreshPending.value) {
+                    manualRefreshPending.value = false
+                    val refreshStartMs = nowElapsedMs()
+                    try {
+                        val currentMarket = _market.value
+                        if (currentMarket == "TW" && _taiexDisplayMode.value != TaiexDisplayMode.HIDDEN) {
+                            val enabled = _enabledTwIndices.value
+                            enabled.forEachIndexed { idxPos, idx ->
+                                if (idxPos > 0) delay(MANUAL_REFRESH_STAGGER_MS)
+                                val quote = try {
+                                    repository.fetchTwIndexQuote(idx)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                if (quote != null) {
+                                    _twIndexQuotes.update { prev -> prev + (idx to quote) }
+                                }
+                            }
+                            syncTaiexPolling(restart = true, initialDelayMs = QUOTE_POLL_INTERVAL_MS)
+                        } else if (currentMarket == "US" && _usIndexDisplayMode.value != TaiexDisplayMode.HIDDEN) {
+                            val enabled = _enabledUsIndices.value
+                            enabled.forEachIndexed { idxPos, idx ->
+                                if (idxPos > 0) delay(MANUAL_REFRESH_STAGGER_MS)
+                                val quote = try {
+                                    repository.fetchUsIndexQuote(idx)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                if (quote != null) {
+                                    _usIndexQuotes.update { prev -> prev + (idx to quote) }
+                                }
+                            }
+                            syncUsIndicesPolling(restart = true, initialDelayMs = QUOTE_POLL_INTERVAL_MS)
+                        }
+
+                        val snapshotSymbols = _symbols.value
+                        snapshotSymbols.forEachIndexed { idxPos, sym ->
+                            if (idxPos > 0) delay(MANUAL_REFRESH_STAGGER_MS)
+                            if (sym !in _symbols.value) return@forEachIndexed
+                            val startedAt = nowElapsedMs()
+                            lastAnyFetchStartedAtMs = startedAt
+                            val existingValid = (_uiState.value[sym]?.currentPrice ?: -1.0) > 0.0
+                            val quote = repository.fetchStockQuoteOnce(
+                                symbol = sym,
+                                historyDays = _historyDays.value,
+                                forecastDays = _forecastDays.value,
+                                strategy = _strategy.value,
+                                hasExistingValidQuote = existingValid
+                            )
+                            val finishedAt = nowElapsedMs()
+                            lastAnyFetchFinishedAtMs = finishedAt
+                            if (sym in _symbols.value) {
+                                lastFetchedAtMs[sym] = startedAt
+                                if (quote != null) {
+                                    _uiState.update { currentMap ->
+                                        if (sym in _symbols.value) {
+                                            currentMap + (sym to quote)
+                                        } else {
+                                            currentMap
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val minIndicatorMs = 450L
+                        val elapsed = nowElapsedMs() - refreshStartMs
+                        if (elapsed < minIndicatorMs) {
+                            delay(minIndicatorMs - elapsed)
+                        }
+                    } finally {
+                        _isRefreshing.value = false
+                    }
+                    continue
                 }
 
                 val currentSymbols = _symbols.value
@@ -275,7 +379,8 @@ class StockViewModel {
                     targetSymbol = nextSymbol,
                     symbolCount = currentSymbols.size,
                     lastFetchedAtMs = lastFetchedAtMs,
-                    lastAnyFetchAtMs = lastAnyFetchAtMs,
+                    lastAnyFetchStartedAtMs = lastAnyFetchStartedAtMs,
+                    lastAnyFetchFinishedAtMs = lastAnyFetchFinishedAtMs,
                     nowMs = nowElapsedMs()
                 )
                 if (waitMs > 0L) {
@@ -288,6 +393,8 @@ class StockViewModel {
 
                 if (nextSymbol !in _symbols.value) continue
 
+                val startedAt = nowElapsedMs()
+                lastAnyFetchStartedAtMs = startedAt
                 val existingValid = (_uiState.value[nextSymbol]?.currentPrice ?: -1.0) > 0.0
                 val quote = repository.fetchStockQuoteOnce(
                     symbol = nextSymbol,
@@ -298,9 +405,9 @@ class StockViewModel {
                 )
 
                 val finishedAt = nowElapsedMs()
-                lastAnyFetchAtMs = finishedAt
+                lastAnyFetchFinishedAtMs = finishedAt
                 if (nextSymbol in _symbols.value) {
-                    lastFetchedAtMs[nextSymbol] = finishedAt
+                    lastFetchedAtMs[nextSymbol] = startedAt
                     if (quote != null) {
                         _uiState.update { currentMap ->
                             if (nextSymbol in _symbols.value) {
@@ -390,7 +497,7 @@ class StockViewModel {
         }
     }
 
-    private fun syncTaiexPolling(restart: Boolean = false) {
+    private fun syncTaiexPolling(restart: Boolean = false, initialDelayMs: Long = 0L) {
         val enabled = _enabledTwIndices.value
         val shouldPoll = _market.value == "TW" &&
             _taiexDisplayMode.value != TaiexDisplayMode.HIDDEN &&
@@ -399,7 +506,7 @@ class StockViewModel {
             if (restart || taiexJob?.isActive != true) {
                 taiexJob?.cancel()
                 taiexJob = viewModelScope.launch {
-                    repository.getTwIndicesQuoteFlow(enabled).collect { quotes ->
+                    repository.getTwIndicesQuoteFlow(enabled, initialDelayMs = initialDelayMs).collect { quotes ->
                         _twIndexQuotes.update { prev -> prev + quotes }
                     }
                 }
@@ -410,7 +517,7 @@ class StockViewModel {
         }
     }
 
-    private fun syncUsIndicesPolling(restart: Boolean = false) {
+    private fun syncUsIndicesPolling(restart: Boolean = false, initialDelayMs: Long = 0L) {
         val enabled = _enabledUsIndices.value
         val shouldPoll = _market.value == "US" &&
             _usIndexDisplayMode.value != TaiexDisplayMode.HIDDEN &&
@@ -419,7 +526,7 @@ class StockViewModel {
             if (restart || usIndicesJob?.isActive != true) {
                 usIndicesJob?.cancel()
                 usIndicesJob = viewModelScope.launch {
-                    repository.getUsIndicesQuoteFlow(enabled).collect { quotes ->
+                    repository.getUsIndicesQuoteFlow(enabled, initialDelayMs = initialDelayMs).collect { quotes ->
                         _usIndexQuotes.update { prev -> prev + quotes }
                     }
                 }

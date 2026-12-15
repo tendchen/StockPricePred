@@ -1503,9 +1503,9 @@ private fun RecentTradesCard(
 
                 Text(
                     text = if (isTwMarket) {
-                        "資料來源：證交所／櫃買中心即時成交（每 30 秒更新）與分鐘成交明細"
+                        "資料來源：證交所／櫃買中心即時成交（每 20 秒更新）與分鐘成交明細"
                     } else {
-                        "資料來源：Yahoo Finance 分鐘成交明細（每 30 秒更新）"
+                        "資料來源：Yahoo Finance 分鐘成交明細（每 20 秒更新）"
                     },
                     fontSize = 11.sp,
                     color = Color.Gray,

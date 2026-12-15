@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,6 +125,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val usIndexQuotes by viewModel.usIndexQuotes.collectAsState()
     val stockCardDetailed by viewModel.stockCardDetailed.collectAsState()
     val visitStats by viewModel.visitStats.collectAsState()
+    val isRefreshing by viewModel.isRefreshing.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
@@ -474,13 +476,19 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 }
             }
 
-            LazyColumn(
-                state = listState,
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = { viewModel.refreshNow() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(horizontal = 16.dp)
-                    .graphicsLayer { clip = false }
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp)
+                        .graphicsLayer { clip = false }
                     .pointerInput(Unit) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { offset ->
@@ -654,6 +662,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                             color = Color.Gray
                         )
                     }
+                }
                 }
             }
         }

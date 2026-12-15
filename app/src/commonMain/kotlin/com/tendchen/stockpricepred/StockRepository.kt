@@ -17,8 +17,8 @@ import kotlin.math.round
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
-internal const val QUOTE_POLL_INTERVAL_MS = 30_000L
-private const val INDEX_STAGGER_DELAY_MS = 600L
+internal const val QUOTE_POLL_INTERVAL_MS = 20_000L
+private const val INDEX_STAGGER_DELAY_MS = 400L
 
 expect fun cleanTwNameRaw(name: String, description: String, symbol: String): String
 
@@ -1434,8 +1434,12 @@ internal data class TwRealtimeQuote(
         }
     }
 
-    fun getTwIndicesQuoteFlow(indices: List<TwMarketIndex>): Flow<Map<TwMarketIndex, StockQuote>> = flow {
+    fun getTwIndicesQuoteFlow(
+        indices: List<TwMarketIndex>,
+        initialDelayMs: Long = 0L
+    ): Flow<Map<TwMarketIndex, StockQuote>> = flow {
         if (indices.isEmpty()) return@flow
+        if (initialDelayMs > 0L) delay(initialDelayMs)
         val currentMap = mutableMapOf<TwMarketIndex, StockQuote>()
         while (true) {
             indices.forEachIndexed { idxPos, idx ->
@@ -1456,7 +1460,7 @@ internal data class TwRealtimeQuote(
         }
     }
 
-    private suspend fun fetchTwIndexQuote(index: TwMarketIndex): StockQuote? {
+    internal suspend fun fetchTwIndexQuote(index: TwMarketIndex): StockQuote? {
         val misQuote = try {
             parseTaiexMisJson(api.getTwseRealtime(index.misChannel))
         } catch (e: CancellationException) {
@@ -1575,8 +1579,12 @@ internal data class TwRealtimeQuote(
         )
     }
 
-    fun getUsIndicesQuoteFlow(indices: List<UsMarketIndex>): Flow<Map<UsMarketIndex, StockQuote>> = flow {
+    fun getUsIndicesQuoteFlow(
+        indices: List<UsMarketIndex>,
+        initialDelayMs: Long = 0L
+    ): Flow<Map<UsMarketIndex, StockQuote>> = flow {
         if (indices.isEmpty()) return@flow
+        if (initialDelayMs > 0L) delay(initialDelayMs)
         val currentMap = mutableMapOf<UsMarketIndex, StockQuote>()
         while (true) {
             indices.forEachIndexed { idxPos, idx ->
@@ -1597,7 +1605,7 @@ internal data class TwRealtimeQuote(
         }
     }
 
-    private suspend fun fetchUsIndexQuote(index: UsMarketIndex): StockQuote? {
+    internal suspend fun fetchUsIndexQuote(index: UsMarketIndex): StockQuote? {
         val primary = try {
             parseUsIndexChart(api.getChart(index.symbol, range = "1d", interval = "1m"), index)
         } catch (e: CancellationException) {
@@ -3041,7 +3049,7 @@ internal data class TwRealtimeQuote(
                         }
                     }
 
-                    // 2. Refresh real-time 1m intraday chart + trades every 30s poll
+                    // 2. Refresh real-time 1m intraday chart + trades every 20s poll
                     try {
                         val twChartStr = try {
                             api.getTwRealtimeChart(symbol)
@@ -3076,7 +3084,7 @@ internal data class TwRealtimeQuote(
                         // Keep existing cached chart/trades if transient error occurs
                     }
 
-                    // 3. Refresh TW detailed quote fields (內外盤、均價、漲跌停、開盤、總量) every 30s poll
+                    // 3. Refresh TW detailed quote fields (內外盤、均價、漲跌停、開盤、總量) every 20s poll
                     try {
                         val extraStr = api.getTwStockQuoteDetails(symbol)
                         val parsedExtra = parseTwStockQuoteDetails(extraStr)
@@ -3092,7 +3100,7 @@ internal data class TwRealtimeQuote(
                         // Keep existing cached quote extra if transient error occurs
                     }
 
-                    // 4. Refresh TW intraday price-volume distribution (分價量表) every 30s poll
+                    // 4. Refresh TW intraday price-volume distribution (分價量表) every 20s poll
                     try {
                         val pvStr = api.getTwPriceVolumes(symbol)
                         val parsedPv = parseTwPriceVolumes(pvStr)

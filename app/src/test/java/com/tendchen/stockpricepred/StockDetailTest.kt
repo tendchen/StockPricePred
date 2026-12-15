@@ -1757,14 +1757,17 @@ class StockDetailTest {
     }
 
     @Test
-    fun roundRobinQuoteScheduler_spreadsRequestsEvenlyAcross30sCycle() {
-        assertEquals(30_000L, QUOTE_POLL_INTERVAL_MS)
+    fun roundRobinQuoteScheduler_spreadsRequestsEvenlyAcross20sCycle() {
+        assertEquals(20_000L, QUOTE_POLL_INTERVAL_MS)
 
-        // Step spacing scales with watchlist size and clamps to minStepMs for huge lists
-        assertEquals(30_000L, computeSteadyRoundRobinStepMs(1))
-        assertEquals(6_000L, computeSteadyRoundRobinStepMs(5))
-        assertEquals(3_000L, computeSteadyRoundRobinStepMs(10))
-        assertEquals(1_200L, computeSteadyRoundRobinStepMs(40))
+        // Step spacing scales with watchlist size so all stocks finish within 20s, clamping at 500ms
+        assertEquals(20_000L, computeSteadyRoundRobinStepMs(1))
+        assertEquals(5_000L, computeSteadyRoundRobinStepMs(4))
+        assertEquals(4_000L, computeSteadyRoundRobinStepMs(5))
+        assertEquals(2_000L, computeSteadyRoundRobinStepMs(10))
+        assertEquals(1_000L, computeSteadyRoundRobinStepMs(20))
+        assertEquals(500L, computeSteadyRoundRobinStepMs(40))
+        assertEquals(500L, computeSteadyRoundRobinStepMs(60))
 
         // Selection prioritizes unloaded symbols in watchlist order first
         val symbols = listOf("NVDA", "QCOM", "GOOG", "MU", "AAPL")
@@ -1774,17 +1777,17 @@ class StockDetailTest {
 
         // Newly added top symbol jumps ahead of already-fetched steady-state symbols
         val steadyFetched = mapOf(
-            "NVDA" to 1_000L,
-            "QCOM" to 2_000L,
-            "GOOG" to 3_000L,
-            "MU" to 4_000L,
-            "AAPL" to 5_000L
+            "NVDA" to 0L,
+            "QCOM" to 950L,
+            "GOOG" to 1_900L,
+            "MU" to 2_850L,
+            "AAPL" to 3_800L
         )
         assertEquals("TSLA", selectNextRoundRobinSymbol(listOf("TSLA") + symbols, steadyFetched))
 
         // Once all loaded, picks oldest fetched symbol in strict round-robin order
         assertEquals("NVDA", selectNextRoundRobinSymbol(symbols, steadyFetched))
-        assertEquals("QCOM", selectNextRoundRobinSymbol(symbols, steadyFetched + ("NVDA" to 31_000L)))
+        assertEquals("QCOM", selectNextRoundRobinSymbol(symbols, steadyFetched + ("NVDA" to 20_000L)))
 
         // Initial load: first stock immediate (0ms), subsequent unloaded stocks staggered by INITIAL_STOCK_STAGGER_MS
         assertEquals(
@@ -1793,7 +1796,8 @@ class StockDetailTest {
                 targetSymbol = "NVDA",
                 symbolCount = 5,
                 lastFetchedAtMs = emptyMap(),
-                lastAnyFetchAtMs = null,
+                lastAnyFetchStartedAtMs = null,
+                lastAnyFetchFinishedAtMs = null,
                 nowMs = 0L
             )
         )
@@ -1802,9 +1806,10 @@ class StockDetailTest {
             computeNextRoundRobinDelayMs(
                 targetSymbol = "QCOM",
                 symbolCount = 5,
-                lastFetchedAtMs = mapOf("NVDA" to 500L),
-                lastAnyFetchAtMs = 500L,
-                nowMs = 500L
+                lastFetchedAtMs = mapOf("NVDA" to 0L),
+                lastAnyFetchStartedAtMs = 0L,
+                lastAnyFetchFinishedAtMs = 600L,
+                nowMs = 600L
             )
         )
         // Newly added stock after idle period fetches immediately
@@ -1814,30 +1819,45 @@ class StockDetailTest {
                 targetSymbol = "TSLA",
                 symbolCount = 6,
                 lastFetchedAtMs = steadyFetched,
-                lastAnyFetchAtMs = 5_000L,
-                nowMs = 15_000L
+                lastAnyFetchStartedAtMs = 3_800L,
+                lastAnyFetchFinishedAtMs = 4_400L,
+                nowMs = 10_000L
             )
         )
 
-        // Steady state: enforces both 30s per-stock cycle and 6s inter-stock gap for 5 stocks
+        // Steady state: start-time-based pacing absorbs 600ms network latency so full 5-stock cycle completes in 20s
         assertEquals(
-            26_000L, // 30_000 - (5_000 - 1_000) > 6_000
+            15_600L, // 20_000 - (4_400 - 0) -> starts NVDA at t=20_000ms
             computeNextRoundRobinDelayMs(
                 targetSymbol = "NVDA",
                 symbolCount = 5,
                 lastFetchedAtMs = steadyFetched,
-                lastAnyFetchAtMs = 5_000L,
-                nowMs = 5_000L
+                lastAnyFetchStartedAtMs = 3_800L,
+                lastAnyFetchFinishedAtMs = 4_400L,
+                nowMs = 4_400L
             )
         )
         assertEquals(
-            6_000L, // 30_000 - (31_500 - 2_000) = 500ms, but inter-stock gap enforces 6_000ms
+            3_400L, // 4_000ms step from NVDA start (20_000) minus 600ms fetch time -> starts QCOM at t=24_000ms
             computeNextRoundRobinDelayMs(
                 targetSymbol = "QCOM",
                 symbolCount = 5,
-                lastFetchedAtMs = steadyFetched + ("NVDA" to 31_500L),
-                lastAnyFetchAtMs = 31_500L,
-                nowMs = 31_500L
+                lastFetchedAtMs = steadyFetched + ("NVDA" to 20_000L),
+                lastAnyFetchStartedAtMs = 20_000L,
+                lastAnyFetchFinishedAtMs = 20_600L,
+                nowMs = 20_600L
+            )
+        )
+        // Slow request (> stepMs) still respects MIN_POST_FETCH_COOLDOWN_MS to avoid request bursts
+        assertEquals(
+            MIN_POST_FETCH_COOLDOWN_MS,
+            computeNextRoundRobinDelayMs(
+                targetSymbol = "QCOM",
+                symbolCount = 5,
+                lastFetchedAtMs = steadyFetched + ("NVDA" to 20_000L),
+                lastAnyFetchStartedAtMs = 20_000L,
+                lastAnyFetchFinishedAtMs = 24_500L,
+                nowMs = 24_500L
             )
         )
     }
