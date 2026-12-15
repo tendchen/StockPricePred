@@ -180,35 +180,8 @@ internal fun DetailTradeSignalCard(
                             stopColor = stopColor
                         )
 
-                        // Row 3: 3-Column Price Levels (買進區 / 停損防守 / 賣出停利)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            PriceZoneTile(
-                                title = if (plan.inBuyZone) "買進觀察區 (區內)" else "買進觀察區",
-                                mainText = "${fmt(plan.buyZoneLow)}~${fmt(plan.buyZoneHigh)}",
-                                subText = plan.supportRefCode?.let { "依 $it 支撐帶" } ?: "依 ATR 估算",
-                                accentColor = buyColor,
-                                modifier = Modifier.weight(1f)
-                            )
-                            PriceZoneTile(
-                                title = "防守／停損",
-                                mainText = fmt(plan.stopLoss),
-                                subText = "風險 -${formatOneDecimal(plan.downsideRiskPct)}%",
-                                accentColor = stopColor,
-                                modifier = Modifier.weight(1f)
-                            )
-                            PriceZoneTile(
-                                title = if (plan.inSellZone) "停利目標 (近壓)" else "賣出／停利",
-                                mainText = fmt(plan.target1),
-                                subText = "+${formatOneDecimal(plan.upsidePct)}% · 目標2 ${fmt(plan.target2)}",
-                                accentColor = sellColor,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        // Row 4: Risk-Reward Ratio Banner
+                        // Row 3 & 4: Balanced 2x2 Price Levels & Risk-Reward Grid (prevents narrow-screen truncation)
+                        val buyRangeText = formatSignalPriceRange(plan.buyZoneLow, plan.buyZoneHigh, isTwMarket)
                         val rr = plan.currentRiskReward
                         val rrColor = when {
                             rr == null -> neutralColor
@@ -216,48 +189,64 @@ internal fun DetailTradeSignalCard(
                             rr >= 1.3 -> Color(0xFF1E88E5)
                             else -> Color(0xFFEF6C00)
                         }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp),
-                            color = rrColor.copy(alpha = 0.08f)
-                        ) {
+                        val pbRr = plan.pullbackRiskReward
+                        val rrSubText = if (!plan.inBuyZone && pbRr != null && (rr == null || pbRr > rr + 0.35)) {
+                            "拉回買區可達 ${formatOneDecimal(pbRr)}x"
+                        } else {
+                            "上檔 +${formatOneDecimal(plan.upsidePct)}% / 風險 -${formatOneDecimal(plan.downsideRiskPct)}%"
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "現價風報比",
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = rr?.let { "${formatOneDecimal(it)}x" } ?: "--",
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = rrColor
-                                    )
-                                    Text(
-                                        text = "(+${formatOneDecimal(plan.upsidePct)}% / -${formatOneDecimal(plan.downsideRiskPct)}%)",
-                                        fontSize = 11.sp,
-                                        color = Color.Gray
-                                    )
-                                }
-                                val pbRr = plan.pullbackRiskReward
-                                if (!plan.inBuyZone && pbRr != null && (rr == null || pbRr > rr + 0.35)) {
-                                    Text(
-                                        text = "拉回買區 ${formatOneDecimal(pbRr)}x",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = buyColor
-                                    )
-                                }
+                                PriceZoneTile(
+                                    title = if (plan.inBuyZone) "買進觀察區 · 現價區內" else "買進觀察區",
+                                    mainText = buyRangeText,
+                                    subText = plan.supportRefCode?.let { "依 $it 支撐帶估算" } ?: "依 14日波動估算",
+                                    accentColor = buyColor,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                                PriceZoneTile(
+                                    title = if (plan.inSellZone) "賣出／停利 · 近壓力" else "賣出／停利目標",
+                                    mainText = "${fmt(plan.target1)} (+${formatOneDecimal(plan.upsidePct)}%)",
+                                    subText = "目標2 ${fmt(plan.target2)} (+${formatOneDecimal(plan.target2UpsidePct)}%)",
+                                    accentColor = sellColor,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PriceZoneTile(
+                                    title = "防守／停損參考",
+                                    mainText = fmt(plan.stopLoss),
+                                    subText = "下檔風險 -${formatOneDecimal(plan.downsideRiskPct)}%",
+                                    accentColor = stopColor,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                                PriceZoneTile(
+                                    title = "現價風報比 (R/R)",
+                                    mainText = rr?.let { "${formatOneDecimal(it)}x" } ?: "--",
+                                    subText = rrSubText,
+                                    accentColor = rrColor,
+                                    mainColor = rrColor,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
                             }
                         }
 
@@ -484,13 +473,21 @@ private fun PriceZoneRangeBar(
     }
 }
 
+private fun formatSignalPriceRange(low: Double, high: Double, isTwMarket: Boolean): String {
+    val prefix = if (isTwMarket) "NT$" else "$"
+    val lowStr = formatPriceText(low)
+    val highStr = formatPriceText(high)
+    return if (lowStr == highStr) "$prefix$lowStr" else "$prefix$lowStr ~ $highStr"
+}
+
 @Composable
 private fun PriceZoneTile(
     title: String,
     mainText: String,
     subText: String,
     accentColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    mainColor: Color = MaterialTheme.colorScheme.onSurface
 ) {
     Surface(
         modifier = modifier,
@@ -498,12 +495,12 @@ private fun PriceZoneTile(
         color = accentColor.copy(alpha = 0.08f)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Text(
                 text = title,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = accentColor,
                 maxLines = 1,
@@ -511,18 +508,18 @@ private fun PriceZoneTile(
             )
             Text(
                 text = mainText,
-                fontSize = 12.5.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = mainColor,
+                maxLines = 2,
+                lineHeight = 17.sp
             )
             Text(
                 text = subText,
-                fontSize = 10.sp,
+                fontSize = 10.5.sp,
                 color = Color.Gray,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 2,
+                lineHeight = 14.sp
             )
         }
     }
