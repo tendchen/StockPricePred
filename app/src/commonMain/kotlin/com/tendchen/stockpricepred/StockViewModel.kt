@@ -221,6 +221,17 @@ class StockViewModel {
     private val _isTradingRefreshing = MutableStateFlow(false)
     val isTradingRefreshing: StateFlow<Boolean> = _isTradingRefreshing.asStateFlow()
 
+    private val _tradeTransactions = MutableStateFlow(
+        deserializeTradeTransactions(storage.getString("portfolio_transactions_v1", ""))
+    )
+    val tradeTransactions: StateFlow<List<TradeTransaction>> = _tradeTransactions.asStateFlow()
+
+    private val _portfolioCardMode = MutableStateFlow(
+        TaiexDisplayMode.fromCode(storage.getString("portfolio_card_mode", "2").toIntOrNull() ?: 2)
+    )
+    val portfolioCardMode: StateFlow<TaiexDisplayMode> = _portfolioCardMode.asStateFlow()
+
+    private var txSeqCounter = 0L
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var tradingRefreshJob: Job? = null
@@ -267,11 +278,28 @@ class StockViewModel {
         }
     }
 
+    private fun openHoldingSymbolsFor(marketCode: String): List<String> {
+        val summary = calculatePortfolioSummary(
+            market = marketCode,
+            transactions = _tradeTransactions.value,
+            quotes = emptyMap(),
+            todayDate = todayPortfolioDate()
+        )
+        return summary.openPositions.map { it.symbol }
+    }
+
+    private fun getActivePollingSymbols(): List<String> {
+        val watchlist = _symbols.value
+        val openHoldings = openHoldingSymbolsFor(_market.value)
+        if (openHoldings.isEmpty()) return watchlist
+        return (watchlist + openHoldings).distinct()
+    }
+
     private fun restartQuoteScheduler() {
         quoteSchedulerJob?.cancel()
         manualRefreshPending.value = false
         _isRefreshing.value = false
-        _uiState.value = _symbols.value.associateWith { null }
+        _uiState.value = getActivePollingSymbols().associateWith { null }
         startQuoteScheduler()
     }
 
@@ -326,10 +354,10 @@ class StockViewModel {
                             syncUsIndicesPolling(restart = true, initialDelayMs = QUOTE_POLL_INTERVAL_MS)
                         }
 
-                        val snapshotSymbols = _symbols.value
+                        val snapshotSymbols = getActivePollingSymbols()
                         snapshotSymbols.forEachIndexed { idxPos, sym ->
                             if (idxPos > 0) delay(MANUAL_REFRESH_STAGGER_MS)
-                            if (sym !in _symbols.value) return@forEachIndexed
+                            if (sym !in getActivePollingSymbols()) return@forEachIndexed
                             val startedAt = nowElapsedMs()
                             lastAnyFetchStartedAtMs = startedAt
                             val existingValid = (_uiState.value[sym]?.currentPrice ?: -1.0) > 0.0
@@ -342,11 +370,11 @@ class StockViewModel {
                             )
                             val finishedAt = nowElapsedMs()
                             lastAnyFetchFinishedAtMs = finishedAt
-                            if (sym in _symbols.value) {
+                            if (sym in getActivePollingSymbols()) {
                                 lastFetchedAtMs[sym] = startedAt
                                 if (quote != null) {
                                     _uiState.update { currentMap ->
-                                        if (sym in _symbols.value) {
+                                        if (sym in getActivePollingSymbols()) {
                                             currentMap + (sym to quote)
                                         } else {
                                             currentMap
@@ -367,7 +395,7 @@ class StockViewModel {
                     continue
                 }
 
-                val currentSymbols = _symbols.value
+                val currentSymbols = getActivePollingSymbols()
                 if (currentSymbols.isEmpty()) {
                     schedulerWakeChannel.receive()
                     continue
@@ -397,7 +425,7 @@ class StockViewModel {
                     if (wokeEarly) continue
                 }
 
-                if (nextSymbol !in _symbols.value) continue
+                if (nextSymbol !in getActivePollingSymbols()) continue
 
                 val startedAt = nowElapsedMs()
                 lastAnyFetchStartedAtMs = startedAt
@@ -412,11 +440,11 @@ class StockViewModel {
 
                 val finishedAt = nowElapsedMs()
                 lastAnyFetchFinishedAtMs = finishedAt
-                if (nextSymbol in _symbols.value) {
+                if (nextSymbol in getActivePollingSymbols()) {
                     lastFetchedAtMs[nextSymbol] = startedAt
                     if (quote != null) {
                         _uiState.update { currentMap ->
-                            if (nextSymbol in _symbols.value) {
+                            if (nextSymbol in getActivePollingSymbols()) {
                                 currentMap + (nextSymbol to quote)
                             } else {
                                 currentMap
@@ -741,6 +769,102 @@ class StockViewModel {
             saveStoredSymbols("us_symbols", usSymbolsList)
         }
         wakeQuoteScheduler()
+    }
+
+    fun setPortfolioCardMode(mode: TaiexDisplayMode) {
+        if (_portfolioCardMode.value != mode) {
+            _portfolioCardMode.value = mode
+            storage.putString("portfolio_card_mode", mode.code.toString())
+        }
+    }
+
+    private fun saveTradeTransactions(list: List<TradeTransaction>) {
+        _tradeTransactions.value = list
+        storage.putString("portfolio_transactions_v1", serializeTradeTransactions(list))
+    }
+
+    private fun ensureSymbolTrackedForMarket(symbol: String, marketCode: String) {
+        if (symbol.isBlank()) return
+        if (marketCode == "TW") {
+            if (!twSymbolsList.contains(symbol)) {
+                twSymbolsList.add(0, symbol)
+                saveStoredSymbols("tw_symbols", twSymbolsList)
+            }
+        } else {
+            if (!usSymbolsList.contains(symbol)) {
+                usSymbolsList.add(0, symbol)
+                saveStoredSymbols("us_symbols", usSymbolsList)
+            }
+        }
+        if (_market.value == marketCode) {
+            if (!_symbols.value.contains(symbol)) {
+                _symbols.value = listOf(symbol) + _symbols.value
+            }
+            if (!_uiState.value.containsKey(symbol)) {
+                _uiState.update { it + (symbol to null) }
+            }
+            wakeQuoteScheduler()
+        }
+    }
+
+    fun addTradeTransaction(
+        market: String,
+        symbol: String,
+        type: TradeType,
+        date: String,
+        price: Double,
+        shares: Double,
+        fee: Double = 0.0,
+        note: String = ""
+    ): Boolean {
+        val normMarket = if (market.equals("TW", ignoreCase = true)) "TW" else "US"
+        val normSymbol = normalizePortfolioSymbol(symbol, normMarket)
+        if (normSymbol.isBlank() || !isValidTradeDate(date) || price <= 0.0 || shares <= 0.0) {
+            return false
+        }
+        val nowSec = currentEpochSeconds()
+        val tx = TradeTransaction(
+            id = "tx_${nowSec}_${++txSeqCounter}",
+            market = normMarket,
+            symbol = normSymbol,
+            type = type,
+            date = date.trim(),
+            price = price,
+            shares = shares,
+            fee = fee.coerceAtLeast(0.0),
+            note = note.trim(),
+            createdAtEpochSec = nowSec
+        )
+        saveTradeTransactions(_tradeTransactions.value + tx)
+        ensureSymbolTrackedForMarket(normSymbol, normMarket)
+        return true
+    }
+
+    fun updateTradeTransaction(updated: TradeTransaction): Boolean {
+        val normMarket = if (updated.market.equals("TW", ignoreCase = true)) "TW" else "US"
+        val normSymbol = normalizePortfolioSymbol(updated.symbol, normMarket)
+        if (normSymbol.isBlank() || !isValidTradeDate(updated.date) || updated.price <= 0.0 || updated.shares <= 0.0) {
+            return false
+        }
+        val cleanTx = updated.copy(
+            market = normMarket,
+            symbol = normSymbol,
+            date = updated.date.trim(),
+            fee = updated.fee.coerceAtLeast(0.0),
+            note = updated.note.trim()
+        )
+        val newList = _tradeTransactions.value.map { if (it.id == cleanTx.id) cleanTx else it }
+        saveTradeTransactions(newList)
+        ensureSymbolTrackedForMarket(normSymbol, normMarket)
+        return true
+    }
+
+    fun deleteTradeTransaction(id: String) {
+        val newList = _tradeTransactions.value.filterNot { it.id == id }
+        if (newList.size != _tradeTransactions.value.size) {
+            saveTradeTransactions(newList)
+            wakeQuoteScheduler()
+        }
     }
 
     fun selectDetailTab(tab: DetailTab) {

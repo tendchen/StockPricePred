@@ -45,6 +45,9 @@ fun StockDetailScreen(
     onRefreshNews: () -> Unit = {},
     isTradingRefreshing: Boolean = false,
     onRefreshTrading: () -> Unit = {},
+    holdingPosition: StockPositionSummary? = null,
+    onAddTrade: (TradeType) -> Unit = {},
+    onOpenPortfolio: () -> Unit = {},
     selectedTab: DetailTab,
     onSelectTab: (DetailTab) -> Unit,
     isTwMarket: Boolean,
@@ -262,6 +265,15 @@ fun StockDetailScreen(
                                 }
                             )
                         }
+
+                        // 1.5 User Holding Summary for this stock (持股均價、個股現值、累積與當日損益)
+                        DetailTradingHoldingCard(
+                            symbol = symbol,
+                            position = holdingPosition,
+                            isTwMarket = effectiveIsTw,
+                            onAddTrade = onAddTrade,
+                            onOpenPortfolio = onOpenPortfolio
+                        )
 
                         // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價，含平盤線、支撐壓力與美股盤前後/夜盤)
                         val effectiveExtLabel = detail?.extendedSessionLabel ?: quote?.afterHoursLabel

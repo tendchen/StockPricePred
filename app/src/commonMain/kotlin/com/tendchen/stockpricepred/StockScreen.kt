@@ -127,12 +127,27 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val visitStats by viewModel.visitStats.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val isTradingRefreshing by viewModel.isTradingRefreshing.collectAsState()
+    val tradeTransactions by viewModel.tradeTransactions.collectAsState()
+    val portfolioCardMode by viewModel.portfolioCardMode.collectAsState()
+
+    val portfolioSummary = remember(market, tradeTransactions, uiState) {
+        calculatePortfolioSummary(
+            market = market,
+            transactions = tradeTransactions,
+            quotes = uiState,
+            todayDate = todayPortfolioDate()
+        )
+    }
 
     var searchQuery by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
     var showNoResults by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showInfoScreen by remember { mutableStateOf(false) }
+    var showPortfolioScreen by remember { mutableStateOf(false) }
+    var showQuickTradeDialog by remember { mutableStateOf(false) }
+    var quickTradeSymbol by remember { mutableStateOf("") }
+    var quickTradeType by remember { mutableStateOf(TradeType.BUY) }
     val coroutineScope = rememberCoroutineScope()
     val isTwMarket = market == "TW"
 
@@ -162,6 +177,39 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
             onSave = { h, f, s ->
                 viewModel.updateSettings(h, f, s)
                 showSettingsDialog = false
+            }
+        )
+    }
+
+    if (showQuickTradeDialog) {
+        val suggested = remember(symbols, portfolioSummary) {
+            (symbols + portfolioSummary.positionsBySymbol.keys).distinct()
+        }
+        val prefillHolding = portfolioSummary.positionsBySymbol[normalizePortfolioSymbol(quickTradeSymbol, market)]?.holdingShares ?: 0.0
+        TradeTransactionDialog(
+            market = market,
+            initialSymbol = quickTradeSymbol,
+            initialType = quickTradeType,
+            suggestedSymbols = suggested,
+            quotes = uiState,
+            positionsBySymbol = portfolioSummary.positionsBySymbol,
+            getDisplayName = { viewModel.getDisplayName(it, 8) },
+            initialHoldingShares = prefillHolding,
+            onDismiss = { showQuickTradeDialog = false },
+            onConfirm = { sym, type, date, price, shares, fee, note ->
+                val ok = viewModel.addTradeTransaction(
+                    market = market,
+                    symbol = sym,
+                    type = type,
+                    date = date,
+                    price = price,
+                    shares = shares,
+                    fee = fee,
+                    note = note
+                )
+                if (ok) {
+                    showQuickTradeDialog = false
+                }
             }
         )
     }
@@ -258,10 +306,38 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 onRefreshNews = { viewModel.refreshStockNews() },
                 isTradingRefreshing = isTradingRefreshing,
                 onRefreshTrading = { viewModel.refreshTradingDetail() },
+                holdingPosition = portfolioSummary.positionsBySymbol[activeSymbol],
+                onAddTrade = { tradeType ->
+                    quickTradeSymbol = activeSymbol
+                    quickTradeType = tradeType
+                    showQuickTradeDialog = true
+                },
+                onOpenPortfolio = {
+                    viewModel.closeStockDetail()
+                    showPortfolioScreen = true
+                },
                 selectedTab = selectedDetailTab,
                 onSelectTab = { viewModel.selectDetailTab(it) },
                 isTwMarket = market == "TW",
                 onBack = { viewModel.closeStockDetail() }
+            )
+        } else if (showPortfolioScreen) {
+            StockPortfolioScreen(
+                market = market,
+                summary = portfolioSummary,
+                transactions = tradeTransactions,
+                watchlistSymbols = symbols,
+                quotes = uiState,
+                isRefreshing = isRefreshing,
+                getDisplayName = { viewModel.getDisplayName(it, 12) },
+                onRefresh = { viewModel.refreshNow() },
+                onOpenStockDetail = { sym -> viewModel.openStockDetail(sym) },
+                onAddTrade = { sym, type, date, price, shares, fee, note ->
+                    viewModel.addTradeTransaction(market, sym, type, date, price, shares, fee, note)
+                },
+                onUpdateTrade = { tx -> viewModel.updateTradeTransaction(tx) },
+                onDeleteTrade = { id -> viewModel.deleteTradeTransaction(id) },
+                onBack = { showPortfolioScreen = false }
             )
         } else {
         Box(
@@ -606,6 +682,21 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                     }
                 }
 
+                item(key = if (isTwMarket) "__tw_portfolio_section__" else "__us_portfolio_section__") {
+                    HomePortfolioSection(
+                        summary = portfolioSummary,
+                        isTwMarket = isTwMarket,
+                        mode = portfolioCardMode,
+                        onSelectMode = { viewModel.setPortfolioCardMode(it) },
+                        onOpenPortfolio = { showPortfolioScreen = true },
+                        onAddTrade = {
+                            quickTradeSymbol = symbols.firstOrNull().orEmpty()
+                            quickTradeType = TradeType.BUY
+                            showQuickTradeDialog = true
+                        }
+                    )
+                }
+
                 if (dragDropState.displaySymbols.isNotEmpty()) {
                     item(key = "__stock_card_mode_bar__") {
                         StockCardModeSelectorBar(
@@ -637,6 +728,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                         symbol = symbol,
                         displayName = viewModel.getDisplayName(symbol, maxChineseChars),
                         quote = uiState[symbol],
+                        holdingPosition = portfolioSummary.positionsBySymbol[symbol],
                         isDragging = isDragging,
                         isTwMarket = market == "TW",
                         forecastDays = forecastDays,
@@ -1033,6 +1125,7 @@ fun StockItem(
     symbol: String,
     displayName: String,
     quote: StockQuote?,
+    holdingPosition: StockPositionSummary? = null,
     isDragging: Boolean,
     isTwMarket: Boolean,
     forecastDays: Int,
@@ -1048,10 +1141,13 @@ fun StockItem(
         elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 8.dp else 4.dp),
         colors = CardDefaults.cardColors(containerColor = if (isDragging) Color(0xFFF5F5F5) else MaterialTheme.colorScheme.surface)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(10.dp),
+                .padding(10.dp)
+        ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -1309,6 +1405,13 @@ fun StockItem(
                     }
                 }
             }
+        }
+        if (holdingPosition != null && holdingPosition.isOpen) {
+            StockItemHoldingStrip(
+                position = holdingPosition,
+                isTwMarket = isTwMarket
+            )
+        }
         }
     }
 }
