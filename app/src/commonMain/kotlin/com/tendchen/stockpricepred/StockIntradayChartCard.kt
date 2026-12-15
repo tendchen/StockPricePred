@@ -38,6 +38,72 @@ private val NeutralPriceLineColor = Color(0xFF1976D2)
 private val IntradaySupportLineColor = Color(0xFF00897B)
 private val IntradayResistanceLineColor = Color(0xFFD84315)
 
+internal const val INTRADAY_SR_NEAR_THRESHOLD_PCT = 5.0
+
+internal enum class IntradaySrDisplayMode(val code: String, val label: String) {
+    OFF("off", "關"),
+    NEAR("near", "近距"),
+    ALL("all", "全顯");
+
+    companion object {
+        fun fromCode(code: String?): IntradaySrDisplayMode =
+            entries.firstOrNull { it.code == code } ?: NEAR
+    }
+}
+
+internal data class FilteredIntradaySr(
+    val support: NearestSrLevel?,
+    val resistance: NearestSrLevel?,
+    val hiddenSupportFar: Boolean,
+    val hiddenResistanceFar: Boolean
+)
+
+internal fun filterIntradaySrLevels(
+    nearestSupport: NearestSrLevel?,
+    nearestResistance: NearestSrLevel?,
+    anchorPrice: Double,
+    mode: IntradaySrDisplayMode,
+    nearThresholdPct: Double = INTRADAY_SR_NEAR_THRESHOLD_PCT
+): FilteredIntradaySr {
+    val validSup = nearestSupport?.takeIf { it.zone.center > 0.0 }
+    val validRes = nearestResistance?.takeIf { it.zone.center > 0.0 }
+    return when (mode) {
+        IntradaySrDisplayMode.OFF -> FilteredIntradaySr(
+            support = null,
+            resistance = null,
+            hiddenSupportFar = false,
+            hiddenResistanceFar = false
+        )
+        IntradaySrDisplayMode.ALL -> FilteredIntradaySr(
+            support = validSup,
+            resistance = validRes,
+            hiddenSupportFar = false,
+            hiddenResistanceFar = false
+        )
+        IntradaySrDisplayMode.NEAR -> {
+            if (anchorPrice <= 0.0) {
+                FilteredIntradaySr(
+                    support = validSup,
+                    resistance = validRes,
+                    hiddenSupportFar = false,
+                    hiddenResistanceFar = false
+                )
+            } else {
+                val supPct = validSup?.let { abs((it.zone.center - anchorPrice) / anchorPrice) * 100.0 }
+                val resPct = validRes?.let { abs((it.zone.center - anchorPrice) / anchorPrice) * 100.0 }
+                val showSup = validSup != null && supPct != null && supPct <= nearThresholdPct
+                val showRes = validRes != null && resPct != null && resPct <= nearThresholdPct
+                FilteredIntradaySr(
+                    support = if (showSup) validSup else null,
+                    resistance = if (showRes) validRes else null,
+                    hiddenSupportFar = validSup != null && !showSup,
+                    hiddenResistanceFar = validRes != null && !showRes
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun IntradayPriceVwapChartCard(
     symbol: String,
@@ -48,6 +114,8 @@ internal fun IntradayPriceVwapChartCard(
     liveTimeLabel: String? = null,
     nearestSupport: NearestSrLevel? = null,
     nearestResistance: NearestSrLevel? = null,
+    srDisplayMode: IntradaySrDisplayMode = IntradaySrDisplayMode.NEAR,
+    onSelectSrDisplayMode: (IntradaySrDisplayMode) -> Unit = {},
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
@@ -68,6 +136,8 @@ internal fun IntradayPriceVwapChartCard(
         referencePrice = referencePrice,
         nearestSupport = nearestSupport,
         nearestResistance = nearestResistance,
+        srDisplayMode = srDisplayMode,
+        onSelectSrDisplayMode = onSelectSrDisplayMode,
         isTwMarket = isTwMarket,
         isLoading = isLoading,
         isExpanded = isExpanded,
@@ -82,6 +152,8 @@ private fun IntradayPriceVwapChartCardBody(
     referencePrice: Double?,
     nearestSupport: NearestSrLevel?,
     nearestResistance: NearestSrLevel?,
+    srDisplayMode: IntradaySrDisplayMode,
+    onSelectSrDisplayMode: (IntradaySrDisplayMode) -> Unit,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
@@ -145,11 +217,88 @@ private fun IntradayPriceVwapChartCardBody(
                         val activeIdx = selectedIndex?.coerceIn(0, points.lastIndex) ?: points.lastIndex
                         val activePoint = points[activeIdx]
                         val ref = referencePrice?.takeIf { it > 0.0 }
-                        val nearSupportLevel = nearestSupport?.takeIf { it.zone.center > 0.0 }
-                        val nearResistanceLevel = nearestResistance?.takeIf { it.zone.center > 0.0 }
+                        val latestPoint = points.last()
+                        val anchorPrice = latestPoint.price.takeIf { it > 0.0 } ?: ref ?: 0.0
+                        val filteredSr = filterIntradaySrLevels(
+                            nearestSupport = nearestSupport,
+                            nearestResistance = nearestResistance,
+                            anchorPrice = anchorPrice,
+                            mode = srDisplayMode
+                        )
+                        val nearSupportLevel = filteredSr.support
+                        val nearResistanceLevel = filteredSr.resistance
                         val shortSupport = nearSupportLevel?.zone?.center
                         val shortResistance = nearResistanceLevel?.zone?.center
-                        val latestPoint = points.last()
+
+                        // Support/Resistance line display mode selector (關 / 近距 ±5% / 全顯)
+                        val farHintText = when {
+                            filteredSr.hiddenResistanceFar && filteredSr.hiddenSupportFar -> "支/壓>5%已略"
+                            filteredSr.hiddenResistanceFar -> "壓>5%已略"
+                            filteredSr.hiddenSupportFar -> "支>5%已略"
+                            else -> null
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "支撐壓力線",
+                                    fontSize = 11.5.sp,
+                                    color = Color.Gray,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                if (farHintText != null) {
+                                    Text(
+                                        text = "($farHintText)",
+                                        fontSize = 10.5.sp,
+                                        color = Color.Gray.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                    .padding(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IntradaySrDisplayMode.entries.forEach { modeOption ->
+                                    val selected = srDisplayMode == modeOption
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                            )
+                                            .clickable { onSelectSrDisplayMode(modeOption) }
+                                            .padding(horizontal = 9.dp, vertical = 2.5.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = modeOption.label,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         val upColor = if (isTwMarket) Color(0xFFE53935) else Color(0xFF4CAF50)
                         val downColor = if (isTwMarket) Color(0xFF2E7D32) else Color(0xFFF44336)

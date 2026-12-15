@@ -62,6 +62,13 @@ fun StockDetailScreen(
             if (settingsStorage.getString("trading_recent_trades_limit", "10") == "5") 5 else 10
         )
     }
+    var intradaySrMode by remember {
+        mutableStateOf(
+            IntradaySrDisplayMode.fromCode(
+                settingsStorage.getString("trading_intraday_sr_mode", IntradaySrDisplayMode.NEAR.code)
+            )
+        )
+    }
     var intradayChartExpanded by remember { mutableStateOf(true) }
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
@@ -257,6 +264,11 @@ fun StockDetailScreen(
                             liveTimeLabel = detail?.lastUpdated?.takeIf { it.isNotBlank() } ?: quote?.lastUpdated,
                             nearestSupport = nearestSupportLevel,
                             nearestResistance = nearestResistanceLevel,
+                            srDisplayMode = intradaySrMode,
+                            onSelectSrDisplayMode = { mode ->
+                                intradaySrMode = mode
+                                settingsStorage.putString("trading_intraday_sr_mode", mode.code)
+                            },
                             isTwMarket = effectiveIsTw,
                             isLoading = detail?.isLoading == true,
                             isExpanded = intradayChartExpanded,

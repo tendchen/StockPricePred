@@ -1,6 +1,7 @@
 package com.tendchen.stockpricepred
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1504,5 +1505,49 @@ class StockDetailTest {
 
         assertEquals("水泥", result.sectors[2].name)
         assertEquals(-1.5, result.sectors[2].percentChange, 0.001)
+    }
+
+    @Test
+    fun filterIntradaySrLevels_respectsOffNearFivePercentAndAllModes() {
+        fun level(isRes: Boolean, center: Double) = NearestSrLevel(
+            timeframe = SrTimeframe.SHORT,
+            zone = SupportResistanceZone(
+                code = if (isRes) "R1" else "S1",
+                isResistance = isRes,
+                center = center,
+                low = center - 0.5,
+                high = center + 0.5,
+                distancePct = ((center - 100.0) / 100.0) * 100.0,
+                strength = SrStrength.MEDIUM,
+                score = 5.0,
+                touches = 2,
+                reasons = listOf("波段轉折")
+            )
+        )
+
+        val closeRes = level(isRes = true, center = 102.5)  // +2.5% (within ±5%)
+        val farSup = level(isRes = false, center = 92.0)    // -8.0% (beyond ±5%)
+
+        val off = filterIntradaySrLevels(farSup, closeRes, anchorPrice = 100.0, mode = IntradaySrDisplayMode.OFF)
+        assertNull(off.support)
+        assertNull(off.resistance)
+        assertFalse(off.hiddenSupportFar)
+        assertFalse(off.hiddenResistanceFar)
+
+        val near = filterIntradaySrLevels(farSup, closeRes, anchorPrice = 100.0, mode = IntradaySrDisplayMode.NEAR)
+        assertNull(near.support)
+        assertNotNull(near.resistance)
+        assertTrue(near.hiddenSupportFar)
+        assertFalse(near.hiddenResistanceFar)
+
+        val all = filterIntradaySrLevels(farSup, closeRes, anchorPrice = 100.0, mode = IntradaySrDisplayMode.ALL)
+        assertNotNull(all.support)
+        assertNotNull(all.resistance)
+        assertFalse(all.hiddenSupportFar)
+        assertFalse(all.hiddenResistanceFar)
+
+        assertEquals(IntradaySrDisplayMode.NEAR, IntradaySrDisplayMode.fromCode("unknown"))
+        assertEquals(IntradaySrDisplayMode.OFF, IntradaySrDisplayMode.fromCode("off"))
+        assertEquals(IntradaySrDisplayMode.ALL, IntradaySrDisplayMode.fromCode("all"))
     }
 }
