@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,6 +13,57 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
+
+internal const val INITIAL_STOCK_STAGGER_MS = 450L
+internal const val MIN_STEADY_STOCK_STEP_MS = 1_200L
+
+internal fun computeSteadyRoundRobinStepMs(
+    symbolCount: Int,
+    cycleMs: Long = QUOTE_POLL_INTERVAL_MS,
+    minStepMs: Long = MIN_STEADY_STOCK_STEP_MS
+): Long {
+    if (symbolCount <= 1) return cycleMs
+    return (cycleMs / symbolCount).coerceIn(minStepMs, cycleMs)
+}
+
+internal fun selectNextRoundRobinSymbol(
+    symbols: List<String>,
+    lastFetchedAtMs: Map<String, Long>
+): String? {
+    if (symbols.isEmpty()) return null
+    symbols.firstOrNull { it !in lastFetchedAtMs }?.let { return it }
+    return symbols.minByOrNull { lastFetchedAtMs[it] ?: Long.MIN_VALUE }
+}
+
+internal fun computeNextRoundRobinDelayMs(
+    targetSymbol: String,
+    symbolCount: Int,
+    lastFetchedAtMs: Map<String, Long>,
+    lastAnyFetchAtMs: Long?,
+    nowMs: Long,
+    cycleMs: Long = QUOTE_POLL_INTERVAL_MS,
+    initialStaggerMs: Long = INITIAL_STOCK_STAGGER_MS,
+    minSteadyStepMs: Long = MIN_STEADY_STOCK_STEP_MS
+): Long {
+    val lastForTarget = lastFetchedAtMs[targetSymbol]
+    if (lastForTarget == null) {
+        if (lastAnyFetchAtMs == null) return 0L
+        return (initialStaggerMs - (nowMs - lastAnyFetchAtMs)).coerceAtLeast(0L)
+    }
+    val steadyStepMs = computeSteadyRoundRobinStepMs(
+        symbolCount = symbolCount,
+        cycleMs = cycleMs,
+        minStepMs = minSteadyStepMs
+    )
+    val waitForSymbolCycle = cycleMs - (nowMs - lastForTarget)
+    val waitForInterStockGap = if (lastAnyFetchAtMs != null) {
+        steadyStepMs - (nowMs - lastAnyFetchAtMs)
+    } else {
+        0L
+    }
+    return maxOf(waitForSymbolCycle, waitForInterStockGap, 0L)
+}
 
 class StockViewModel {
     private val repository = StockRepository()
@@ -163,7 +215,9 @@ class StockViewModel {
     private var taiexJob: Job? = null
     private var usIndicesJob: Job? = null
     private var visitJob: Job? = null
-    private val pollingJobs = mutableMapOf<String, Job>()
+    private var quoteSchedulerJob: Job? = null
+    private val schedulerWakeChannel = Channel<Unit>(Channel.CONFLATED)
+    private val monotonicClockStart = TimeSource.Monotonic.markNow()
     private val newsArticleCache = mutableMapOf<String, NewsArticleContent>()
 
     init {
@@ -173,8 +227,91 @@ class StockViewModel {
         refreshVisitStats()
         syncTaiexPolling()
         syncUsIndicesPolling()
-        _symbols.value.forEach { symbol ->
-            addSymbolInternal(symbol)
+        restartQuoteScheduler()
+    }
+
+    private fun nowElapsedMs(): Long = monotonicClockStart.elapsedNow().inWholeMilliseconds
+
+    private fun wakeQuoteScheduler() {
+        if (quoteSchedulerJob?.isActive != true) {
+            startQuoteScheduler()
+        } else {
+            schedulerWakeChannel.trySend(Unit)
+        }
+    }
+
+    private fun restartQuoteScheduler() {
+        quoteSchedulerJob?.cancel()
+        _uiState.value = _symbols.value.associateWith { null }
+        startQuoteScheduler()
+    }
+
+    private fun startQuoteScheduler() {
+        quoteSchedulerJob?.cancel()
+        quoteSchedulerJob = viewModelScope.launch {
+            val lastFetchedAtMs = mutableMapOf<String, Long>()
+            var lastAnyFetchAtMs: Long? = null
+
+            while (true) {
+                while (schedulerWakeChannel.tryReceive().isSuccess) {
+                    // Drain stale wake signals before inspecting latest symbols snapshot
+                }
+
+                val currentSymbols = _symbols.value
+                if (currentSymbols.isEmpty()) {
+                    schedulerWakeChannel.receive()
+                    continue
+                }
+
+                lastFetchedAtMs.keys.retainAll(currentSymbols.toSet())
+
+                val nextSymbol = selectNextRoundRobinSymbol(currentSymbols, lastFetchedAtMs)
+                if (nextSymbol == null) {
+                    schedulerWakeChannel.receive()
+                    continue
+                }
+
+                val waitMs = computeNextRoundRobinDelayMs(
+                    targetSymbol = nextSymbol,
+                    symbolCount = currentSymbols.size,
+                    lastFetchedAtMs = lastFetchedAtMs,
+                    lastAnyFetchAtMs = lastAnyFetchAtMs,
+                    nowMs = nowElapsedMs()
+                )
+                if (waitMs > 0L) {
+                    val wokeEarly = withTimeoutOrNull(waitMs) {
+                        schedulerWakeChannel.receive()
+                        true
+                    } ?: false
+                    if (wokeEarly) continue
+                }
+
+                if (nextSymbol !in _symbols.value) continue
+
+                val existingValid = (_uiState.value[nextSymbol]?.currentPrice ?: -1.0) > 0.0
+                val quote = repository.fetchStockQuoteOnce(
+                    symbol = nextSymbol,
+                    historyDays = _historyDays.value,
+                    forecastDays = _forecastDays.value,
+                    strategy = _strategy.value,
+                    hasExistingValidQuote = existingValid
+                )
+
+                val finishedAt = nowElapsedMs()
+                lastAnyFetchAtMs = finishedAt
+                if (nextSymbol in _symbols.value) {
+                    lastFetchedAtMs[nextSymbol] = finishedAt
+                    if (quote != null) {
+                        _uiState.update { currentMap ->
+                            if (nextSymbol in _symbols.value) {
+                                currentMap + (nextSymbol to quote)
+                            } else {
+                                currentMap
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -310,17 +447,12 @@ class StockViewModel {
             storage.putString("market_mode", newMarket)
 
             closeStockDetail()
-            pollingJobs.values.forEach { it.cancel() }
-            pollingJobs.clear()
-            _uiState.value = emptyMap()
 
             val loaded = if (newMarket == "TW") twSymbolsList.toList() else usSymbolsList.toList()
             _symbols.value = loaded
             syncTaiexPolling()
             syncUsIndicesPolling()
-            loaded.forEach { symbol ->
-                addSymbolInternal(symbol)
-            }
+            restartQuoteScheduler()
         }
     }
 
@@ -337,13 +469,7 @@ class StockViewModel {
             storage.putString("forecast_days", f.toString())
             storage.putString("strategy_type", s.toString())
 
-            pollingJobs.values.forEach { it.cancel() }
-            pollingJobs.clear()
-            _uiState.value = emptyMap()
-
-            _symbols.value.forEach { symbol ->
-                addSymbolInternal(symbol)
-            }
+            restartQuoteScheduler()
         }
     }
 
@@ -444,22 +570,6 @@ class StockViewModel {
         return false
     }
 
-    private fun addSymbolInternal(symbol: String) {
-        if (pollingJobs.containsKey(symbol)) return
-
-        _uiState.update { it + (symbol to null) }
-        val job = viewModelScope.launch {
-            repository.getStockQuoteFlow(symbol, _historyDays.value, _forecastDays.value, _strategy.value).collect { quote ->
-                _uiState.update { currentMap ->
-                    currentMap.toMutableMap().apply {
-                        put(symbol, quote)
-                    }
-                }
-            }
-        }
-        pollingJobs[symbol] = job
-    }
-
     fun addSymbol(symbol: String) {
         var upperSymbol = symbol.uppercase().trim()
         if (_market.value == "TW" && !upperSymbol.endsWith(".TW") && !upperSymbol.endsWith(".TWO")) {
@@ -481,7 +591,8 @@ class StockViewModel {
                 saveStoredSymbols("us_symbols", usSymbolsList)
             }
 
-            addSymbolInternal(upperSymbol)
+            _uiState.update { it + (upperSymbol to null) }
+            wakeQuoteScheduler()
             clearSearch()
         }
     }
@@ -500,9 +611,8 @@ class StockViewModel {
                 saveStoredSymbols("us_symbols", usSymbolsList)
             }
 
-            pollingJobs[upperSymbol]?.cancel()
-            pollingJobs.remove(upperSymbol)
             _uiState.update { it - upperSymbol }
+            wakeQuoteScheduler()
         }
     }
 
@@ -517,6 +627,7 @@ class StockViewModel {
             usSymbolsList.addAll(newList)
             saveStoredSymbols("us_symbols", usSymbolsList)
         }
+        wakeQuoteScheduler()
     }
 
     fun selectDetailTab(tab: DetailTab) {
@@ -677,7 +788,8 @@ class StockViewModel {
         taiexJob?.cancel()
         usIndicesJob?.cancel()
         visitJob?.cancel()
+        quoteSchedulerJob?.cancel()
+        schedulerWakeChannel.close()
         viewModelScope.cancel()
-        pollingJobs.values.forEach { it.cancel() }
     }
 }

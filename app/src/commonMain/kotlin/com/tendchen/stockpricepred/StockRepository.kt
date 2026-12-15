@@ -17,6 +17,9 @@ import kotlin.math.round
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
+internal const val QUOTE_POLL_INTERVAL_MS = 30_000L
+private const val INDEX_STAGGER_DELAY_MS = 600L
+
 expect fun cleanTwNameRaw(name: String, description: String, symbol: String): String
 
 class StockRepository(private val api: StockApi = StockApi()) {
@@ -1427,7 +1430,7 @@ internal data class TwRealtimeQuote(
             } catch (_: Throwable) {
                 // Keep previous quote on transient failure
             }
-            delay(5000)
+            delay(QUOTE_POLL_INTERVAL_MS)
         }
     }
 
@@ -1435,28 +1438,21 @@ internal data class TwRealtimeQuote(
         if (indices.isEmpty()) return@flow
         val currentMap = mutableMapOf<TwMarketIndex, StockQuote>()
         while (true) {
-            try {
-                val results = coroutineScope {
-                    indices.map { idx ->
-                        async { idx to fetchTwIndexQuote(idx) }
-                    }.awaitAll()
+            indices.forEachIndexed { idxPos, idx ->
+                if (idxPos > 0) delay(INDEX_STAGGER_DELAY_MS)
+                val quote = try {
+                    fetchTwIndexQuote(idx)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
                 }
-                var updated = false
-                for ((idx, quote) in results) {
-                    if (quote != null) {
-                        currentMap[idx] = quote
-                        updated = true
-                    }
-                }
-                if (updated) {
+                if (quote != null) {
+                    currentMap[idx] = quote
                     emit(currentMap.toMap())
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Keep previous quotes on transient failure
             }
-            delay(5000)
+            delay(QUOTE_POLL_INTERVAL_MS)
         }
     }
 
@@ -1583,28 +1579,21 @@ internal data class TwRealtimeQuote(
         if (indices.isEmpty()) return@flow
         val currentMap = mutableMapOf<UsMarketIndex, StockQuote>()
         while (true) {
-            try {
-                val results = coroutineScope {
-                    indices.map { idx ->
-                        async { idx to fetchUsIndexQuote(idx) }
-                    }.awaitAll()
+            indices.forEachIndexed { idxPos, idx ->
+                if (idxPos > 0) delay(INDEX_STAGGER_DELAY_MS)
+                val quote = try {
+                    fetchUsIndexQuote(idx)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
                 }
-                var updated = false
-                for ((idx, quote) in results) {
-                    if (quote != null) {
-                        currentMap[idx] = quote
-                        updated = true
-                    }
-                }
-                if (updated) {
+                if (quote != null) {
+                    currentMap[idx] = quote
                     emit(currentMap.toMap())
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Keep previous quotes on transient failure
             }
-            delay(10_000)
+            delay(QUOTE_POLL_INTERVAL_MS)
         }
     }
 
@@ -1769,9 +1758,33 @@ internal data class TwRealtimeQuote(
 
     fun getStockQuoteFlow(symbol: String, historyDays: Int, forecastDays: Int, strategy: Int): Flow<StockQuote> = flow {
         var hasEmittedValidQuote = false
-        val isTwSymbol = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
         while (true) {
-            try {
+            val quote = fetchStockQuoteOnce(
+                symbol = symbol,
+                historyDays = historyDays,
+                forecastDays = forecastDays,
+                strategy = strategy,
+                hasExistingValidQuote = hasEmittedValidQuote
+            )
+            if (quote != null) {
+                emit(quote)
+                if (quote.currentPrice > 0.0) {
+                    hasEmittedValidQuote = true
+                }
+            }
+            delay(QUOTE_POLL_INTERVAL_MS)
+        }
+    }
+
+    internal suspend fun fetchStockQuoteOnce(
+        symbol: String,
+        historyDays: Int,
+        forecastDays: Int,
+        strategy: Int,
+        hasExistingValidQuote: Boolean
+    ): StockQuote? {
+        val isTwSymbol = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
+        return try {
                 val intradayResult: JsonObject? = if (isTwSymbol) {
                     val twChart = try {
                         parseTwRealtimeChartPayload(api.getTwRealtimeChart(symbol))
@@ -2024,46 +2037,45 @@ internal data class TwRealtimeQuote(
                         overnightStartTimestamp = overnightStartTs,
                         overnightEndTimestamp = overnightEndTs
                     )
-                    emit(quote)
-                    hasEmittedValidQuote = true
-                } else if (!hasEmittedValidQuote) {
-                    emit(StockQuote(-1.0, 0.0, 0.0, null, null, null, null, null, null, currentTime, emptyList(), emptyList(), emptyList(), 0f, 0.5f, 0f, false, companyName = fetchedCompanyName))
+                    quote
+                } else if (!hasExistingValidQuote) {
+                    StockQuote(-1.0, 0.0, 0.0, null, null, null, null, null, null, currentTime, emptyList(), emptyList(), emptyList(), 0f, 0.5f, 0f, false, companyName = fetchedCompanyName)
+                } else {
+                    null
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 e.printStackTrace()
-                if (!hasEmittedValidQuote) {
+                if (!hasExistingValidQuote) {
                     val isTw = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
                     val fallbackTwName = getTwNameMap(6)[symbol.uppercase()]
                     val fallbackUsName = usCompanyNameMap[symbol.uppercase()] ?: symbol
                     val compName = if (isTw) (fallbackTwName ?: symbol) else fallbackUsName
-                    emit(
-                        StockQuote(
-                            currentPrice = -1.0,
-                            change = 0.0,
-                            percentChange = 0.0,
-                            dayHigh = null,
-                            dayLow = null,
-                            afterHoursPrice = null,
-                            afterHoursChange = null,
-                            afterHoursPercentChange = null,
-                            afterHoursTime = null,
-                            lastUpdated = "",
-                            chartPoints = emptyList(),
-                            chartTimestamps = emptyList(),
-                            chartVolumes = emptyList(),
-                            previousClose = 0f,
-                            backtestProbability = 0.5f,
-                            backtestReturn = 0.0f,
-                            hasBacktestData = false,
-                            companyName = compName
-                        )
+                    StockQuote(
+                        currentPrice = -1.0,
+                        change = 0.0,
+                        percentChange = 0.0,
+                        dayHigh = null,
+                        dayLow = null,
+                        afterHoursPrice = null,
+                        afterHoursChange = null,
+                        afterHoursPercentChange = null,
+                        afterHoursTime = null,
+                        lastUpdated = "",
+                        chartPoints = emptyList(),
+                        chartTimestamps = emptyList(),
+                        chartVolumes = emptyList(),
+                        previousClose = 0f,
+                        backtestProbability = 0.5f,
+                        backtestReturn = 0.0f,
+                        hasBacktestData = false,
+                        companyName = compName
                     )
+                } else {
+                    null
                 }
             }
-            delay(10000)
-        }
     }
 
     internal fun formatDetailPrice(price: Double): String {
@@ -2950,7 +2962,6 @@ internal data class TwRealtimeQuote(
         var overnightTrackLow: Double? = null
         var overnightTrackCount = 0
         var lastTrackedOvernightPrice: Double? = null
-        var pollIndex = 0
 
         while (true) {
             try {
@@ -3030,74 +3041,68 @@ internal data class TwRealtimeQuote(
                         }
                     }
 
-                    // 2. Refresh real-time 1m intraday chart + trades on first load & every 2 polls (~10s)
-                    if (pollIndex % 2 == 0 || cachedYahooTrades.isEmpty() || cachedIntradayChart.timestamps.isEmpty()) {
-                        try {
-                            val twChartStr = try {
-                                api.getTwRealtimeChart(symbol)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Throwable) {
-                                null
-                            }
-                            val parsedTw = if (twChartStr != null) {
-                                parseIntradayChart(twChartStr, isTwMarket = true, tradesLimit = 10)
-                            } else {
-                                ParsedIntradayChart()
-                            }
-                            val parsedChart = if (parsedTw.timestamps.isNotEmpty() || parsedTw.recentTrades.isNotEmpty()) {
-                                parsedTw
-                            } else {
-                                val intradayStr = api.getChart(symbol, range = "1d", interval = "1m")
-                                parseIntradayChart(intradayStr, isTwMarket = true, tradesLimit = 10)
-                            }
-                            if (cachedReferencePrice == null && parsedChart.referencePrice != null) {
-                                cachedReferencePrice = parsedChart.referencePrice
-                            }
-                            if (parsedChart.recentTrades.isNotEmpty()) {
-                                cachedYahooTrades = parsedChart.recentTrades
-                            }
-                            if (parsedChart.timestamps.isNotEmpty()) {
-                                cachedIntradayChart = parsedChart
-                            }
+                    // 2. Refresh real-time 1m intraday chart + trades every 30s poll
+                    try {
+                        val twChartStr = try {
+                            api.getTwRealtimeChart(symbol)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Throwable) {
-                            // Keep existing cached chart/trades if transient error occurs
+                            null
                         }
+                        val parsedTw = if (twChartStr != null) {
+                            parseIntradayChart(twChartStr, isTwMarket = true, tradesLimit = 10)
+                        } else {
+                            ParsedIntradayChart()
+                        }
+                        val parsedChart = if (parsedTw.timestamps.isNotEmpty() || parsedTw.recentTrades.isNotEmpty()) {
+                            parsedTw
+                        } else {
+                            val intradayStr = api.getChart(symbol, range = "1d", interval = "1m")
+                            parseIntradayChart(intradayStr, isTwMarket = true, tradesLimit = 10)
+                        }
+                        if (cachedReferencePrice == null && parsedChart.referencePrice != null) {
+                            cachedReferencePrice = parsedChart.referencePrice
+                        }
+                        if (parsedChart.recentTrades.isNotEmpty()) {
+                            cachedYahooTrades = parsedChart.recentTrades
+                        }
+                        if (parsedChart.timestamps.isNotEmpty()) {
+                            cachedIntradayChart = parsedChart
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Keep existing cached chart/trades if transient error occurs
                     }
 
-                    // 3. Refresh TW detailed quote fields (內外盤、均價、漲跌停、開盤、總量) on first load & every 2 polls (~10s)
-                    if (pollIndex % 2 == 0 || cachedTwExtra == null) {
-                        try {
-                            val extraStr = api.getTwStockQuoteDetails(symbol)
-                            val parsedExtra = parseTwStockQuoteDetails(extraStr)
-                            if (parsedExtra != null) {
-                                cachedTwExtra = parsedExtra
-                                if (cachedReferencePrice == null && parsedExtra.previousClose != null) {
-                                    cachedReferencePrice = parsedExtra.previousClose
-                                }
+                    // 3. Refresh TW detailed quote fields (內外盤、均價、漲跌停、開盤、總量) every 30s poll
+                    try {
+                        val extraStr = api.getTwStockQuoteDetails(symbol)
+                        val parsedExtra = parseTwStockQuoteDetails(extraStr)
+                        if (parsedExtra != null) {
+                            cachedTwExtra = parsedExtra
+                            if (cachedReferencePrice == null && parsedExtra.previousClose != null) {
+                                cachedReferencePrice = parsedExtra.previousClose
                             }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Throwable) {
-                            // Keep existing cached quote extra if transient error occurs
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Keep existing cached quote extra if transient error occurs
                     }
 
-                    // 4. Refresh TW intraday price-volume distribution (分價量表) on first load & periodically
-                    if (pollIndex % 3 == 0 || cachedPriceVolumes.isEmpty()) {
-                        try {
-                            val pvStr = api.getTwPriceVolumes(symbol)
-                            val parsedPv = parseTwPriceVolumes(pvStr)
-                            if (parsedPv.isNotEmpty()) {
-                                cachedPriceVolumes = parsedPv
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Throwable) {
-                            // Keep existing cached price-volume table if transient error occurs
+                    // 4. Refresh TW intraday price-volume distribution (分價量表) every 30s poll
+                    try {
+                        val pvStr = api.getTwPriceVolumes(symbol)
+                        val parsedPv = parseTwPriceVolumes(pvStr)
+                        if (parsedPv.isNotEmpty()) {
+                            cachedPriceVolumes = parsedPv
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Keep existing cached price-volume table if transient error occurs
                     }
 
                     // Resolve intraday series against live TWSE MIS so 09:00 open switches immediately to today's live session
@@ -3297,8 +3302,7 @@ internal data class TwRealtimeQuote(
                 )
             }
 
-            pollIndex++
-            delay(if (isTw) 5000 else 10000)
+            delay(QUOTE_POLL_INTERVAL_MS)
         }
     }
 
