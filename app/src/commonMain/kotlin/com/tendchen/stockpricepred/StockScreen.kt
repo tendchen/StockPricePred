@@ -471,30 +471,6 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 }
             }
 
-            if (isTwMarket) {
-                MarketIndicesModeSelectorBar(
-                    title = "台股指數",
-                    currentMode = taiexDisplayMode,
-                    allIndices = remember { TwMarketIndex.entries.map { it.toUiItem() } },
-                    enabledIds = remember(enabledTwIndices) { enabledTwIndices.map { it.yahooSymbol }.toSet() },
-                    onSelectMode = { viewModel.setTaiexDisplayMode(it) },
-                    onToggleIndexId = { id ->
-                        TwMarketIndex.fromSymbol(id)?.let { viewModel.toggleTwIndex(it) }
-                    }
-                )
-            } else {
-                MarketIndicesModeSelectorBar(
-                    title = "美股指數",
-                    currentMode = usIndexDisplayMode,
-                    allIndices = remember { UsMarketIndex.entries.map { it.toUiItem() } },
-                    enabledIds = remember(enabledUsIndices) { enabledUsIndices.map { it.symbol }.toSet() },
-                    onSelectMode = { viewModel.setUsIndexDisplayMode(it) },
-                    onToggleIndexId = { id ->
-                        UsMarketIndex.fromSymbol(id)?.let { viewModel.toggleUsIndex(it) }
-                    }
-                )
-            }
-
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -531,60 +507,87 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (isTwMarket && taiexDisplayMode != TaiexDisplayMode.HIDDEN && enabledTwIndices.isNotEmpty()) {
-                    item(key = "__twii_header__") {
-                        val uiItems = remember(enabledTwIndices) { enabledTwIndices.map { it.toUiItem() } }
-                        val quoteById = remember(twIndexQuotes) { twIndexQuotes.mapKeys { it.key.yahooSymbol } }
-                        when (taiexDisplayMode) {
-                            TaiexDisplayMode.TEXT -> MarketIndicesCompactGridCard(
-                                enabledIndices = uiItems,
-                                quotes = quoteById,
-                                isTwMarket = true,
-                                onSelectIndexAndExpand = { id ->
-                                    TwMarketIndex.fromSymbol(id)?.let { viewModel.selectTwCardIndex(it) }
-                                    viewModel.setTaiexDisplayMode(TaiexDisplayMode.CARD)
+                item(key = if (isTwMarket) "__tw_indices_section__" else "__us_indices_section__") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isTwMarket) {
+                            MarketIndicesModeSelectorBar(
+                                title = "台股指數",
+                                currentMode = taiexDisplayMode,
+                                allIndices = remember { TwMarketIndex.entries.map { it.toUiItem() } },
+                                enabledIds = remember(enabledTwIndices) { enabledTwIndices.map { it.yahooSymbol }.toSet() },
+                                onSelectMode = { viewModel.setTaiexDisplayMode(it) },
+                                onToggleIndexId = { id ->
+                                    TwMarketIndex.fromSymbol(id)?.let { viewModel.toggleTwIndex(it) }
                                 }
                             )
-                            TaiexDisplayMode.CARD -> MarketIndicesTabbedFullCard(
-                                enabledIndices = uiItems,
-                                selectedId = selectedTwCardIndex.yahooSymbol,
-                                quotes = quoteById,
-                                isTwMarket = true,
-                                isLandscape = isLandscape,
-                                onSelectIndexId = { id ->
-                                    TwMarketIndex.fromSymbol(id)?.let { viewModel.selectTwCardIndex(it) }
-                                },
-                                onCollapseToText = { viewModel.setTaiexDisplayMode(TaiexDisplayMode.TEXT) }
-                            )
-                            TaiexDisplayMode.HIDDEN -> Unit
-                        }
-                    }
-                } else if (!isTwMarket && usIndexDisplayMode != TaiexDisplayMode.HIDDEN && enabledUsIndices.isNotEmpty()) {
-                    item(key = "__us_indices_header__") {
-                        val uiItems = remember(enabledUsIndices) { enabledUsIndices.map { it.toUiItem() } }
-                        val quoteById = remember(usIndexQuotes) { usIndexQuotes.mapKeys { it.key.symbol } }
-                        when (usIndexDisplayMode) {
-                            TaiexDisplayMode.TEXT -> MarketIndicesCompactGridCard(
-                                enabledIndices = uiItems,
-                                quotes = quoteById,
-                                isTwMarket = false,
-                                onSelectIndexAndExpand = { id ->
-                                    UsMarketIndex.fromSymbol(id)?.let { viewModel.selectUsCardIndex(it) }
-                                    viewModel.setUsIndexDisplayMode(TaiexDisplayMode.CARD)
+                            if (taiexDisplayMode != TaiexDisplayMode.HIDDEN && enabledTwIndices.isNotEmpty()) {
+                                val uiItems = remember(enabledTwIndices) { enabledTwIndices.map { it.toUiItem() } }
+                                val quoteById = remember(twIndexQuotes) { twIndexQuotes.mapKeys { it.key.yahooSymbol } }
+                                when (taiexDisplayMode) {
+                                    TaiexDisplayMode.TEXT -> MarketIndicesCompactGridCard(
+                                        enabledIndices = uiItems,
+                                        quotes = quoteById,
+                                        isTwMarket = true,
+                                        onSelectIndexAndExpand = { id ->
+                                            TwMarketIndex.fromSymbol(id)?.let { viewModel.selectTwCardIndex(it) }
+                                            viewModel.setTaiexDisplayMode(TaiexDisplayMode.CARD)
+                                        }
+                                    )
+                                    TaiexDisplayMode.CARD -> MarketIndicesTabbedFullCard(
+                                        enabledIndices = uiItems,
+                                        selectedId = selectedTwCardIndex.yahooSymbol,
+                                        quotes = quoteById,
+                                        isTwMarket = true,
+                                        isLandscape = isLandscape,
+                                        onSelectIndexId = { id ->
+                                            TwMarketIndex.fromSymbol(id)?.let { viewModel.selectTwCardIndex(it) }
+                                        },
+                                        onCollapseToText = { viewModel.setTaiexDisplayMode(TaiexDisplayMode.TEXT) }
+                                    )
+                                    TaiexDisplayMode.HIDDEN -> Unit
+                                }
+                            }
+                        } else {
+                            MarketIndicesModeSelectorBar(
+                                title = "美股指數",
+                                currentMode = usIndexDisplayMode,
+                                allIndices = remember { UsMarketIndex.entries.map { it.toUiItem() } },
+                                enabledIds = remember(enabledUsIndices) { enabledUsIndices.map { it.symbol }.toSet() },
+                                onSelectMode = { viewModel.setUsIndexDisplayMode(it) },
+                                onToggleIndexId = { id ->
+                                    UsMarketIndex.fromSymbol(id)?.let { viewModel.toggleUsIndex(it) }
                                 }
                             )
-                            TaiexDisplayMode.CARD -> MarketIndicesTabbedFullCard(
-                                enabledIndices = uiItems,
-                                selectedId = selectedUsCardIndex.symbol,
-                                quotes = quoteById,
-                                isTwMarket = false,
-                                isLandscape = isLandscape,
-                                onSelectIndexId = { id ->
-                                    UsMarketIndex.fromSymbol(id)?.let { viewModel.selectUsCardIndex(it) }
-                                },
-                                onCollapseToText = { viewModel.setUsIndexDisplayMode(TaiexDisplayMode.TEXT) }
-                            )
-                            TaiexDisplayMode.HIDDEN -> Unit
+                            if (usIndexDisplayMode != TaiexDisplayMode.HIDDEN && enabledUsIndices.isNotEmpty()) {
+                                val uiItems = remember(enabledUsIndices) { enabledUsIndices.map { it.toUiItem() } }
+                                val quoteById = remember(usIndexQuotes) { usIndexQuotes.mapKeys { it.key.symbol } }
+                                when (usIndexDisplayMode) {
+                                    TaiexDisplayMode.TEXT -> MarketIndicesCompactGridCard(
+                                        enabledIndices = uiItems,
+                                        quotes = quoteById,
+                                        isTwMarket = false,
+                                        onSelectIndexAndExpand = { id ->
+                                            UsMarketIndex.fromSymbol(id)?.let { viewModel.selectUsCardIndex(it) }
+                                            viewModel.setUsIndexDisplayMode(TaiexDisplayMode.CARD)
+                                        }
+                                    )
+                                    TaiexDisplayMode.CARD -> MarketIndicesTabbedFullCard(
+                                        enabledIndices = uiItems,
+                                        selectedId = selectedUsCardIndex.symbol,
+                                        quotes = quoteById,
+                                        isTwMarket = false,
+                                        isLandscape = isLandscape,
+                                        onSelectIndexId = { id ->
+                                            UsMarketIndex.fromSymbol(id)?.let { viewModel.selectUsCardIndex(it) }
+                                        },
+                                        onCollapseToText = { viewModel.setUsIndexDisplayMode(TaiexDisplayMode.TEXT) }
+                                    )
+                                    TaiexDisplayMode.HIDDEN -> Unit
+                                }
+                            }
                         }
                     }
                 }
@@ -1391,7 +1394,7 @@ private fun MarketIndicesModeSelectorBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = 2.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
