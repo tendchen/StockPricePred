@@ -96,7 +96,7 @@ internal fun buildAiDiagnosisPrompt(
     sb.appendLine("你是一位專業、客觀且重視風險控管的股票分析師。請使用繁體中文（台灣股市習慣用語），根據以下真實即時數據、技術指標、基本面、籌碼／分析師共識、近期新聞與使用者持股狀態，提供具體且可執行的個股深度診斷。")
     sb.appendLine("嚴格規則：")
     sb.appendLine("1. 只能引用以下提供的數據與新聞，絕不捏造未提供的價格、財報數字或新聞事件。")
-    sb.appendLine("2. 請直接輸出純 JSON（不要加上 markdown 程式碼區塊或額外解說），所有欄位皆須為繁體中文，語句精煉有力、具價位紀律。")
+    sb.appendLine("2. 請直接輸出完整合法的純 JSON（不要加上 markdown 程式碼區塊或額外解說），所有欄位皆須為繁體中文，每個文字欄位精簡扼要（2~3 句內）、具價位紀律。")
     sb.appendLine()
     sb.appendLine("【標的與即時行情】")
     sb.appendLine("- 市場：$marketLabel")
@@ -297,7 +297,9 @@ internal fun buildGeminiGenerateContentBody(prompt: String): String {
         })
         put("generationConfig", buildJsonObject {
             put("temperature", 0.35)
-            put("maxOutputTokens", 2048)
+            // Gemini 3/4 thinking models count internal reasoning tokens against maxOutputTokens;
+            // 8192 is universally supported (2.0/2.5/3.x/4.x) and prevents mid-JSON truncation.
+            put("maxOutputTokens", 8192)
             put("responseMimeType", "application/json")
         })
     }
@@ -518,6 +520,7 @@ internal fun parseGeminiDiagnosisResponse(
     }
 
     // 3. Parse structured JSON from model text (stripping optional code fences)
+    val finishReason = extractGeminiFinishReason(root)
     val cleanedJson = stripMarkdownJsonFence(textContent)
     val parsedObj = try {
         aiDiagnosisJson.parseToJsonElement(cleanedJson).jsonObject
@@ -537,13 +540,29 @@ internal fun parseGeminiDiagnosisResponse(
     }
 
     if (parsedObj == null) {
+        // Salvage structured fields if response was truncated (e.g., MAX_TOKENS)
+        val salvaged = salvageTruncatedDiagnosisJson(
+            rawJsonText = cleanedJson,
+            symbol = symbol,
+            modelUsed = modelUsed,
+            generatedAt = generatedAt,
+            sourceMode = sourceMode,
+            wasTruncated = finishReason.equals("MAX_TOKENS", ignoreCase = true)
+        )
+        if (salvaged != null) return salvaged
+
+        val fallbackNote = if (finishReason.equals("MAX_TOKENS", ignoreCase = true)) {
+            "\n\n（註：本次回應長度達上限而被截斷，請點擊右上角重新整理再試一次。）"
+        } else {
+            ""
+        }
         return AiDiagnosisResult(
             symbol = symbol,
             modelUsed = modelUsed,
             generatedAt = generatedAt,
             sourceMode = sourceMode,
             verdict = "AI 綜合分析",
-            rawFallbackText = textContent.trim()
+            rawFallbackText = textContent.trim() + fallbackNote
         )
     }
 
@@ -573,6 +592,108 @@ internal fun parseGeminiDiagnosisResponse(
     )
 }
 
+private fun extractGeminiFinishReason(root: JsonObject): String? {
+    val candidates = root["candidates"]?.jsonArray
+        ?: root["data"]?.jsonObject?.get("candidates")?.jsonArray
+        ?: return null
+    val first = candidates.firstOrNull()?.jsonObject ?: return null
+    return first["finishReason"]?.jsonPrimitive?.contentOrNull
+}
+
+private fun salvageTruncatedDiagnosisJson(
+    rawJsonText: String,
+    symbol: String,
+    modelUsed: String,
+    generatedAt: String,
+    sourceMode: String,
+    wasTruncated: Boolean
+): AiDiagnosisResult? {
+    fun unescapeJsonString(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    '"' -> sb.append('"')
+                    '\\' -> sb.append('\\')
+                    '/' -> sb.append('/')
+                    else -> sb.append(next)
+                }
+                i += 2
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    fun extractField(key: String): String {
+        val regex = Regex(""""$key"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)""")
+        val match = regex.find(rawJsonText) ?: return ""
+        return unescapeJsonString(match.groupValues[1])
+    }
+
+    fun extractStringList(key: String): List<String> {
+        val startRegex = Regex(""""$key"\s*:\s*\[""")
+        val startMatch = startRegex.find(rawJsonText) ?: return emptyList()
+        val afterBracket = rawJsonText.substring(startMatch.range.last + 1)
+        val endIdx = afterBracket.indexOf(']')
+        val slice = if (endIdx >= 0) afterBracket.substring(0, endIdx) else afterBracket
+        val itemRegex = Regex(""""((?:[^"\\]|\\.)*)"(?=\s*(?:,|$))""")
+        return itemRegex.findAll(slice)
+            .map { unescapeJsonString(it.groupValues[1]) }
+            .filter { it.isNotBlank() }
+            .toList()
+    }
+
+    val verdict = extractField("verdict")
+    val confidence = extractField("confidence")
+    val newsSentiment = extractField("newsSentiment")
+    val summary = extractField("summary")
+    val newsAnalysis = extractField("newsAnalysis")
+    val buyPlan = extractField("buyPlan")
+    val sellPlan = extractField("sellPlan")
+    val holdingAdvice = extractField("holdingAdvice")
+    val catalysts = extractStringList("catalysts")
+    val risks = extractStringList("risks")
+
+    val hasAnyContent = summary.isNotBlank() ||
+        newsAnalysis.isNotBlank() ||
+        buyPlan.isNotBlank() ||
+        sellPlan.isNotBlank() ||
+        holdingAdvice.isNotBlank()
+    if (!hasAnyContent) return null
+
+    val truncatedSuffix = if (wasTruncated) "…（回應過長已截斷，建議點右上角重新整理再試）" else ""
+    val finalSummary = if (summary.isNotBlank() && newsAnalysis.isBlank() && buyPlan.isBlank() && truncatedSuffix.isNotEmpty()) {
+        summary + truncatedSuffix
+    } else {
+        summary
+    }
+
+    return AiDiagnosisResult(
+        symbol = symbol,
+        modelUsed = modelUsed,
+        generatedAt = generatedAt,
+        sourceMode = sourceMode,
+        verdict = verdict.ifBlank { "AI 綜合分析" },
+        confidence = confidence.ifBlank { "中" },
+        newsSentiment = newsSentiment.ifBlank { "中性" },
+        summary = finalSummary,
+        newsAnalysis = newsAnalysis,
+        buyPlan = buyPlan,
+        sellPlan = sellPlan,
+        holdingAdvice = holdingAdvice,
+        catalysts = catalysts,
+        risks = risks
+    )
+}
+
 private fun extractGeminiCandidateText(root: JsonObject): String? {
     // Support both direct Gemini response and Worker wrapper { data: ... }
     val candidates = root["candidates"]?.jsonArray
@@ -580,7 +701,7 @@ private fun extractGeminiCandidateText(root: JsonObject): String? {
         ?: return null
     val first = candidates.firstOrNull()?.jsonObject ?: return null
     val parts = first["content"]?.jsonObject?.get("parts")?.jsonArray ?: return null
-    // Skip Gemini 2.5 internal thinking parts (`thought: true`) if present
+    // Skip Gemini internal thinking parts (`thought: true`) if present
     val visibleTexts = parts.mapNotNull { partElem ->
         val obj = partElem.jsonObject
         val isThought = obj["thought"]?.jsonPrimitive?.booleanOrNull == true

@@ -243,7 +243,7 @@ export default {
           contents: [{ role: "user", parts: [{ text: prompt }] }],
           generationConfig: {
             temperature: 0.35,
-            maxOutputTokens: 2048,
+            maxOutputTokens: 8192,
             responseMimeType: "application/json",
           },
         }),

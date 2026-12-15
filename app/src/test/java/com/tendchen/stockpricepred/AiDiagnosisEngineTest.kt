@@ -95,7 +95,49 @@ class AiDiagnosisEngineTest {
         val parsed = Json.parseToJsonElement(body).jsonObject
         val genCfg = parsed["generationConfig"]!!.jsonObject
         assertEquals("application/json", genCfg["responseMimeType"]!!.jsonPrimitive.content)
+        assertEquals("8192", genCfg["maxOutputTokens"]!!.jsonPrimitive.content)
         assertTrue(parsed["contents"]!!.jsonArray.isNotEmpty())
+    }
+
+    @Test
+    fun parseGeminiDiagnosisResponse_salvagesTruncatedMaxTokensJsonGracefully() {
+        val truncatedInner = """
+            {
+              "verdict": "逢低分批",
+              "confidence": "高",
+              "newsSentiment": "利多",
+              "summary": "目前股價位於月線上方整理，基本面獲利動能強勁，短線拉回可分批佈局
+        """.trimIndent()
+        val rawResponse = """
+            {
+              "candidates": [
+                {
+                  "finishReason": "MAX_TOKENS",
+                  "content": {
+                    "parts": [
+                      {"text": ${kotlinx.serialization.json.JsonPrimitive(truncatedInner)}}
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = parseGeminiDiagnosisResponse(
+            rawResponse = rawResponse,
+            symbol = "2330.TW",
+            modelUsed = "gemini-4-hydrogen",
+            generatedAt = "21:30",
+            sourceMode = "個人 API Key"
+        )
+
+        assertNull(result.errorMessage)
+        assertNull(result.rawFallbackText)
+        assertEquals("逢低分批", result.verdict)
+        assertEquals("高", result.confidence)
+        assertEquals("利多", result.newsSentiment)
+        assertTrue(result.summary.contains("目前股價位於月線上方整理"))
+        assertTrue(result.summary.contains("回應過長已截斷"))
     }
 
     @Test
