@@ -86,6 +86,16 @@ fun StockDetailScreen(
     var holdingExpanded by remember {
         mutableStateOf(settingsStorage.getString("trading_holding_expanded", "true") != "false")
     }
+    var signalExpanded by remember {
+        mutableStateOf(settingsStorage.getString("trading_signal_expanded", "true") != "false")
+    }
+    var signalHorizon by remember {
+        mutableStateOf(
+            TradeSignalHorizon.fromCode(
+                settingsStorage.getString("trading_signal_horizon", TradeSignalHorizon.SHORT.code)
+            )
+        )
+    }
     var intradayChartExpanded by remember { mutableStateOf(true) }
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
@@ -112,6 +122,29 @@ fun StockDetailScreen(
     }
     val nearestResistanceLevel = remember(tradingSrSummary) {
         tradingSrSummary?.nearestResistanceAcrossHorizons()
+    }
+    val tradeSignalReport = remember(
+        symbol,
+        effectiveIsTw,
+        quote,
+        technicalData?.points,
+        tradingSrSummary,
+        afterHoursData,
+        analystData,
+        holdingPosition,
+        signalHorizon
+    ) {
+        computeTradeSignalReport(
+            symbol = symbol,
+            isTwMarket = effectiveIsTw,
+            quote = quote,
+            technicalPoints = technicalData?.points.orEmpty(),
+            srSummary = tradingSrSummary,
+            afterHoursData = afterHoursData,
+            analystData = analystData,
+            holdingPosition = holdingPosition,
+            horizon = signalHorizon
+        )
     }
 
     if (activeNewsArticle != null) {
@@ -282,6 +315,24 @@ fun StockDetailScreen(
                             },
                             onAddTrade = onAddTrade,
                             onOpenPortfolio = onOpenPortfolio
+                        )
+
+                        // 1.8 Buy/Sell Zone & Risk-Reward Signal Engine (方案 A：免 Key 多因子買賣點＋持股診斷)
+                        DetailTradeSignalCard(
+                            report = tradeSignalReport,
+                            isLoading = technicalData?.isLoading == true && tradeSignalReport == null,
+                            isTwMarket = effectiveIsTw,
+                            horizon = signalHorizon,
+                            onSelectHorizon = { nextHorizon ->
+                                signalHorizon = nextHorizon
+                                settingsStorage.putString("trading_signal_horizon", nextHorizon.code)
+                            },
+                            isExpanded = signalExpanded,
+                            onToggleExpanded = {
+                                val next = !signalExpanded
+                                signalExpanded = next
+                                settingsStorage.putString("trading_signal_expanded", next.toString())
+                            }
                         )
 
                         // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價，含平盤線、支撐壓力與美股盤前後/夜盤)
