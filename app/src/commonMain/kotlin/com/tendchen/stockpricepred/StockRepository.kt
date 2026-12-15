@@ -1788,7 +1788,7 @@ internal data class TwRealtimeQuote(
                             ?.firstOrNull()?.jsonObject
                     }
                 } else {
-                    val intradayStr = api.getChart(symbol, range = "1d", interval = "5m")
+                    val intradayStr = api.getChart(symbol, range = "1d", interval = "5m", includePrePost = true)
                     safeParseJson(intradayStr)?.jsonObject
                         ?.get("chart")?.jsonObject
                         ?.get("result")?.jsonArray
@@ -1855,13 +1855,6 @@ internal data class TwRealtimeQuote(
                 val chartPreviousClose = metaObj?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull
                 val regularMarketDayHigh = metaObj?.get("regularMarketDayHigh")?.jsonPrimitive?.doubleOrNull ?: intradayHighFallback
                 val regularMarketDayLow = metaObj?.get("regularMarketDayLow")?.jsonPrimitive?.doubleOrNull ?: intradayLowFallback
-                val postMarketPrice = metaObj?.get("postMarketPrice")?.jsonPrimitive?.doubleOrNull
-                val preMarketPrice = metaObj?.get("preMarketPrice")?.jsonPrimitive?.doubleOrNull
-                val fulldayPrice = metaObj?.get("fulldayPrice")?.jsonPrimitive?.doubleOrNull
-                    ?: postMarketPrice
-                    ?: preMarketPrice
-                val fulldayChange = metaObj?.get("fulldayChange")?.jsonPrimitive?.doubleOrNull
-                val fulldayChangePercent = metaObj?.get("fulldayChangePercent")?.jsonPrimitive?.doubleOrNull
 
                 val fetchedCompanyName = metaObj?.get("shortName")?.jsonPrimitive?.contentOrNull
                     ?: metaObj?.get("longName")?.jsonPrimitive?.contentOrNull
@@ -1912,19 +1905,25 @@ internal data class TwRealtimeQuote(
                     val finalDayHigh = realtimeTw?.high ?: regularMarketDayHigh
                     val finalDayLow = realtimeTw?.low ?: regularMarketDayLow
 
-                    val postMarketTime = metaObj.get("postMarketTime")?.jsonPrimitive?.longOrNull
-                        ?: metaObj.get("preMarketTime")?.jsonPrimitive?.longOrNull
-                        ?: metaObj.get("fulldayTime")?.jsonPrimitive?.longOrNull
-
                     val isTw = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
-                    val hasAfterHours = !isTw && fulldayPrice != null && fulldayPrice != regPrice
-                    val afterHoursDiff = if (hasAfterHours && fulldayPrice != null) fulldayPrice - regPrice else 0.0
-                    val afterHoursPercent = if (hasAfterHours && fulldayPrice != null && regPrice != 0.0) (afterHoursDiff / regPrice) * 100 else 0.0
-
-                    val hasDistinctNightTime = postMarketTime != null && (regularMarketTime == null || postMarketTime > regularMarketTime)
-                    val afterHoursTimeStr = if (hasAfterHours && hasDistinctNightTime && postMarketTime != null) {
-                        formatEpochMsToTime(postMarketTime * 1000)
-                    } else null
+                    val resolvedExt = if (!isTw) {
+                        val periods = parseUsTradingPeriods(metaObj)
+                        val lastPostPrice = periods.regEnd?.let { rEnd ->
+                            validPairs.lastOrNull { it.first >= rEnd }?.second
+                        }
+                        val lastBarPair = validPairs.lastOrNull()
+                        resolveUsExtendedQuote(
+                            metaObj = metaObj,
+                            regularPrice = regPrice,
+                            periods = periods,
+                            lastBarTimestampSec = lastBarPair?.first,
+                            lastBarPrice = lastBarPair?.second,
+                            lastPostBarPrice = lastPostPrice,
+                            nowEpochSec = currentEpochSeconds()
+                        )
+                    } else {
+                        null
+                    }
 
                     val historyVolumesDouble = filteredHistoryVolumes.map { it.toDouble() }
                     val backtest = when (strategy) {
@@ -1946,10 +1945,11 @@ internal data class TwRealtimeQuote(
                         percentChange = ((regPercentChange * 100).toInt() / 100.0),
                         dayHigh = finalDayHigh,
                         dayLow = finalDayLow,
-                        afterHoursPrice = if (hasAfterHours) fulldayPrice else null,
-                        afterHoursChange = if (hasAfterHours) ((afterHoursDiff * 100).toInt() / 100.0) else null,
-                        afterHoursPercentChange = if (hasAfterHours) ((afterHoursPercent * 100).toInt() / 100.0) else null,
-                        afterHoursTime = afterHoursTimeStr,
+                        afterHoursPrice = resolvedExt?.price,
+                        afterHoursChange = resolvedExt?.let { round(it.change * 100.0) / 100.0 },
+                        afterHoursPercentChange = resolvedExt?.let { round(it.percentChange * 100.0) / 100.0 },
+                        afterHoursTime = resolvedExt?.timeLabel,
+                        afterHoursLabel = resolvedExt?.session?.label,
                         lastUpdated = currentTime,
                         chartPoints = chartPoints,
                         chartTimestamps = chartTimestamps,
@@ -2285,7 +2285,8 @@ internal data class TwRealtimeQuote(
         volumes: List<Double>,
         tzOffsetSec: Long,
         typicalPrices: List<Double> = emptyList(),
-        officialAvgPrice: Double? = null
+        officialAvgPrice: Double? = null,
+        sessions: List<IntradaySession> = emptyList()
     ): List<IntradayPoint> {
         val count = minOf(timestamps.size, prices.size)
         if (count == 0) return emptyList()
@@ -2308,13 +2309,15 @@ internal data class TwRealtimeQuote(
                 cumV += vol
             }
             val vwap = if (cumV > 0.0) cumPV / cumV else sumPrice / validCount
+            val session = sessions.getOrNull(i) ?: IntradaySession.REGULAR
             points.add(
                 IntradayPoint(
                     timestampSec = ts,
                     timeLabel = formatEpochSecToHHmm(ts, tzOffsetSec),
                     price = price,
                     vwap = vwap,
-                    volume = vol
+                    volume = vol,
+                    session = session
                 )
             )
         }
@@ -2334,8 +2337,161 @@ internal data class TwRealtimeQuote(
         return points
     }
 
+    internal data class UsTradingPeriods(
+        val preStart: Long? = null,
+        val preEnd: Long? = null,
+        val regStart: Long? = null,
+        val regEnd: Long? = null,
+        val postStart: Long? = null,
+        val postEnd: Long? = null,
+        val tzOffsetSec: Long = -18000L
+    )
+
+    internal data class ResolvedUsExtendedQuote(
+        val session: UsExtendedSession,
+        val price: Double,
+        val change: Double,
+        val percentChange: Double,
+        val timeLabel: String? = null
+    )
+
+    internal fun parseUsTradingPeriods(metaObj: JsonObject?): UsTradingPeriods {
+        val tzOffsetSec = metaObj?.get("gmtoffset")?.jsonPrimitive?.longOrNull ?: -18000L
+        val ctp = metaObj?.get("currentTradingPeriod")?.jsonObject
+        val pre = ctp?.get("pre")?.jsonObject
+        val reg = ctp?.get("regular")?.jsonObject
+        val post = ctp?.get("post")?.jsonObject
+        return UsTradingPeriods(
+            preStart = pre?.get("start")?.jsonPrimitive?.longOrNull,
+            preEnd = pre?.get("end")?.jsonPrimitive?.longOrNull,
+            regStart = reg?.get("start")?.jsonPrimitive?.longOrNull,
+            regEnd = reg?.get("end")?.jsonPrimitive?.longOrNull,
+            postStart = post?.get("start")?.jsonPrimitive?.longOrNull,
+            postEnd = post?.get("end")?.jsonPrimitive?.longOrNull,
+            tzOffsetSec = tzOffsetSec
+        )
+    }
+
+    /**
+     * Checks whether [epochSec] falls in the US Blue Ocean ATS overnight window:
+     * Sun-Thu 20:00-23:59 ET or Mon-Fri 00:00-03:59 ET.
+     */
+    internal fun isUsOvernightWindow(epochSec: Long, tzOffsetSec: Long): Boolean {
+        if (epochSec <= 0L) return false
+        val localSec = epochSec + tzOffsetSec
+        val dayNum = if (localSec >= 0L) localSec / 86400L else (localSec - 86399L) / 86400L
+        // 1970-01-01 was Thursday (4); 0=Sun, 1=Mon, ..., 5=Fri, 6=Sat
+        val dow = (((dayNum + 4L) % 7L) + 7L) % 7L
+        val secOfDay = (((localSec % 86400L) + 86400L) % 86400L)
+        val hour = secOfDay / 3600L
+        return (dow in 0L..4L && hour >= 20L) || (dow in 1L..5L && hour < 4L)
+    }
+
+    internal fun resolveUsExtendedQuote(
+        metaObj: JsonObject?,
+        regularPrice: Double,
+        periods: UsTradingPeriods,
+        lastBarTimestampSec: Long? = null,
+        lastBarPrice: Double? = null,
+        lastPostBarPrice: Double? = null,
+        nowEpochSec: Long = currentEpochSeconds()
+    ): ResolvedUsExtendedQuote? {
+        if (regularPrice <= 0.0) return null
+
+        val regStart = periods.regStart
+        val regEnd = periods.regEnd
+        val preStart = periods.preStart
+        val preEnd = periods.preEnd
+        val postStart = periods.postStart
+        val postEnd = periods.postEnd
+
+        // During live Regular US session, regularMarketPrice is already live; no extended-hours badge needed
+        if (regStart != null && regEnd != null && nowEpochSec in regStart until regEnd) {
+            return null
+        }
+
+        val preMarketPrice = metaObj?.get("preMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+        val postMarketPrice = metaObj?.get("postMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+        val overnightMarketPrice = metaObj?.get("overnightMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+        val fulldayPrice = metaObj?.get("fulldayPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+
+        val preTime = metaObj?.get("preMarketTime")?.jsonPrimitive?.longOrNull
+        val postTime = metaObj?.get("postMarketTime")?.jsonPrimitive?.longOrNull
+        val overnightTime = metaObj?.get("overnightMarketTime")?.jsonPrimitive?.longOrNull
+        val fulldayTime = metaObj?.get("fulldayTime")?.jsonPrimitive?.longOrNull
+
+        val inPre = preStart != null && preEnd != null && nowEpochSec in preStart until preEnd
+        val inPost = postStart != null && postEnd != null && nowEpochSec in postStart until postEnd
+
+        val session: UsExtendedSession
+        val price: Double?
+        val timeSec: Long?
+
+        when {
+            inPre -> {
+                session = UsExtendedSession.PRE_MARKET
+                val preBarPrice = if (lastBarTimestampSec != null && lastBarTimestampSec in preStart until preEnd) {
+                    lastBarPrice?.takeIf { it > 0.0 }
+                } else {
+                    null
+                }
+                price = preMarketPrice ?: fulldayPrice ?: preBarPrice
+                timeSec = preTime ?: fulldayTime ?: lastBarTimestampSec?.takeIf { it in preStart until preEnd }
+            }
+            inPost -> {
+                session = UsExtendedSession.POST_MARKET
+                val postBarPrice = if (lastBarTimestampSec != null && lastBarTimestampSec >= postStart) {
+                    lastBarPrice?.takeIf { it > 0.0 }
+                } else {
+                    null
+                }
+                price = postMarketPrice ?: fulldayPrice ?: postBarPrice
+                timeSec = postTime ?: fulldayTime ?: lastBarTimestampSec?.takeIf { it >= postStart }
+            }
+            else -> {
+                val candidatePrice = overnightMarketPrice
+                    ?: fulldayPrice
+                    ?: postMarketPrice
+                    ?: preMarketPrice
+                    ?: lastPostBarPrice?.takeIf { it > 0.0 }
+                val movedAfterPost = candidatePrice != null &&
+                    lastPostBarPrice != null &&
+                    abs(candidatePrice - lastPostBarPrice) > 0.005
+                val isOvernight = overnightMarketPrice != null ||
+                    movedAfterPost ||
+                    (fulldayPrice != null && isUsOvernightWindow(nowEpochSec, periods.tzOffsetSec))
+
+                session = if (isOvernight) UsExtendedSession.OVERNIGHT else UsExtendedSession.POST_MARKET
+                price = candidatePrice
+                timeSec = when (session) {
+                    UsExtendedSession.OVERNIGHT -> overnightTime ?: fulldayTime
+                    UsExtendedSession.POST_MARKET -> postTime ?: fulldayTime ?: lastBarTimestampSec?.takeIf { regEnd != null && it >= regEnd }
+                    UsExtendedSession.PRE_MARKET -> preTime
+                }
+            }
+        }
+
+        if (price == null || price <= 0.0) return null
+        val diff = price - regularPrice
+        val hasDistinctPrice = abs(diff) > 0.0001
+        val hasActivePrePostBar = (inPre && lastBarTimestampSec != null && lastBarTimestampSec >= preStart) ||
+            (inPost && lastBarTimestampSec != null && lastBarTimestampSec >= postStart)
+        if (!hasDistinctPrice && !hasActivePrePostBar) return null
+
+        val pct = (diff / regularPrice) * 100.0
+        val timeLabel = timeSec?.takeIf { it > 0L }?.let { formatEpochSecToHHmm(it, periods.tzOffsetSec) }
+        return ResolvedUsExtendedQuote(
+            session = session,
+            price = price,
+            change = diff,
+            percentChange = pct,
+            timeLabel = timeLabel
+        )
+    }
+
     internal data class ParsedIntradayChart(
         val referencePrice: Double? = null,
+        val regularClosePrice: Double? = null,
         val openPrice: Double? = null,
         val dayHigh: Double? = null,
         val dayLow: Double? = null,
@@ -2345,13 +2501,16 @@ internal data class TwRealtimeQuote(
         val prices: List<Double> = emptyList(),
         val typicalPrices: List<Double> = emptyList(),
         val volumes: List<Double> = emptyList(),
-        val recentTrades: List<TradeTick> = emptyList()
+        val sessions: List<IntradaySession> = emptyList(),
+        val recentTrades: List<TradeTick> = emptyList(),
+        val extendedQuote: ResolvedUsExtendedQuote? = null
     )
 
     internal fun parseIntradayChart(
         jsonStr: String,
         isTwMarket: Boolean,
-        tradesLimit: Int = 10
+        tradesLimit: Int = 10,
+        nowEpochSec: Long = currentEpochSeconds()
     ): ParsedIntradayChart {
         val twChart = parseTwRealtimeChartPayload(jsonStr)
         val volumeAlreadyInLots = twChart != null
@@ -2363,10 +2522,12 @@ internal data class TwRealtimeQuote(
         val metaObj = result["meta"]?.jsonObject
         val referencePrice = metaObj?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
             ?: metaObj?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+        val regularMarketPrice = metaObj?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+        val usPeriods = if (!isTwMarket) parseUsTradingPeriods(metaObj) else null
         val tzOffsetSec = if (isTwMarket) {
             28800L
         } else {
-            metaObj?.get("gmtoffset")?.jsonPrimitive?.longOrNull ?: -14400L
+            usPeriods?.tzOffsetSec ?: -18000L
         }
         val metaDayHigh = metaObj?.get("regularMarketDayHigh")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
         val metaDayLow = metaObj?.get("regularMarketDayLow")?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
@@ -2385,18 +2546,40 @@ internal data class TwRealtimeQuote(
         val priceList = ArrayList<Double>(count)
         val typicalList = ArrayList<Double>(count)
         val volList = ArrayList<Double>(count)
+        val sessionList = ArrayList<IntradaySession>(count)
 
-        var firstOpen: Double? = null
+        var firstAnyOpen: Double? = null
+        var firstRegularOpen: Double? = null
         var seriesHigh: Double? = null
         var seriesLow: Double? = null
+        var lastPostPrice: Double? = null
+
+        val regStart = usPeriods?.regStart
+        val regEnd = usPeriods?.regEnd
 
         for (i in 0 until count) {
             val ts = timestampsArr[i].jsonPrimitive.longOrNull ?: continue
             val close = closeArr[i].jsonPrimitive.doubleOrNull ?: continue
             if (close <= 0.0) continue
 
+            val session = if (isTwMarket || regStart == null || regEnd == null) {
+                IntradaySession.REGULAR
+            } else {
+                when {
+                    ts < regStart -> IntradaySession.PRE_MARKET
+                    ts >= regEnd -> IntradaySession.POST_MARKET
+                    else -> IntradaySession.REGULAR
+                }
+            }
+
             val barOpen = openArr.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
-            if (firstOpen == null) firstOpen = barOpen ?: close
+            if (firstAnyOpen == null) firstAnyOpen = barOpen ?: close
+            if (firstRegularOpen == null && session == IntradaySession.REGULAR) {
+                firstRegularOpen = barOpen ?: close
+            }
+            if (session == IntradaySession.POST_MARKET) {
+                lastPostPrice = close
+            }
 
             val barHigh = highArr.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 } ?: close
             val barLow = lowArr.getOrNull(i)?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 } ?: close
@@ -2424,6 +2607,7 @@ internal data class TwRealtimeQuote(
             priceList.add(close)
             typicalList.add(typical)
             volList.add(normalizedVol)
+            sessionList.add(session)
         }
 
         val (_, recentTrades) = parseYahooIntradayTrades(jsonStr, isTwMarket = isTwMarket, limit = tradesLimit)
@@ -2438,9 +2622,24 @@ internal data class TwRealtimeQuote(
             volList.sum().roundToLong().takeIf { it > 0L }
         }
 
+        val extendedQuote = if (!isTwMarket && usPeriods != null && regularMarketPrice != null) {
+            resolveUsExtendedQuote(
+                metaObj = metaObj,
+                regularPrice = regularMarketPrice,
+                periods = usPeriods,
+                lastBarTimestampSec = tsList.lastOrNull(),
+                lastBarPrice = priceList.lastOrNull(),
+                lastPostBarPrice = lastPostPrice,
+                nowEpochSec = nowEpochSec
+            )
+        } else {
+            null
+        }
+
         return ParsedIntradayChart(
             referencePrice = referencePrice,
-            openPrice = firstOpen,
+            regularClosePrice = regularMarketPrice,
+            openPrice = firstRegularOpen ?: firstAnyOpen,
             dayHigh = metaDayHigh ?: seriesHigh,
             dayLow = metaDayLow ?: seriesLow,
             totalVolume = totalVolume,
@@ -2449,7 +2648,9 @@ internal data class TwRealtimeQuote(
             prices = priceList,
             typicalPrices = typicalList,
             volumes = volList,
-            recentTrades = recentTrades
+            sessions = sessionList,
+            recentTrades = recentTrades,
+            extendedQuote = extendedQuote
         )
     }
 
@@ -2470,6 +2671,10 @@ internal data class TwRealtimeQuote(
         var cachedTwExtra: TwQuoteExtra? = null
         var cachedIntradayChart = ParsedIntradayChart()
         var cachedReferencePrice: Double? = null
+        var overnightTrackHigh: Double? = null
+        var overnightTrackLow: Double? = null
+        var overnightTrackCount = 0
+        var lastTrackedOvernightPrice: Double? = null
         var pollIndex = 0
 
         while (true) {
@@ -2698,7 +2903,7 @@ internal data class TwRealtimeQuote(
                         )
                     )
                 } else {
-                    val intradayStr = api.getChart(symbol, range = "1d", interval = "1m")
+                    val intradayStr = api.getChart(symbol, range = "1d", interval = "1m", includePrePost = true)
                     val parsedChart = parseIntradayChart(intradayStr, isTwMarket = false, tradesLimit = 10)
                     if (parsedChart.referencePrice != null) {
                         cachedReferencePrice = parsedChart.referencePrice
@@ -2709,12 +2914,23 @@ internal data class TwRealtimeQuote(
                     if (parsedChart.timestamps.isNotEmpty()) {
                         cachedIntradayChart = parsedChart
                     }
+                    val ext = parsedChart.extendedQuote ?: cachedIntradayChart.extendedQuote
+                    if (ext?.session == UsExtendedSession.OVERNIGHT && ext.price > 0.0) {
+                        if (lastTrackedOvernightPrice == null || abs(ext.price - lastTrackedOvernightPrice!!) > 0.0001) {
+                            lastTrackedOvernightPrice = ext.price
+                            overnightTrackHigh = overnightTrackHigh?.let { maxOf(it, ext.price) } ?: ext.price
+                            overnightTrackLow = overnightTrackLow?.let { minOf(it, ext.price) } ?: ext.price
+                            overnightTrackCount++
+                        }
+                    }
+
                     val intradayPoints = buildIntradayPointsWithVwap(
                         timestamps = cachedIntradayChart.timestamps,
                         prices = cachedIntradayChart.prices,
                         volumes = cachedIntradayChart.volumes,
                         tzOffsetSec = cachedIntradayChart.tzOffsetSec,
-                        typicalPrices = cachedIntradayChart.typicalPrices
+                        typicalPrices = cachedIntradayChart.typicalPrices,
+                        sessions = cachedIntradayChart.sessions
                     )
                     val effectiveHigh = cachedIntradayChart.dayHigh ?: intradayPoints.maxOfOrNull { it.price }
                     val effectiveLow = cachedIntradayChart.dayLow ?: intradayPoints.minOfOrNull { it.price }
@@ -2735,6 +2951,15 @@ internal data class TwRealtimeQuote(
                             intradayPoints = intradayPoints,
                             recentTrades = cachedYahooTrades,
                             orderBook = null,
+                            extendedSessionLabel = ext?.session?.label,
+                            extendedPrice = ext?.price,
+                            extendedChange = ext?.change,
+                            extendedPercentChange = ext?.percentChange,
+                            extendedTime = ext?.timeLabel,
+                            regularClosePrice = cachedIntradayChart.regularClosePrice,
+                            overnightTrackHigh = overnightTrackHigh,
+                            overnightTrackLow = overnightTrackLow,
+                            overnightTrackCount = overnightTrackCount,
                             lastUpdated = cachedYahooTrades.firstOrNull()?.time.orEmpty(),
                             isLoading = false,
                             errorMessage = if (cachedYahooTrades.isEmpty()) "目前無法取得成交資料" else null

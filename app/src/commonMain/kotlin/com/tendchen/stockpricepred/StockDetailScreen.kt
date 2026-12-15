@@ -69,6 +69,9 @@ fun StockDetailScreen(
             )
         )
     }
+    var showUsExtended by remember {
+        mutableStateOf(settingsStorage.getString("trading_us_intraday_extended", "true") != "false")
+    }
     var intradayChartExpanded by remember { mutableStateOf(true) }
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
@@ -254,7 +257,11 @@ fun StockDetailScreen(
                             )
                         }
 
-                        // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價，含平盤線與最近支撐／壓力線)
+                        // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價，含平盤線、支撐壓力與美股盤前後/夜盤)
+                        val effectiveExtLabel = detail?.extendedSessionLabel ?: quote?.afterHoursLabel
+                        val effectiveExtPrice = detail?.extendedPrice ?: quote?.afterHoursPrice
+                        val effectiveExtChange = detail?.extendedChange ?: quote?.afterHoursChange
+                        val effectiveExtPct = detail?.extendedPercentChange ?: quote?.afterHoursPercentChange
                         IntradayPriceVwapChartCard(
                             symbol = symbol,
                             points = detail?.intradayPoints.orEmpty(),
@@ -269,6 +276,18 @@ fun StockDetailScreen(
                                 intradaySrMode = mode
                                 settingsStorage.putString("trading_intraday_sr_mode", mode.code)
                             },
+                            showUsExtended = showUsExtended,
+                            onSelectShowUsExtended = { ext ->
+                                showUsExtended = ext
+                                settingsStorage.putString("trading_us_intraday_extended", ext.toString())
+                            },
+                            extendedSessionLabel = effectiveExtLabel,
+                            extendedPrice = effectiveExtPrice,
+                            extendedChange = effectiveExtChange,
+                            extendedPercentChange = effectiveExtPct,
+                            overnightTrackHigh = detail?.overnightTrackHigh,
+                            overnightTrackLow = detail?.overnightTrackLow,
+                            overnightTrackCount = detail?.overnightTrackCount ?: 0,
                             isTwMarket = effectiveIsTw,
                             isLoading = detail?.isLoading == true,
                             isExpanded = intradayChartExpanded,
@@ -433,6 +452,61 @@ private fun PriceSummaryCard(
                         maxLines = 1,
                         softWrap = false
                     )
+                    if (!isTwMarket) {
+                        val extPrice = detail?.extendedPrice ?: quote.afterHoursPrice
+                        val extChange = detail?.extendedChange ?: quote.afterHoursChange
+                        val extPct = detail?.extendedPercentChange ?: quote.afterHoursPercentChange
+                        val extLabel = detail?.extendedSessionLabel ?: quote.afterHoursLabel ?: "盤後"
+                        if (extPrice != null && extPrice > 0.0 && extChange != null && extPct != null) {
+                            val isExtFlat = abs(extChange) < 0.005
+                            val extColor = if (isExtFlat) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                trendColor(extChange >= 0.0, isTwMarket = false)
+                            }
+                            val extSign = if (extChange > 0.0001) "+" else ""
+                            Row(
+                                modifier = Modifier.padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (extLabel == "夜盤") {
+                                        Color(0xFF7E57C2).copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    }
+                                ) {
+                                    Text(
+                                        text = extLabel,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (extLabel == "夜盤") Color(0xFF673AB7) else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                Text(
+                                    text = "$${formatPriceText(extPrice)}",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = extColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = "$extSign${formatPriceText(extChange)} ($extSign${formatPriceText(extPct)}%)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = extColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Column(

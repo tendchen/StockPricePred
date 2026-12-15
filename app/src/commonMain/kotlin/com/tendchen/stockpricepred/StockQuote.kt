@@ -7,6 +7,12 @@ enum class BacktestConfidence {
     HIGH
 }
 
+enum class UsExtendedSession(val label: String) {
+    PRE_MARKET("盤前"),
+    POST_MARKET("盤後"),
+    OVERNIGHT("夜盤")
+}
+
 data class StockQuote(
     val currentPrice: Double,
     val change: Double,
@@ -29,7 +35,8 @@ data class StockQuote(
     val backtestSampleCount: Int = 0,
     val backtestPayoffRatio: Float? = null,
     val backtestMaxDrawdown: Float? = null,
-    val backtestConfidence: BacktestConfidence = BacktestConfidence.NONE
+    val backtestConfidence: BacktestConfidence = BacktestConfidence.NONE,
+    val afterHoursLabel: String? = null
 )
 
 enum class TaiexDisplayMode(val code: Int, val shortLabel: String) {

@@ -37,6 +37,12 @@ private val VwapLineColor = Color(0xFFFB8C00)
 private val NeutralPriceLineColor = Color(0xFF1976D2)
 private val IntradaySupportLineColor = Color(0xFF00897B)
 private val IntradayResistanceLineColor = Color(0xFFD84315)
+private val OvernightLineColor = Color(0xFF7E57C2)
+private val PreMarketShadeColor = Color(0xFF5C6BC0).copy(alpha = 0.07f)
+private val PostMarketShadeColor = Color(0xFF7E57C2).copy(alpha = 0.08f)
+
+private const val US_EXTENDED_PRE_END_FRAC = 330f / 960f   // 09:30 on 04:00..20:00
+private const val US_EXTENDED_POST_START_FRAC = 720f / 960f // 16:00 on 04:00..20:00
 
 internal const val INTRADAY_SR_NEAR_THRESHOLD_PCT = 5.0
 
@@ -116,28 +122,83 @@ internal fun IntradayPriceVwapChartCard(
     nearestResistance: NearestSrLevel? = null,
     srDisplayMode: IntradaySrDisplayMode = IntradaySrDisplayMode.NEAR,
     onSelectSrDisplayMode: (IntradaySrDisplayMode) -> Unit = {},
+    showUsExtended: Boolean = true,
+    onSelectShowUsExtended: (Boolean) -> Unit = {},
+    extendedSessionLabel: String? = null,
+    extendedPrice: Double? = null,
+    extendedChange: Double? = null,
+    extendedPercentChange: Double? = null,
+    overnightTrackHigh: Double? = null,
+    overnightTrackLow: Double? = null,
+    overnightTrackCount: Int = 0,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
     onToggleExpanded: () -> Unit
 ) {
-    val syncedPoints = remember(points, currentPrice, officialAvgPrice, liveTimeLabel, isTwMarket) {
-        syncIntradayPointsWithLiveQuote(
-            points = points,
-            livePrice = currentPrice,
-            officialAvgPrice = officialAvgPrice,
-            liveTimeLabel = liveTimeLabel,
-            isTwMarket = isTwMarket
-        )
+    val preparedPoints = remember(
+        points,
+        currentPrice,
+        officialAvgPrice,
+        liveTimeLabel,
+        isTwMarket,
+        showUsExtended
+    ) {
+        if (isTwMarket) {
+            syncIntradayPointsWithLiveQuote(
+                points = points,
+                livePrice = currentPrice,
+                officialAvgPrice = officialAvgPrice,
+                liveTimeLabel = liveTimeLabel,
+                isTwMarket = true
+            )
+        } else if (!showUsExtended) {
+            val regularOnly = points.filter { it.session == IntradaySession.REGULAR }
+            val recomputed = recomputeIntradayVwap(regularOnly)
+            syncIntradayPointsWithLiveQuote(
+                points = recomputed,
+                livePrice = currentPrice,
+                officialAvgPrice = null,
+                liveTimeLabel = liveTimeLabel,
+                isTwMarket = false
+            )
+        } else {
+            val hasNonRegular = points.any { it.session != IntradaySession.REGULAR }
+            if (hasNonRegular) {
+                points
+            } else {
+                syncIntradayPointsWithLiveQuote(
+                    points = points,
+                    livePrice = currentPrice,
+                    officialAvgPrice = officialAvgPrice,
+                    liveTimeLabel = liveTimeLabel,
+                    isTwMarket = false
+                )
+            }
+        }
+    }
+    val hasUsPreOrPostPoints = remember(points, isTwMarket) {
+        !isTwMarket && points.any { it.session != IntradaySession.REGULAR }
     }
     IntradayPriceVwapChartCardBody(
         symbol = symbol,
-        points = syncedPoints,
+        points = preparedPoints,
+        hasAnyRawPoints = points.isNotEmpty(),
+        hasUsPreOrPostPoints = hasUsPreOrPostPoints,
         referencePrice = referencePrice,
         nearestSupport = nearestSupport,
         nearestResistance = nearestResistance,
         srDisplayMode = srDisplayMode,
         onSelectSrDisplayMode = onSelectSrDisplayMode,
+        showUsExtended = showUsExtended,
+        onSelectShowUsExtended = onSelectShowUsExtended,
+        extendedSessionLabel = extendedSessionLabel,
+        extendedPrice = extendedPrice,
+        extendedChange = extendedChange,
+        extendedPercentChange = extendedPercentChange,
+        overnightTrackHigh = overnightTrackHigh,
+        overnightTrackLow = overnightTrackLow,
+        overnightTrackCount = overnightTrackCount,
         isTwMarket = isTwMarket,
         isLoading = isLoading,
         isExpanded = isExpanded,
@@ -149,17 +210,28 @@ internal fun IntradayPriceVwapChartCard(
 private fun IntradayPriceVwapChartCardBody(
     symbol: String,
     points: List<IntradayPoint>,
+    hasAnyRawPoints: Boolean,
+    hasUsPreOrPostPoints: Boolean,
     referencePrice: Double?,
     nearestSupport: NearestSrLevel?,
     nearestResistance: NearestSrLevel?,
     srDisplayMode: IntradaySrDisplayMode,
     onSelectSrDisplayMode: (IntradaySrDisplayMode) -> Unit,
+    showUsExtended: Boolean,
+    onSelectShowUsExtended: (Boolean) -> Unit,
+    extendedSessionLabel: String?,
+    extendedPrice: Double?,
+    extendedChange: Double?,
+    extendedPercentChange: Double?,
+    overnightTrackHigh: Double?,
+    overnightTrackLow: Double?,
+    overnightTrackCount: Int,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
     onToggleExpanded: () -> Unit
 ) {
-    var selectedIndex by remember(symbol) { mutableStateOf<Int?>(null) }
+    var selectedIndex by remember(symbol, showUsExtended) { mutableStateOf<Int?>(null) }
     var chartWidthPx by remember { mutableStateOf(1f) }
 
     // Keep selectedIndex in bounds when new points arrive
@@ -183,7 +255,7 @@ private fun IntradayPriceVwapChartCardBody(
         ) {
             val subtitle = when {
                 !isExpanded -> "點擊展開"
-                points.isNotEmpty() -> "收折"
+                points.isNotEmpty() || hasAnyRawPoints -> "收折"
                 else -> "今日分時"
             }
             CollapsibleSectionHeader(
@@ -198,7 +270,128 @@ private fun IntradayPriceVwapChartCardBody(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (isLoading && points.isEmpty()) {
+                    if (!isTwMarket && (hasAnyRawPoints || extendedPrice != null)) {
+                        // US Trading Session Mode Toggle: 盤中 / 含盤前後
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "美股時段",
+                                fontSize = 11.5.sp,
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                    .padding(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                listOf(false to "盤中", true to "含盤前後").forEach { (extOption, label) ->
+                                    val selected = showUsExtended == extOption
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                            )
+                                            .clickable { onSelectShowUsExtended(extOption) }
+                                            .padding(horizontal = 10.dp, vertical = 2.5.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live Overnight Strip (when US market is currently in Overnight 20:00-04:00 ET)
+                    if (!isTwMarket &&
+                        extendedSessionLabel == UsExtendedSession.OVERNIGHT.label &&
+                        extendedPrice != null && extendedPrice > 0.0 &&
+                        extendedChange != null && extendedPercentChange != null
+                    ) {
+                        val isOvernightUp = extendedChange >= 0.0
+                        val isOvernightFlat = abs(extendedChange) < 0.005
+                        val overnightColor = if (isOvernightFlat) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else if (isOvernightUp) {
+                            Color(0xFF4CAF50)
+                        } else {
+                            Color(0xFFF44336)
+                        }
+                        val ovSign = if (extendedChange > 0.0001) "+" else ""
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(OvernightLineColor.copy(alpha = 0.10f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "夜盤即時",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = OvernightLineColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = "$${formatPriceText(extendedPrice)}",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = overnightColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = "$ovSign${formatPriceText(extendedChange)} ($ovSign${formatPriceText(extendedPercentChange)}%)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = overnightColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            val trackText = if (overnightTrackCount >= 2 && overnightTrackHigh != null && overnightTrackLow != null) {
+                                "區間 ${formatPriceText(overnightTrackLow)}~${formatPriceText(overnightTrackHigh)}"
+                            } else {
+                                "較收盤"
+                            }
+                            Text(
+                                text = trackText,
+                                fontSize = 10.5.sp,
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    if (isLoading && points.isEmpty() && !hasAnyRawPoints) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -208,11 +401,31 @@ private fun IntradayPriceVwapChartCardBody(
                             CircularProgressIndicator(modifier = Modifier.size(28.dp))
                         }
                     } else if (points.isEmpty()) {
-                        Text(
-                            text = "目前尚無今日分時走勢資料",
-                            fontSize = 13.sp,
-                            color = Color.Gray
-                        )
+                        if (!isTwMarket && !showUsExtended && hasAnyRawPoints) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "美股尚未開盤（09:30 ET），目前僅有盤前走勢",
+                                    fontSize = 12.5.sp,
+                                    color = Color.Gray,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { onSelectShowUsExtended(true) }) {
+                                    Text("切換含盤前後", fontSize = 12.sp)
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "目前尚無今日分時走勢資料",
+                                fontSize = 13.sp,
+                                color = Color.Gray
+                            )
+                        }
                     } else {
                         val activeIdx = selectedIndex?.coerceIn(0, points.lastIndex) ?: points.lastIndex
                         val activePoint = points[activeIdx]
@@ -229,6 +442,16 @@ private fun IntradayPriceVwapChartCardBody(
                         val nearResistanceLevel = filteredSr.resistance
                         val shortSupport = nearSupportLevel?.zone?.center
                         val shortResistance = nearResistanceLevel?.zone?.center
+                        val overnightLinePrice = if (!isTwMarket &&
+                            showUsExtended &&
+                            extendedSessionLabel == UsExtendedSession.OVERNIGHT.label &&
+                            extendedPrice != null && extendedPrice > 0.0 &&
+                            (anchorPrice <= 0.0 || abs((extendedPrice - anchorPrice) / anchorPrice) * 100.0 <= 8.0)
+                        ) {
+                            extendedPrice
+                        } else {
+                            null
+                        }
 
                         // Support/Resistance line display mode selector (關 / 近距 ±5% / 全顯)
                         val farHintText = when {
@@ -315,11 +538,17 @@ private fun IntradayPriceVwapChartCardBody(
                             else -> MaterialTheme.colorScheme.onSurface
                         }
 
-                        // Compute X-axis fractions (session-mapped when points fit standard TW/US hours)
-                        val xFractions = remember(points, isTwMarket) {
-                            computeIntradayXFractions(points, isTwMarket)
+                        // Compute X-axis fractions (session-mapped for TW, US Regular, or US Extended 04:00-20:00)
+                        val useUsExtendedAxis = !isTwMarket && showUsExtended && hasUsPreOrPostPoints
+                        val xFractions = remember(points, isTwMarket, useUsExtendedAxis) {
+                            computeIntradayXFractions(
+                                points = points,
+                                isTwMarket = isTwMarket,
+                                extendedUs = useUsExtendedAxis
+                            )
                         }
                         val isSessionMapped = xFractions.isSessionMapped
+                        val isUsExtendedMapped = xFractions.isUsExtendedMapped
                         val fractions = xFractions.fractions
 
                         // Interactive Header & Legend Row
@@ -340,11 +569,16 @@ private fun IntradayPriceVwapChartCardBody(
                                         MaterialTheme.colorScheme.surfaceVariant
                                     }
                                 ) {
+                                    val sessionTagPrefix = if (!isTwMarket && showUsExtended) {
+                                        "${activePoint.session.label} "
+                                    } else {
+                                        ""
+                                    }
                                     Text(
                                         text = if (selectedIndex != null) {
-                                            activePoint.timeLabel
+                                            "$sessionTagPrefix${activePoint.timeLabel}"
                                         } else {
-                                            "最新 ${activePoint.timeLabel}"
+                                            "最新 $sessionTagPrefix${activePoint.timeLabel}"
                                         },
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -381,6 +615,9 @@ private fun IntradayPriceVwapChartCardBody(
                                 IntradayLegendItem(color = VwapLineColor, label = "均價")
                                 if (ref != null) {
                                     IntradayLegendItem(color = Color.Gray, label = "平盤")
+                                }
+                                if (overnightLinePrice != null) {
+                                    IntradayLegendItem(color = OvernightLineColor, label = "夜盤")
                                 }
                                 if (nearResistanceLevel != null) {
                                     IntradayLegendItem(
@@ -475,6 +712,10 @@ private fun IntradayPriceVwapChartCardBody(
                             minVal = min(minVal, shortResistance)
                             maxVal = max(maxVal, shortResistance)
                         }
+                        if (overnightLinePrice != null) {
+                            minVal = min(minVal, overnightLinePrice)
+                            maxVal = max(maxVal, overnightLinePrice)
+                        }
                         val rawSpan = maxVal - minVal
                         val pad = if (rawSpan > 0.0001) rawSpan * 0.08 else max(maxVal * 0.005, 0.5)
                         val yMin = minVal - pad
@@ -542,6 +783,37 @@ private fun IntradayPriceVwapChartCardBody(
                                         return topPad + plotH * (1f - norm)
                                     }
 
+                                    // Shaded Pre-market (04:00-09:30) and Post-market (16:00-20:00) zones for US Extended mode
+                                    if (isUsExtendedMapped) {
+                                        val preEndX = US_EXTENDED_PRE_END_FRAC * w
+                                        val postStartX = US_EXTENDED_POST_START_FRAC * w
+                                        drawRect(
+                                            color = PreMarketShadeColor,
+                                            topLeft = Offset(0f, 0f),
+                                            size = Size(preEndX, h)
+                                        )
+                                        drawRect(
+                                            color = PostMarketShadeColor,
+                                            topLeft = Offset(postStartX, 0f),
+                                            size = Size((w - postStartX).coerceAtLeast(0f), h)
+                                        )
+                                        val dividerEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                                        drawLine(
+                                            color = gridColor.copy(alpha = 0.75f),
+                                            start = Offset(preEndX, 0f),
+                                            end = Offset(preEndX, h),
+                                            strokeWidth = 1.dp.toPx(),
+                                            pathEffect = dividerEffect
+                                        )
+                                        drawLine(
+                                            color = gridColor.copy(alpha = 0.75f),
+                                            start = Offset(postStartX, 0f),
+                                            end = Offset(postStartX, h),
+                                            strokeWidth = 1.dp.toPx(),
+                                            pathEffect = dividerEffect
+                                        )
+                                    }
+
                                     // Horizontal subtle grid lines (top, mid, bottom)
                                     listOf(0f, 0.5f, 1f).forEach { ratio ->
                                         val gy = topPad + plotH * ratio
@@ -562,6 +834,18 @@ private fun IntradayPriceVwapChartCardBody(
                                             end = Offset(w, refY),
                                             strokeWidth = 1.2.dp.toPx(),
                                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                                        )
+                                    }
+
+                                    // Overnight live price reference line (when US overnight is active)
+                                    if (overnightLinePrice != null) {
+                                        val ovY = mapY(overnightLinePrice)
+                                        drawLine(
+                                            color = OvernightLineColor.copy(alpha = 0.85f),
+                                            start = Offset(0f, ovY),
+                                            end = Offset(w, ovY),
+                                            strokeWidth = 1.2.dp.toPx(),
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
                                         )
                                     }
 
@@ -698,48 +982,63 @@ private fun IntradayPriceVwapChartCardBody(
                                     softWrap = false
                                 )
 
-                                // Right-edge inline labels for short-term Resistance & Support lines
+                                // Right-edge inline labels for Resistance, Support, and Overnight lines
                                 fun labelTopDpFor(price: Double): Float {
                                     val norm = ((price - yMin) / ySpan).toFloat().coerceIn(0f, 1f)
                                     val centerDp = 8f + 154f * (1f - norm)
                                     return (centerDp - 8f).coerceIn(0f, 152f)
                                 }
-                                var resTopDp = shortResistance?.let { labelTopDpFor(it) }
-                                var supTopDp = shortSupport?.let { labelTopDpFor(it) }
-                                if (resTopDp != null && supTopDp != null && (supTopDp - resTopDp) < 18f) {
-                                    val mid = (resTopDp + supTopDp) / 2f
-                                    resTopDp = (mid - 9f).coerceIn(0f, 134f)
-                                    supTopDp = (resTopDp + 18f).coerceAtMost(152f)
-                                }
-                                if (nearResistanceLevel != null && resTopDp != null) {
-                                    Text(
-                                        text = "壓(${nearResistanceLevel.shortTag}) ${formatPriceText(nearResistanceLevel.zone.center)}",
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = IntradayResistanceLineColor,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .offset(y = resTopDp.dp)
-                                            .background(
-                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
-                                                RoundedCornerShape(3.dp)
+                                data class RightEdgeTag(
+                                    val text: String,
+                                    val color: Color,
+                                    var topDp: Float
+                                )
+                                val rightTags = buildList {
+                                    if (nearResistanceLevel != null && shortResistance != null) {
+                                        add(
+                                            RightEdgeTag(
+                                                text = "壓(${nearResistanceLevel.shortTag}) ${formatPriceText(shortResistance)}",
+                                                color = IntradayResistanceLineColor,
+                                                topDp = labelTopDpFor(shortResistance)
                                             )
-                                            .padding(horizontal = 3.dp, vertical = 0.5.dp),
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                                        )
+                                    }
+                                    if (overnightLinePrice != null) {
+                                        add(
+                                            RightEdgeTag(
+                                                text = "夜盤 ${formatPriceText(overnightLinePrice)}",
+                                                color = OvernightLineColor,
+                                                topDp = labelTopDpFor(overnightLinePrice)
+                                            )
+                                        )
+                                    }
+                                    if (nearSupportLevel != null && shortSupport != null) {
+                                        add(
+                                            RightEdgeTag(
+                                                text = "支(${nearSupportLevel.shortTag}) ${formatPriceText(shortSupport)}",
+                                                color = IntradaySupportLineColor,
+                                                topDp = labelTopDpFor(shortSupport)
+                                            )
+                                        )
+                                    }
+                                }.sortedBy { it.topDp }
+                                for (i in 1 until rightTags.size) {
+                                    val minTop = rightTags[i - 1].topDp + 17f
+                                    if (rightTags[i].topDp < minTop) {
+                                        rightTags[i].topDp = minTop.coerceAtMost(152f)
+                                    }
                                 }
-                                if (nearSupportLevel != null && supTopDp != null) {
+                                rightTags.forEach { tag ->
                                     Text(
-                                        text = "支(${nearSupportLevel.shortTag}) ${formatPriceText(nearSupportLevel.zone.center)}",
+                                        text = tag.text,
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = IntradaySupportLineColor,
+                                        color = tag.color,
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .offset(y = supTopDp.dp)
+                                            .offset(y = tag.topDp.dp)
                                             .background(
-                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
                                                 RoundedCornerShape(3.dp)
                                             )
                                             .padding(horizontal = 3.dp, vertical = 0.5.dp),
@@ -763,14 +1062,25 @@ private fun IntradayPriceVwapChartCardBody(
                                     val topPad = 12.dp.toPx()
                                     val plotH = (h - topPad).coerceAtLeast(1f)
 
+                                    if (isUsExtendedMapped) {
+                                        val preEndX = US_EXTENDED_PRE_END_FRAC * w
+                                        val postStartX = US_EXTENDED_POST_START_FRAC * w
+                                        drawRect(color = PreMarketShadeColor, topLeft = Offset(0f, 0f), size = Size(preEndX, h))
+                                        drawRect(color = PostMarketShadeColor, topLeft = Offset(postStartX, 0f), size = Size((w - postStartX).coerceAtLeast(0f), h))
+                                    }
+
                                     // Compute bar width proportional to density
                                     val barSlot = if (isSessionMapped) {
-                                        val expectedBars = if (isTwMarket) 270f else 390f
-                                        (w / expectedBars).coerceAtLeast(1.4.dp.toPx())
+                                        val expectedBars = when {
+                                            isTwMarket -> 270f
+                                            isUsExtendedMapped -> 960f
+                                            else -> 390f
+                                        }
+                                        (w / expectedBars).coerceAtLeast(1.2.dp.toPx())
                                     } else {
                                         (w / points.size.coerceAtLeast(1)).coerceIn(1.5.dp.toPx(), 10.dp.toPx())
                                     }
-                                    val barW = (barSlot * 0.72f).coerceIn(1.2.dp.toPx(), 8.dp.toPx())
+                                    val barW = (barSlot * 0.72f).coerceIn(1.0.dp.toPx(), 8.dp.toPx())
 
                                     points.forEachIndexed { idx, pt ->
                                         val vol = pt.volume
@@ -821,29 +1131,76 @@ private fun IntradayPriceVwapChartCardBody(
                             }
 
                             // X-Axis Time Labels
-                            val (leftTime, midTime, rightTime) = when {
-                                isSessionMapped && isTwMarket -> Triple("09:00", "11:15", "13:30")
-                                isSessionMapped && !isTwMarket -> Triple("09:30", "12:45", "16:00")
-                                else -> Triple(
-                                    points.first().timeLabel,
-                                    if (points.size >= 3) points[points.size / 2].timeLabel else "",
-                                    points.last().timeLabel
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(text = leftTime, fontSize = 11.sp, color = Color.Gray, maxLines = 1, softWrap = false)
-                                if (midTime.isNotEmpty()) {
-                                    Text(text = midTime, fontSize = 11.sp, color = Color.Gray, maxLines = 1, softWrap = false)
+                            if (isUsExtendedMapped) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "盤前 04:00",
+                                        fontSize = 10.5.sp,
+                                        color = Color(0xFF5C6BC0),
+                                        modifier = Modifier.weight(0.344f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Text(
+                                        text = "盤中 09:30",
+                                        fontSize = 10.5.sp,
+                                        color = Color.Gray,
+                                        modifier = Modifier.weight(0.406f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Row(
+                                        modifier = Modifier.weight(0.25f),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "16:00",
+                                            fontSize = 10.5.sp,
+                                            color = OvernightLineColor,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = "20:00",
+                                            fontSize = 10.5.sp,
+                                            color = OvernightLineColor,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
-                                Text(text = rightTime, fontSize = 11.sp, color = Color.Gray, maxLines = 1, softWrap = false)
+                            } else {
+                                val (leftTime, midTime, rightTime) = when {
+                                    isSessionMapped && isTwMarket -> Triple("09:00", "11:15", "13:30")
+                                    isSessionMapped && !isTwMarket -> Triple("09:30", "12:45", "16:00")
+                                    else -> Triple(
+                                        points.first().timeLabel,
+                                        if (points.size >= 3) points[points.size / 2].timeLabel else "",
+                                        points.last().timeLabel
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(text = leftTime, fontSize = 11.sp, color = Color.Gray, maxLines = 1, softWrap = false)
+                                    if (midTime.isNotEmpty()) {
+                                        Text(text = midTime, fontSize = 11.sp, color = Color.Gray, maxLines = 1, softWrap = false)
+                                    }
+                                    Text(text = rightTime, fontSize = 11.sp, color = Color.Gray, maxLines = 1, softWrap = false)
+                                }
                             }
                         }
 
                         Text(
-                            text = "提示：點擊或左右滑動圖表可查看各分鐘股價、均價與成交量",
+                            text = if (!isTwMarket && isUsExtendedMapped) {
+                                "提示：美東時間（ET）顯示盤前 04:00～盤後 20:00；點擊或滑動可查看各分鐘價量"
+                            } else {
+                                "提示：點擊或左右滑動圖表可查看各分鐘股價、均價與成交量"
+                            },
                             fontSize = 11.sp,
                             color = Color.Gray
                         )
@@ -878,8 +1235,25 @@ private fun IntradayLegendItem(color: Color, label: String) {
 
 private data class IntradayXMapping(
     val fractions: List<Float>,
-    val isSessionMapped: Boolean
+    val isSessionMapped: Boolean,
+    val isUsExtendedMapped: Boolean = false
 )
+
+private fun recomputeIntradayVwap(points: List<IntradayPoint>): List<IntradayPoint> {
+    if (points.isEmpty()) return points
+    var cumPV = 0.0
+    var cumV = 0.0
+    var sumPrice = 0.0
+    return points.mapIndexed { idx, pt ->
+        sumPrice += pt.price
+        if (pt.volume > 0.0) {
+            cumPV += pt.price * pt.volume
+            cumV += pt.volume
+        }
+        val vwap = if (cumV > 0.0) cumPV / cumV else sumPrice / (idx + 1)
+        pt.copy(vwap = vwap)
+    }
+}
 
 private fun parseHHmmToMinutes(timeLabel: String): Int? {
     val parts = timeLabel.split(":")
@@ -946,14 +1320,34 @@ internal fun syncIntradayPointsWithLiveQuote(
     return mutable
 }
 
-private fun computeIntradayXFractions(points: List<IntradayPoint>, isTwMarket: Boolean): IntradayXMapping {
-    if (points.isEmpty()) return IntradayXMapping(emptyList(), false)
+private fun computeIntradayXFractions(
+    points: List<IntradayPoint>,
+    isTwMarket: Boolean,
+    extendedUs: Boolean = false
+): IntradayXMapping {
+    if (points.isEmpty()) return IntradayXMapping(emptyList(), false, false)
+
+    val parsedMins = points.map { parseHHmmToMinutes(it.timeLabel) }
+
+    if (!isTwMarket && extendedUs) {
+        val extStartMin = 4 * 60   // 04:00 ET
+        val extEndMin = 20 * 60    // 20:00 ET
+        val extSpanMin = (extEndMin - extStartMin).toFloat()
+        val allWithinExtended = parsedMins.all { minOfDay ->
+            minOfDay != null && minOfDay in (extStartMin - 5)..(extEndMin + 5)
+        }
+        if (allWithinExtended) {
+            val fracs = parsedMins.map { minOfDay ->
+                (((minOfDay!! - extStartMin).toFloat()) / extSpanMin).coerceIn(0f, 1f)
+            }
+            return IntradayXMapping(fracs, isSessionMapped = true, isUsExtendedMapped = true)
+        }
+    }
 
     val sessionStartMin = if (isTwMarket) 9 * 60 else 9 * 60 + 30
     val sessionEndMin = if (isTwMarket) 13 * 60 + 30 else 16 * 60
     val sessionSpanMin = (sessionEndMin - sessionStartMin).toFloat()
 
-    val parsedMins = points.map { parseHHmmToMinutes(it.timeLabel) }
     val allWithinSession = parsedMins.all { minOfDay ->
         minOfDay != null && minOfDay in (sessionStartMin - 5)..(sessionEndMin + 5)
     }
@@ -962,16 +1356,17 @@ private fun computeIntradayXFractions(points: List<IntradayPoint>, isTwMarket: B
         val fracs = parsedMins.map { minOfDay ->
             (((minOfDay!! - sessionStartMin).toFloat()) / sessionSpanMin).coerceIn(0f, 1f)
         }
-        return IntradayXMapping(fracs, isSessionMapped = true)
+        return IntradayXMapping(fracs, isSessionMapped = true, isUsExtendedMapped = false)
     }
 
     if (points.size == 1) {
-        return IntradayXMapping(listOf(0.5f), isSessionMapped = false)
+        return IntradayXMapping(listOf(0.5f), isSessionMapped = false, isUsExtendedMapped = false)
     }
     val denom = (points.size - 1).toFloat()
     return IntradayXMapping(
         fractions = List(points.size) { idx -> idx / denom },
-        isSessionMapped = false
+        isSessionMapped = false,
+        isUsExtendedMapped = false
     )
 }
 

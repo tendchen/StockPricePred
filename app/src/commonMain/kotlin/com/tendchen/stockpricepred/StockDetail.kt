@@ -43,12 +43,20 @@ data class PriceVolumeLevel(
     val volumeLots: Long
 )
 
+enum class IntradaySession(val label: String) {
+    PRE_MARKET("盤前"),
+    REGULAR("盤中"),
+    POST_MARKET("盤後"),
+    OVERNIGHT("夜盤")
+}
+
 data class IntradayPoint(
     val timestampSec: Long,
     val timeLabel: String,
     val price: Double,
     val vwap: Double,
-    val volume: Double
+    val volume: Double,
+    val session: IntradaySession = IntradaySession.REGULAR
 )
 
 data class StockDetail(
@@ -71,6 +79,15 @@ data class StockDetail(
     val recentTrades: List<TradeTick> = emptyList(),
     val orderBook: TwOrderBook? = null,
     val priceVolumes: List<PriceVolumeLevel> = emptyList(),
+    val extendedSessionLabel: String? = null,
+    val extendedPrice: Double? = null,
+    val extendedChange: Double? = null,
+    val extendedPercentChange: Double? = null,
+    val extendedTime: String? = null,
+    val regularClosePrice: Double? = null,
+    val overnightTrackHigh: Double? = null,
+    val overnightTrackLow: Double? = null,
+    val overnightTrackCount: Int = 0,
     val lastUpdated: String = "",
     val isLoading: Boolean = true,
     val errorMessage: String? = null

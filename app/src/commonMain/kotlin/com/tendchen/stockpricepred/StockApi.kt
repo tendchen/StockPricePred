@@ -11,9 +11,15 @@ expect fun wrapUrl(url: String): String
 
 class StockApi(private val client: HttpClient = createHttpClient()) {
 
-    suspend fun getChart(symbol: String, range: String = "3mo", interval: String = "1d"): String {
+    suspend fun getChart(
+        symbol: String,
+        range: String = "3mo",
+        interval: String = "1d",
+        includePrePost: Boolean = false
+    ): String {
         val encodedSymbol = symbol.encodeURLPathPart()
-        val fullUrl = "https://query2.finance.yahoo.com/v8/finance/chart/$encodedSymbol?range=$range&interval=$interval"
+        val prePostParam = if (includePrePost) "&includePrePost=true" else ""
+        val fullUrl = "https://query2.finance.yahoo.com/v8/finance/chart/$encodedSymbol?range=$range&interval=$interval$prePostParam"
         return client.get(wrapUrl(fullUrl)).body()
     }
 

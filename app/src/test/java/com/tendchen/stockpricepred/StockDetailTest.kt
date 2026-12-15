@@ -1550,4 +1550,111 @@ class StockDetailTest {
         assertEquals(IntradaySrDisplayMode.OFF, IntradaySrDisplayMode.fromCode("off"))
         assertEquals(IntradaySrDisplayMode.ALL, IntradaySrDisplayMode.fromCode("all"))
     }
+
+    @Test
+    fun parseIntradayChart_usPrePostTagsSessionsPrefersRegularOpenAndResolvesOvernight() {
+        // Mon 2026-12-14 EST (gmtoffset = -18000):
+        // pre: 04:00..09:30 ET (1797238800..1797258600)
+        // regular: 09:30..16:00 ET (1797258600..1797282000)
+        // post: 16:00..20:00 ET (1797282000..1797296400)
+        // Bars at 07:30 ET (pre), 10:00 ET (regular), 17:30 ET (post)
+        val json = """
+            {
+              "chart": {
+                "result": [{
+                  "meta": {
+                    "symbol": "NVDA",
+                    "gmtoffset": -18000,
+                    "chartPreviousClose": 130.0,
+                    "regularMarketPrice": 135.0,
+                    "regularMarketDayHigh": 136.5,
+                    "regularMarketDayLow": 132.0,
+                    "regularMarketVolume": 50000000,
+                    "fulldayPrice": 137.25,
+                    "currentTradingPeriod": {
+                      "pre": {"start": 1797238800, "end": 1797258600, "gmtoffset": -18000},
+                      "regular": {"start": 1797258600, "end": 1797282000, "gmtoffset": -18000},
+                      "post": {"start": 1797282000, "end": 1797296400, "gmtoffset": -18000}
+                    }
+                  },
+                  "timestamp": [1797251400, 1797260400, 1797287400],
+                  "indicators": {
+                    "quote": [{
+                      "open": [131.0, 133.5, 135.2],
+                      "high": [131.5, 135.5, 136.0],
+                      "low": [130.5, 133.0, 135.0],
+                      "close": [131.2, 135.0, 135.8],
+                      "volume": [12000, 800000, 45000]
+                    }]
+                  }
+                }]
+              }
+            }
+        """.trimIndent()
+
+        // Mon 2026-12-14 21:30 ET = 1797301800 (Blue Ocean overnight)
+        val parsed = repository.parseIntradayChart(
+            jsonStr = json,
+            isTwMarket = false,
+            nowEpochSec = 1797301800L
+        )
+        assertEquals(listOf(IntradaySession.PRE_MARKET, IntradaySession.REGULAR, IntradaySession.POST_MARKET), parsed.sessions)
+        assertEquals(133.5, parsed.openPrice!!, 0.001) // prefers first REGULAR bar open over pre-market open
+        assertEquals(135.0, parsed.regularClosePrice!!, 0.001)
+
+        val ext = parsed.extendedQuote
+        assertNotNull(ext)
+        assertEquals(UsExtendedSession.OVERNIGHT, ext!!.session)
+        assertEquals("夜盤", ext.session.label)
+        assertEquals(137.25, ext.price, 0.001)
+        assertEquals(2.25, ext.change, 0.001)
+        assertEquals((2.25 / 135.0) * 100.0, ext.percentChange, 0.001)
+
+        // Regular session (11:00 ET = 1797264000) -> no extended badge
+        val duringRegular = repository.parseIntradayChart(
+            jsonStr = json,
+            isTwMarket = false,
+            nowEpochSec = 1797264000L
+        )
+        assertNull(duringRegular.extendedQuote)
+
+        // Pre-market (07:30 ET = 1797251400) -> PRE_MARKET ("盤前")
+        val duringPre = repository.parseIntradayChart(
+            jsonStr = json,
+            isTwMarket = false,
+            nowEpochSec = 1797251400L
+        )
+        val preExt = duringPre.extendedQuote
+        assertNotNull(preExt)
+        assertEquals(UsExtendedSession.PRE_MARKET, preExt!!.session)
+        assertEquals("盤前", preExt.session.label)
+
+        // Post-market (17:30 ET = 1797287400) -> POST_MARKET ("盤後")
+        val duringPost = repository.parseIntradayChart(
+            jsonStr = json,
+            isTwMarket = false,
+            nowEpochSec = 1797287400L
+        )
+        val postExt = duringPost.extendedQuote
+        assertNotNull(postExt)
+        assertEquals(UsExtendedSession.POST_MARKET, postExt!!.session)
+        assertEquals("盤後", postExt.session.label)
+
+        // Weekend (Sat 2026-12-19 12:00 ET = 1797699600) with fulldayPrice == lastPostBarPrice -> POST_MARKET ("盤後")
+        val weekendJson = json.replace("\"fulldayPrice\": 137.25", "\"fulldayPrice\": 135.8")
+        val weekend = repository.parseIntradayChart(
+            jsonStr = weekendJson,
+            isTwMarket = false,
+            nowEpochSec = 1797699600L
+        )
+        val wkExt = weekend.extendedQuote
+        assertNotNull(wkExt)
+        assertEquals(UsExtendedSession.POST_MARKET, wkExt!!.session)
+        assertEquals(135.8, wkExt.price, 0.001)
+
+        // Direct overnight window checks
+        assertTrue(repository.isUsOvernightWindow(1797301800L, -18000L))  // Mon 21:30 ET
+        assertFalse(repository.isUsOvernightWindow(1797264000L, -18000L)) // Mon 11:00 ET
+        assertFalse(repository.isUsOvernightWindow(1797699600L, -18000L)) // Sat 12:00 ET
+    }
 }

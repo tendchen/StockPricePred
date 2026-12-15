@@ -1102,11 +1102,12 @@ fun StockItem(
                         }
                         val afterHoursSign = if (quote.afterHoursChange > 0.0) "+" else ""
 
+                        val sessionPrefix = quote.afterHoursLabel?.takeIf { it.isNotBlank() } ?: "盤後"
                         val nightTimeLabel = if (!quote.afterHoursTime.isNullOrBlank()) " (${quote.afterHoursTime})" else ""
 
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
-                                text = "Night: $${quote.afterHoursPrice}",
+                                text = "$sessionPrefix: $${formatPriceText(quote.afterHoursPrice)}",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = afterHoursColor
@@ -1120,7 +1121,7 @@ fun StockItem(
                             }
                         }
                         Text(
-                            text = "$afterHoursSign${quote.afterHoursChange} ($afterHoursSign${quote.afterHoursPercentChange}%)",
+                            text = "$afterHoursSign${formatPriceText(quote.afterHoursChange)} ($afterHoursSign${formatPriceText(quote.afterHoursPercentChange)}%)",
                             fontSize = 13.sp,
                             color = afterHoursColor
                         )
