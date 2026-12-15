@@ -16,6 +16,18 @@ import kotlinx.serialization.json.put
 import kotlin.math.roundToInt
 
 internal const val AI_DIAGNOSIS_MAX_NEWS_COUNT = 5
+internal const val GEMINI_API_KEY_SIGNUP_URL = "https://aistudio.google.com/apikey"
+
+internal fun extractGeminiApiKeyFromClipboard(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val googleKeyMatch = Regex("""AIza[0-9A-Za-z\-_]{20,}""").find(trimmed)
+    if (googleKeyMatch != null) return googleKeyMatch.value
+    if (trimmed.length >= 20 && trimmed.none { it.isWhitespace() }) {
+        return trimmed
+    }
+    return null
+}
 
 enum class GeminiModelOption(
     val modelId: String,

@@ -18,6 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -541,6 +543,11 @@ internal fun GeminiConfigDialog(
     var selectedModelId by remember(currentModelId) {
         mutableStateOf(normalizeGeminiModelId(currentModelId))
     }
+    var quickGuideNotice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val uriHandler = LocalUriHandler.current
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
+    val accentPurple = Color(0xFF6A1B9A)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -558,16 +565,107 @@ internal fun GeminiConfigDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "請至 Google AI Studio（aistudio.google.com/apikey）免費建立 API Key。金鑰只會保存在你的本機裝置，不會上傳至 GitHub。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 17.sp
-                )
+                // Quick 3-step guide + one-click signup & clipboard paste
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = accentPurple.copy(alpha = 0.06f)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "15 秒免費取得個人 Gemini API Key",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accentPurple
+                        )
+                        Text(
+                            text = "① 點下方開啟 Google AI Studio 並登入 Google 帳號\n② 點「Create API key」並複製（免費方案、免綁卡）\n③ 回到這裡點「一鍵貼上並偵測」即可完成",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 16.5.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val opened = runCatching {
+                                        uriHandler.openUri(GEMINI_API_KEY_SIGNUP_URL)
+                                    }.isSuccess
+                                    quickGuideNotice = if (opened) {
+                                        "已開啟 Google AI Studio，複製金鑰後回來點「一鍵貼上」即可！" to true
+                                    } else {
+                                        "無法自動開啟瀏覽器，請手動前往 aistudio.google.com/apikey" to false
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = accentPurple),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                            ) {
+                                Text(
+                                    text = "前往申請免費 Key",
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val clipText = runCatching {
+                                        clipboardManager.getText()?.text.orEmpty()
+                                    }.getOrNull()
+                                    val extracted = clipText?.let { extractGeminiApiKeyFromClipboard(it) }
+                                    if (extracted != null) {
+                                        apiKeyInput = extracted
+                                        quickGuideNotice = "已自動貼上金鑰並開始偵測可用模型…" to true
+                                        onDiscoverModels(extracted)
+                                    } else {
+                                        quickGuideNotice = "未在剪貼簿偵測到 Gemini Key（AIza 開頭），請先複製或在下方輸入欄長按貼上。" to false
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                            ) {
+                                Text(
+                                    text = "一鍵貼上並偵測",
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        quickGuideNotice?.let { (msg, isOk) ->
+                            Text(
+                                text = msg,
+                                fontSize = 11.sp,
+                                color = if (isOk) Color(0xFF00796B) else Color(0xFFE65100),
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Text(
+                            text = "金鑰僅保存在你的本機裝置，不會上傳至 GitHub。",
+                            fontSize = 10.5.sp,
+                            color = Color.Gray
+                        )
+                    }
+                }
 
                 OutlinedTextField(
                     value = apiKeyInput,
-                    onValueChange = { apiKeyInput = it },
+                    onValueChange = {
+                        apiKeyInput = it
+                        quickGuideNotice = null
+                    },
                     label = { Text("Gemini API Key（選填）", fontSize = 12.sp) },
                     placeholder = { Text("AIzaSy...", fontSize = 12.sp) },
                     singleLine = true,
@@ -604,7 +702,10 @@ internal fun GeminiConfigDialog(
                     }
                     if (apiKeyInput.isNotBlank()) {
                         TextButton(
-                            onClick = { apiKeyInput = "" },
+                            onClick = {
+                                apiKeyInput = ""
+                                quickGuideNotice = null
+                            },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text("清除金鑰", fontSize = 11.5.sp, color = Color(0xFFC62828))

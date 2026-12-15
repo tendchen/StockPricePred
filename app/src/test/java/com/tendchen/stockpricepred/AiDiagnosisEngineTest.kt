@@ -178,6 +178,18 @@ class AiDiagnosisEngineTest {
     }
 
     @Test
+    fun extractGeminiApiKeyFromClipboard_extractsKeyFromRawOrNoisyText() {
+        val sampleKey = "AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123456"
+        assertEquals(sampleKey, extractGeminiApiKeyFromClipboard("  $sampleKey \n"))
+        assertEquals(
+            sampleKey,
+            extractGeminiApiKeyFromClipboard("API Key: $sampleKey (keep secret)")
+        )
+        assertNull(extractGeminiApiKeyFromClipboard(""))
+        assertNull(extractGeminiApiKeyFromClipboard("just some random words"))
+    }
+
+    @Test
     fun parseGeminiDiagnosisResponse_skipsThoughtPartsAndParsesStructuredJson() {
         val innerJson = """
             ```json
