@@ -213,13 +213,10 @@ export default {
         );
       }
 
-      const allowedModels = new Set([
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.5-pro",
-      ]);
-      const requestedModel = String(payload?.model || "gemini-2.5-flash").trim();
-      const model = allowedModels.has(requestedModel) ? requestedModel : "gemini-2.5-flash";
+      const requestedModel = String(payload?.model || "gemini-4-hydrogen").trim();
+      const model = /^gemini-[a-z0-9.-]{2,40}$/i.test(requestedModel)
+        ? requestedModel
+        : "gemini-4-hydrogen";
       const prompt = String(payload?.prompt || "").trim();
 
       if (!prompt) {

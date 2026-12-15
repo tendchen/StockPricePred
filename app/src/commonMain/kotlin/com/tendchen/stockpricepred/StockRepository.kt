@@ -4115,7 +4115,7 @@ internal data class TwRealtimeQuote(
         modelId: String
     ): AiDiagnosisResult {
         val cleanKey = userApiKey.trim()
-        val cleanModel = GeminiModelOption.fromModelId(modelId).modelId
+        val selectedOption = GeminiModelOption.fromModelId(modelId)
         val generatedAt = formatEpochSecToHHmm(currentEpochSeconds(), tzOffsetSec = 28800L)
         val prompt = buildAiDiagnosisPrompt(
             symbol = symbol,
@@ -4134,25 +4134,64 @@ internal data class TwRealtimeQuote(
         return try {
             if (cleanKey.isNotEmpty()) {
                 val body = buildGeminiGenerateContentBody(prompt)
-                val raw = api.postGeminiDirect(
+                var cachedModels: List<String>? = null
+                suspend fun discoverModels(): List<String> {
+                    cachedModels?.let { return it }
+                    val listRaw = try {
+                        api.listGeminiModels(cleanKey)
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    return parseAvailableGeminiTextModels(listRaw).also { cachedModels = it }
+                }
+
+                var activeModel = if (selectedOption == GeminiModelOption.AUTO) {
+                    pickBestAvailableGeminiModel(discoverModels()) ?: GeminiModelOption.HYDROGEN_4.modelId
+                } else {
+                    selectedOption.modelId
+                }
+
+                var raw = api.postGeminiDirect(
                     apiKey = cleanKey,
-                    modelId = cleanModel,
+                    modelId = activeModel,
                     requestJsonBody = body
                 )
+
+                // Auto-fallback via live ListModels if the requested model returns 404 NOT_FOUND
+                if (isGeminiModelNotFoundError(raw)) {
+                    val fallbackModel = pickBestAvailableGeminiModel(
+                        availableModels = discoverModels(),
+                        excludeModel = activeModel
+                    )
+                    if (fallbackModel != null) {
+                        activeModel = fallbackModel
+                        raw = api.postGeminiDirect(
+                            apiKey = cleanKey,
+                            modelId = activeModel,
+                            requestJsonBody = body
+                        )
+                    }
+                }
+
                 parseGeminiDiagnosisResponse(
                     rawResponse = raw,
                     symbol = symbol,
-                    modelUsed = cleanModel,
+                    modelUsed = activeModel,
                     generatedAt = generatedAt,
                     sourceMode = "個人 API Key"
                 )
             } else {
-                val body = buildWorkerAiProxyBody(prompt = prompt, modelId = cleanModel)
+                val workerModel = if (selectedOption == GeminiModelOption.AUTO) {
+                    GeminiModelOption.HYDROGEN_4.modelId
+                } else {
+                    selectedOption.modelId
+                }
+                val body = buildWorkerAiProxyBody(prompt = prompt, modelId = workerModel)
                 val raw = api.postWorkerAiDiagnose(requestJsonBody = body)
                 if (raw.contains("Missing url parameter", ignoreCase = true)) {
                     AiDiagnosisResult(
                         symbol = symbol,
-                        modelUsed = cleanModel,
+                        modelUsed = workerModel,
                         generatedAt = generatedAt,
                         sourceMode = "未設定 API Key",
                         errorMessage = "尚未設定 Gemini API Key。請點下方按鈕輸入免費 Google AI Studio Key（僅存於本機），或於 Cloudflare Worker 綁定 GEMINI_API_KEY。",
@@ -4162,7 +4201,7 @@ internal data class TwRealtimeQuote(
                     parseGeminiDiagnosisResponse(
                         rawResponse = raw,
                         symbol = symbol,
-                        modelUsed = cleanModel,
+                        modelUsed = workerModel,
                         generatedAt = generatedAt,
                         sourceMode = "Cloudflare Worker"
                     )
@@ -4173,7 +4212,7 @@ internal data class TwRealtimeQuote(
         } catch (e: Throwable) {
             AiDiagnosisResult(
                 symbol = symbol,
-                modelUsed = cleanModel,
+                modelUsed = selectedOption.modelId,
                 generatedAt = generatedAt,
                 sourceMode = if (cleanKey.isNotEmpty()) "個人 API Key" else "Cloudflare Worker",
                 errorMessage = "連線 Gemini AI 失敗：${e.message ?: "請檢查網路狀態或稍後再試"}"

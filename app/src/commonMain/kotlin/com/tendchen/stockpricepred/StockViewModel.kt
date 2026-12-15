@@ -236,7 +236,7 @@ class StockViewModel {
 
     private val _geminiModel = MutableStateFlow(
         GeminiModelOption.fromModelId(
-            storage.getString("gemini_model", GeminiModelOption.FLASH_25.modelId)
+            storage.getString("gemini_model", GeminiModelOption.AUTO.modelId)
         ).modelId
     )
     val geminiModel: StateFlow<String> = _geminiModel.asStateFlow()

@@ -164,7 +164,7 @@ internal fun DetailAiDiagnosisCard(
                                             color = accentPurple
                                         )
                                         Text(
-                                            text = "模型：${modelOption.modelId} · 涵蓋最新 $newsCount 則新聞${if (hasHolding) "與個人持股成本" else ""}",
+                                            text = "模型：${if (modelOption == GeminiModelOption.AUTO) "自動偵測最佳可用模型" else modelOption.modelId} · 涵蓋最新 $newsCount 則新聞${if (hasHolding) "與個人持股成本" else ""}",
                                             fontSize = 11.sp,
                                             color = Color.Gray
                                         )
@@ -251,7 +251,8 @@ internal fun DetailAiDiagnosisCard(
                                     ) {
                                         Text(
                                             text = if (hasUserApiKey) {
-                                                "已設定本機 Key · ${modelOption.modelId}"
+                                                val displayModel = if (modelOption == GeminiModelOption.AUTO) "自動選擇最佳模型" else modelOption.modelId
+                                                "已設定本機 Key · $displayModel"
                                             } else {
                                                 "未填本機 Key（可點右上角設定免費 Key）"
                                             },

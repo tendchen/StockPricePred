@@ -166,12 +166,20 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         return client.get("$base?$params").body()
     }
 
+    suspend fun listGeminiModels(apiKey: String): String {
+        val url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
+        val response = client.get(url) {
+            header("x-goog-api-key", apiKey.trim())
+        }
+        return response.bodyAsText()
+    }
+
     suspend fun postGeminiDirect(
         apiKey: String,
         modelId: String,
         requestJsonBody: String
     ): String {
-        val cleanModel = modelId.trim().encodeURLPathPart()
+        val cleanModel = modelId.trim().removePrefix("models/").encodeURLPathPart()
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
         val response = client.post(url) {
             header("x-goog-api-key", apiKey.trim())

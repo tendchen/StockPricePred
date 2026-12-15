@@ -49,7 +49,7 @@ fun StockDetailScreen(
     onAddTrade: (TradeType) -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
     aiDiagnosis: AiDiagnosisResult? = null,
-    geminiModelId: String = GeminiModelOption.FLASH_25.modelId,
+    geminiModelId: String = GeminiModelOption.AUTO.modelId,
     hasUserGeminiApiKey: Boolean = false,
     onRequestAiDiagnosis: (TradeSignalReport?, Boolean) -> Unit = { _, _ -> },
     onOpenGeminiSettings: () -> Unit = {},

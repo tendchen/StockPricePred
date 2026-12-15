@@ -202,4 +202,37 @@ class AiDiagnosisEngineTest {
         assertTrue(result.hasContent)
         assertEquals("這是一段非 JSON 的文字分析結論。", result.rawFallbackText)
     }
+
+    @Test
+    fun parseAvailableGeminiTextModels_filtersSpecializedAndPicksBestGeneralModel() {
+        val listModelsJson = """
+            {
+              "models": [
+                {"name": "models/gemini-3.8-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3-pro-image", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-4-live", "supportedGenerationMethods": ["bidiGenerateContent"]}
+              ]
+            }
+        """.trimIndent()
+
+        val models = parseAvailableGeminiTextModels(listModelsJson)
+        assertEquals(
+            listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"),
+            models
+        )
+        assertEquals("gemini-4-hydrogen", pickBestAvailableGeminiModel(models))
+        assertEquals(
+            "gemini-3.8-flash",
+            pickBestAvailableGeminiModel(models, excludeModel = "gemini-4-hydrogen")
+        )
+        assertTrue(
+            isGeminiModelNotFoundError("""{"error":{"code":404,"message":"models/gemini-2.5-flash is not found","status":"NOT_FOUND"}}""")
+        )
+        // Legacy retired model ID gracefully maps to AUTO
+        assertEquals(GeminiModelOption.AUTO, GeminiModelOption.fromModelId("gemini-2.5-flash"))
+    }
 }

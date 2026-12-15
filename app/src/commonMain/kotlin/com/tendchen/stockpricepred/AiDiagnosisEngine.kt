@@ -20,19 +20,21 @@ enum class GeminiModelOption(
     val label: String,
     val desc: String
 ) {
-    FLASH_25("gemini-2.5-flash", "Gemini 2.5 Flash（推薦）", "速度快、中文財經分析佳、免費額度充裕"),
-    FLASH_LITE_25("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", "極速回應、最節省 Token 額度"),
-    PRO_25("gemini-2.5-pro", "Gemini 2.5 Pro", "深度多因子推理（速度較慢、額度較少）");
+    AUTO("auto", "自動選擇最佳可用模型（推薦）", "自動偵測你 API Key 目前支援的最新快速模型"),
+    HYDROGEN_4("gemini-4-hydrogen", "Gemini 4 Hydrogen", "最新世代日常主力（免費／付費皆支援）"),
+    FLASH_38("gemini-3.8-flash", "Gemini 3.8 Flash", "最新 Flash 穩定版，速度快且中文財經分析佳"),
+    FLASH_LITE_35("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "極速回應、最節省免費 Token 額度"),
+    PRO_31("gemini-3.1-pro-preview", "Gemini 3.1 Pro", "深度多因子推理（回應較慢）");
 
     companion object {
         fun fromModelId(id: String): GeminiModelOption =
-            entries.firstOrNull { it.modelId.equals(id.trim(), ignoreCase = true) } ?: FLASH_25
+            entries.firstOrNull { it.modelId.equals(id.trim(), ignoreCase = true) } ?: AUTO
     }
 }
 
 data class AiDiagnosisResult(
     val symbol: String,
-    val modelUsed: String = GeminiModelOption.FLASH_25.modelId,
+    val modelUsed: String = GeminiModelOption.AUTO.modelId,
     val generatedAt: String = "",
     val sourceMode: String = "",
     val verdict: String = "",
@@ -293,6 +295,84 @@ internal fun buildWorkerAiProxyBody(prompt: String, modelId: String): String {
         put("prompt", prompt)
     }
     return payload.toString()
+}
+
+internal fun isGeminiModelNotFoundError(rawResponse: String): Boolean {
+    val root = try {
+        aiDiagnosisJson.parseToJsonElement(rawResponse.trim()).jsonObject
+    } catch (_: Throwable) {
+        return false
+    }
+    val err = root["error"] as? JsonObject ?: return false
+    val code = err["code"]?.jsonPrimitive?.intOrNull
+    val status = err["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val msg = err["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    return code == 404 ||
+        status.equals("NOT_FOUND", ignoreCase = true) ||
+        msg.contains("is not found", ignoreCase = true) ||
+        msg.contains("not supported for generateContent", ignoreCase = true)
+}
+
+internal fun parseAvailableGeminiTextModels(rawModelsJson: String): List<String> {
+    val root = try {
+        aiDiagnosisJson.parseToJsonElement(rawModelsJson.trim()).jsonObject
+    } catch (_: Throwable) {
+        return emptyList()
+    }
+    val modelsArr = root["models"] as? JsonArray ?: return emptyList()
+    val excludedSubstrings = listOf(
+        "tts", "image", "live", "embedding", "imagen", "veo", "aqa",
+        "nano-banana", "robotics", "computer-use", "audio", "vision", "learnlm"
+    )
+    return modelsArr.mapNotNull { elem ->
+        val obj = elem as? JsonObject ?: return@mapNotNull null
+        val rawName = obj["name"]?.jsonPrimitive?.contentOrNull?.trim() ?: return@mapNotNull null
+        val id = rawName.removePrefix("models/")
+        if (!id.startsWith("gemini-", ignoreCase = true)) return@mapNotNull null
+        val lower = id.lowercase()
+        if (excludedSubstrings.any { it in lower }) return@mapNotNull null
+        val methods = (obj["supportedGenerationMethods"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            .orEmpty()
+        if (methods.isNotEmpty() && methods.none { it.equals("generateContent", ignoreCase = true) }) {
+            return@mapNotNull null
+        }
+        id
+    }.distinct()
+}
+
+internal fun pickBestAvailableGeminiModel(
+    availableModels: List<String>,
+    excludeModel: String? = null
+): String? {
+    val candidates = availableModels.filterNot {
+        excludeModel != null && it.equals(excludeModel.trim(), ignoreCase = true)
+    }
+    if (candidates.isEmpty()) return null
+
+    val preferredOrder = listOf(
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite",
+        "gemini-3.1-pro-preview",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+        "gemini-flash-latest"
+    )
+    for (pref in preferredOrder) {
+        candidates.firstOrNull { it.equals(pref, ignoreCase = true) }?.let { return it }
+    }
+    // Fallback: prefer any flash / hydrogen general model over experimental/pro
+    candidates.firstOrNull {
+        val l = it.lowercase()
+        ("hydrogen" in l || "flash" in l) && "exp" !in l
+    }?.let { return it }
+    return candidates.first()
 }
 
 internal fun parseGeminiDiagnosisResponse(

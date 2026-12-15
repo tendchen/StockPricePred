@@ -810,7 +810,7 @@ fun SettingsDialog(
     currentStrategy: Int,
     isTwMarket: Boolean,
     hasGeminiApiKey: Boolean = false,
-    currentGeminiModel: String = GeminiModelOption.FLASH_25.modelId,
+    currentGeminiModel: String = GeminiModelOption.AUTO.modelId,
     onOpenGeminiSettings: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (Int, Int, Int) -> Unit
