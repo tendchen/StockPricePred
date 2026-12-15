@@ -15,7 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.math.roundToInt
 
-internal const val AI_DIAGNOSIS_MAX_NEWS_COUNT = 3
+internal const val AI_DIAGNOSIS_MAX_NEWS_COUNT = 5
 
 enum class GeminiModelOption(
     val modelId: String,

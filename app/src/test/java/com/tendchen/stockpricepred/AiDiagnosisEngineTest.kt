@@ -141,10 +141,10 @@ class AiDiagnosisEngineTest {
     }
 
     @Test
-    fun buildAiDiagnosisPrompt_limitsNewsToLatestThreeItems() {
+    fun buildAiDiagnosisPrompt_limitsNewsToLatestFiveItems() {
         val news = StockNewsData(
             symbol = "NVDA",
-            items = (1..6).map { idx ->
+            items = (1..8).map { idx ->
                 StockNewsItem(
                     title = "新聞標題 #$idx",
                     summary = "新聞摘要 #$idx",
@@ -170,12 +170,11 @@ class AiDiagnosisEngineTest {
             holdingPosition = null
         )
 
-        assertTrue(prompt.contains("【近期相關新聞（最新 3 則）】"))
+        assertTrue(prompt.contains("【近期相關新聞（最新 5 則）】"))
         assertTrue(prompt.contains("新聞標題 #1"))
-        assertTrue(prompt.contains("新聞標題 #2"))
-        assertTrue(prompt.contains("新聞標題 #3"))
-        assertFalse(prompt.contains("新聞標題 #4"))
+        assertTrue(prompt.contains("新聞標題 #5"))
         assertFalse(prompt.contains("新聞標題 #6"))
+        assertFalse(prompt.contains("新聞標題 #8"))
     }
 
     @Test
