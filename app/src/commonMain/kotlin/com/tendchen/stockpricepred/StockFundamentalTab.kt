@@ -10,6 +10,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -141,15 +145,29 @@ fun FundamentalTabContent(
                         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                     }
                 ) {
-                    Text(
-                        text = if (showPriceBg) "股價背景 開 ✓" else "股價背景 關",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (showPriceBg) MaterialTheme.colorScheme.primary else Color.Gray,
+                    Row(
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        val tint = if (showPriceBg) MaterialTheme.colorScheme.primary else Color.Gray
+                        Text(
+                            text = if (showPriceBg) "股價背景 開" else "股價背景 關",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tint,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (showPriceBg) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "已開啟",
+                                tint = tint,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1090,20 +1108,33 @@ private fun Dividend5YearCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1.25f)) {
-                            val arrow = when {
-                                !hasMultiPayouts -> ""
-                                isExpanded -> " ▴"
-                                else -> " ▾"
-                            }
                             val countTag = if (isTwMarket && item.payoutCount > 1) " (${item.payoutCount}次)" else ""
-                            Text(
-                                text = "${item.year}$countTag$arrow",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (hasMultiPayouts) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            val yearColor = if (hasMultiPayouts) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "${item.year}$countTag",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = yearColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                if (hasMultiPayouts) {
+                                    Icon(
+                                        imageVector = if (isExpanded) {
+                                            Icons.Default.KeyboardArrowUp
+                                        } else {
+                                            Icons.Default.KeyboardArrowDown
+                                        },
+                                        contentDescription = if (isExpanded) "收合明細" else "展開明細",
+                                        tint = yearColor,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
                             if (item.payouts.size == 1) {
                                 Text(
                                     text = "除息 ${item.payouts.first().exDate}",

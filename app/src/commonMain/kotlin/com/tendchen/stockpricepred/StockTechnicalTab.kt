@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
@@ -1125,15 +1126,29 @@ private fun SupportResistanceCard(
                             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                         }
                     ) {
-                        Text(
-                            text = if (showOnChart) "顯示於K線圖 ✓" else "顯示於K線圖",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (showOnChart) MaterialTheme.colorScheme.primary else Color.Gray,
+                        Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            val tint = if (showOnChart) MaterialTheme.colorScheme.primary else Color.Gray
+                            Text(
+                                text = "顯示於K線圖",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tint,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            if (showOnChart) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "已顯示",
+                                    tint = tint,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
                     }
                 }
 

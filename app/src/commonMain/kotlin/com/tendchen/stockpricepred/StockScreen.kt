@@ -17,8 +17,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
@@ -1426,19 +1429,35 @@ private fun MarketIndicesModeSelectorBar(
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { showPicker = !showPicker }
                     ) {
-                        Text(
-                            text = "自訂 (${enabledIds.size}/${allIndices.size}) ${if (showPicker) "▴" else "▾"}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (showPicker) {
+                        Row(
+                            modifier = Modifier.padding(start = 8.dp, end = 5.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            val pickerTint = if (showPicker) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                            }
+                            Text(
+                                text = "自訂 (${enabledIds.size}/${allIndices.size})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = pickerTint,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Icon(
+                                imageVector = if (showPicker) {
+                                    Icons.Default.KeyboardArrowUp
+                                } else {
+                                    Icons.Default.KeyboardArrowDown
+                                },
+                                contentDescription = if (showPicker) "收合自訂指數" else "展開自訂指數",
+                                tint = pickerTint,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1500,22 +1519,33 @@ private fun MarketIndicesModeSelectorBar(
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onToggleIndexId(idx.id) }
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
+                            val chipTint = if (isEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.Gray
+                            }
                             Text(
-                                text = if (isEnabled) "${idx.shortName} ✓" else idx.shortName,
+                                text = idx.shortName,
                                 fontSize = 11.sp,
                                 fontWeight = if (isEnabled) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isEnabled) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    Color.Gray
-                                },
+                                color = chipTint,
                                 maxLines = 1,
                                 softWrap = false
                             )
+                            if (isEnabled) {
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "已啟用",
+                                    tint = chipTint,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
                         }
                     }
                 }
