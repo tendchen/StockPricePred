@@ -348,7 +348,7 @@ fun StockDetailScreen(
                             diagnosis = aiDiagnosis,
                             geminiModelId = geminiModelId,
                             hasUserApiKey = hasUserGeminiApiKey,
-                            newsCount = newsData?.items?.size ?: 0,
+                            newsCount = (newsData?.items?.size ?: 0).coerceAtMost(AI_DIAGNOSIS_MAX_NEWS_COUNT),
                             hasHolding = holdingPosition?.isOpen == true,
                             isExpanded = aiDiagnosisExpanded,
                             onToggleExpanded = {

@@ -99,6 +99,44 @@ class AiDiagnosisEngineTest {
     }
 
     @Test
+    fun buildAiDiagnosisPrompt_limitsNewsToLatestThreeItems() {
+        val news = StockNewsData(
+            symbol = "NVDA",
+            items = (1..6).map { idx ->
+                StockNewsItem(
+                    title = "新聞標題 #$idx",
+                    summary = "新聞摘要 #$idx",
+                    link = "https://example.com/$idx",
+                    publishedAt = "2026-12-15",
+                    source = "Source$idx"
+                )
+            },
+            isLoading = false
+        )
+
+        val prompt = buildAiDiagnosisPrompt(
+            symbol = "NVDA",
+            displayName = "NVIDIA",
+            isTwMarket = false,
+            quote = null,
+            signalReport = null,
+            technicalData = null,
+            fundamentalData = null,
+            afterHoursData = null,
+            analystData = null,
+            newsData = news,
+            holdingPosition = null
+        )
+
+        assertTrue(prompt.contains("【近期相關新聞（最新 3 則）】"))
+        assertTrue(prompt.contains("新聞標題 #1"))
+        assertTrue(prompt.contains("新聞標題 #2"))
+        assertTrue(prompt.contains("新聞標題 #3"))
+        assertFalse(prompt.contains("新聞標題 #4"))
+        assertFalse(prompt.contains("新聞標題 #6"))
+    }
+
+    @Test
     fun parseGeminiDiagnosisResponse_skipsThoughtPartsAndParsesStructuredJson() {
         val innerJson = """
             ```json

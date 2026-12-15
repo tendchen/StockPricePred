@@ -39,6 +39,7 @@ internal fun DetailAiDiagnosisCard(
     modifier: Modifier = Modifier
 ) {
     val accentPurple = Color(0xFF6A1B9A)
+    val sentNewsCount = newsCount.coerceAtMost(AI_DIAGNOSIS_MAX_NEWS_COUNT)
 
     val verdictColor = when {
         diagnosis == null || !diagnosis.hasContent -> accentPurple
@@ -165,7 +166,7 @@ internal fun DetailAiDiagnosisCard(
                                             color = accentPurple
                                         )
                                         Text(
-                                            text = "目前模型：${activeLoadingModel ?: "自動偵測中…"} · 最新 $newsCount 則新聞${if (hasHolding) "＋個人持股" else ""}",
+                                            text = "目前模型：${activeLoadingModel ?: "自動偵測中…"} · 最新 $sentNewsCount 則新聞${if (hasHolding) "＋個人持股" else ""}",
                                             fontSize = 11.sp,
                                             color = Color.Gray
                                         )
@@ -253,7 +254,7 @@ internal fun DetailAiDiagnosisCard(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "結合方案 A 買賣區間、K線技術面、基本面財報、籌碼／分析師共識、最新 $newsCount 則新聞${if (hasHolding) "與你的持股成本" else ""}，由 Gemini 生成深度買賣策略與新聞利多空解讀。",
+                                        text = "結合方案 A 買賣區間、K線技術面、基本面財報、籌碼／分析師共識、最新 $sentNewsCount 則新聞${if (hasHolding) "與你的持股成本" else ""}，由 Gemini 生成深度買賣策略與新聞利多空解讀。",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         lineHeight = 17.sp

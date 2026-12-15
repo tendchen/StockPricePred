@@ -15,6 +15,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.math.roundToInt
 
+internal const val AI_DIAGNOSIS_MAX_NEWS_COUNT = 3
+
 enum class GeminiModelOption(
     val modelId: String,
     val label: String,
@@ -231,7 +233,7 @@ internal fun buildAiDiagnosisPrompt(
         }
     }
 
-    val newsItems = newsData?.items.orEmpty().take(8)
+    val newsItems = newsData?.items.orEmpty().take(AI_DIAGNOSIS_MAX_NEWS_COUNT)
     sb.appendLine()
     sb.appendLine("【近期相關新聞（最新 ${newsItems.size} 則）】")
     if (newsItems.isEmpty()) {
