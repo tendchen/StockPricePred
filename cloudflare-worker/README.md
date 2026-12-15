@@ -27,9 +27,14 @@
        "onlineWindowSec": 240
      }
      ```
+3. **Gemini AI 個股診斷代理（可選託管模式）**：`POST /ai-diagnose`
+   * 接受 JSON `{ "model": "gemini-2.5-flash", "prompt": "..." }`，僅允許白名單模型（`gemini-2.5-flash`、`gemini-2.5-flash-lite`、`gemini-2.5-pro`）。
+   * 優先使用請求標頭 `X-Gemini-Api-Key`，否則使用 Worker Secret `GEMINI_API_KEY`。
+   * 若使用者已在 App／網頁設定頁填入個人免費 Google AI Studio API Key，客戶端會直接呼叫 Google Gemini API，無須經過 Worker。
 
 ## Cloudflare Dashboard 更新步驟
 
 1. 確認已完成 KV 綁定（Variable name：`VISIT_STATS`）。
-2. 進入 **Workers & Pages → `stock-proxy` → Edit code**，將本目錄下的 `worker.js` 完整貼入後點擊 **Deploy**。
-3. 開啟 `https://stock-proxy.tend-chen.workers.dev/visit` 驗證回傳 JSON 包含 `webDaily`、`appDaily`、`online` 等欄位。
+2. （可選）若希望網頁版／App 訪客免自行輸入 Key 即可使用 AI 診斷，前往 **Settings → Variables and Secrets → Add → Type 選 Secret**，名稱填 `GEMINI_API_KEY`，填入 Google AI Studio Key 後儲存。
+3. 進入 **Workers & Pages → `stock-proxy` → Edit code**，將本目錄下的 `worker.js` 完整貼入後點擊 **Deploy**。
+4. 開啟 `https://stock-proxy.tend-chen.workers.dev/visit` 驗證回傳 JSON 包含 `webDaily`、`appDaily`、`online` 等欄位。

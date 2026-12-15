@@ -129,6 +129,9 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val isTradingRefreshing by viewModel.isTradingRefreshing.collectAsState()
     val tradeTransactions by viewModel.tradeTransactions.collectAsState()
     val portfolioCardMode by viewModel.portfolioCardMode.collectAsState()
+    val geminiApiKey by viewModel.geminiApiKey.collectAsState()
+    val geminiModel by viewModel.geminiModel.collectAsState()
+    val aiDiagnosisResult by viewModel.aiDiagnosisResult.collectAsState()
 
     val portfolioSummary = remember(market, tradeTransactions, uiState) {
         calculatePortfolioSummary(
@@ -143,6 +146,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     var expanded by remember { mutableStateOf(false) }
     var showNoResults by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showGeminiConfigDialog by remember { mutableStateOf(false) }
     var showInfoScreen by remember { mutableStateOf(false) }
     var showPortfolioScreen by remember { mutableStateOf(false) }
     var showQuickTradeDialog by remember { mutableStateOf(false) }
@@ -173,10 +177,27 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
             currentForecastDays = forecastDays,
             currentStrategy = strategy,
             isTwMarket = isTwMarket,
+            hasGeminiApiKey = geminiApiKey.isNotBlank(),
+            currentGeminiModel = geminiModel,
+            onOpenGeminiSettings = {
+                showSettingsDialog = false
+                showGeminiConfigDialog = true
+            },
             onDismiss = { showSettingsDialog = false },
             onSave = { h, f, s ->
                 viewModel.updateSettings(h, f, s)
                 showSettingsDialog = false
+            }
+        )
+    }
+
+    if (showGeminiConfigDialog) {
+        GeminiConfigDialog(
+            currentApiKey = geminiApiKey,
+            currentModelId = geminiModel,
+            onDismiss = { showGeminiConfigDialog = false },
+            onSave = { key, modelId ->
+                viewModel.updateGeminiSettings(key, modelId)
             }
         )
     }
@@ -307,6 +328,20 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 isTradingRefreshing = isTradingRefreshing,
                 onRefreshTrading = { viewModel.refreshTradingDetail() },
                 holdingPosition = portfolioSummary.positionsBySymbol[activeSymbol],
+                aiDiagnosis = aiDiagnosisResult?.takeIf { it.symbol == activeSymbol },
+                geminiModelId = geminiModel,
+                hasUserGeminiApiKey = geminiApiKey.isNotBlank(),
+                onRequestAiDiagnosis = { signalReport, forceRefresh ->
+                    viewModel.requestAiDiagnosis(
+                        symbol = activeSymbol,
+                        displayName = viewModel.getDisplayName(activeSymbol, 16),
+                        isTwMarket = isTwMarket,
+                        signalReport = signalReport,
+                        holdingPosition = portfolioSummary.positionsBySymbol[activeSymbol],
+                        forceRefresh = forceRefresh
+                    )
+                },
+                onOpenGeminiSettings = { showGeminiConfigDialog = true },
                 onAddTrade = { tradeType ->
                     quickTradeSymbol = activeSymbol
                     quickTradeType = tradeType
@@ -774,6 +809,9 @@ fun SettingsDialog(
     currentForecastDays: Int,
     currentStrategy: Int,
     isTwMarket: Boolean,
+    hasGeminiApiKey: Boolean = false,
+    currentGeminiModel: String = GeminiModelOption.FLASH_25.modelId,
+    onOpenGeminiSettings: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (Int, Int, Int) -> Unit
 ) {
@@ -906,6 +944,35 @@ fun SettingsDialog(
                         textStyle = textStyle,
                         singleLine = true
                     )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                    OutlinedButton(
+                        onClick = onOpenGeminiSettings,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.Start
+                        ) {
+                            Text(
+                                text = if (isTwMarket) "Gemini AI 診斷設定（方案 B）" else "Gemini AI Diagnosis Settings",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = textStyle
+                            )
+                            Text(
+                                text = if (hasGeminiApiKey) {
+                                    "已設定本機 Key · $currentGeminiModel"
+                                } else {
+                                    "點此設定免費 Google AI Studio Key / 模型"
+                                },
+                                fontSize = 11.sp,
+                                color = Color.Gray,
+                                style = textStyle
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {

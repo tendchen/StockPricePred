@@ -1,0 +1,205 @@
+package com.tendchen.stockpricepred
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AiDiagnosisEngineTest {
+
+    @Test
+    fun buildAiDiagnosisPrompt_includesNewsHoldingsAndPlanAZones() {
+        val quote = StockQuote(
+            currentPrice = 1050.0,
+            change = 15.0,
+            percentChange = 1.45,
+            dayHigh = 1060.0,
+            dayLow = 1040.0,
+            afterHoursPrice = null,
+            afterHoursChange = null,
+            afterHoursPercentChange = null,
+            lastUpdated = "13:30",
+            chartPoints = emptyList(),
+            chartTimestamps = emptyList(),
+            chartVolumes = emptyList(),
+            previousClose = 1035f,
+            backtestProbability = 66f,
+            backtestReturn = 3.8f,
+            hasBacktestData = true,
+            backtestSampleCount = 22,
+            backtestConfidence = BacktestConfidence.HIGH
+        )
+        val news = StockNewsData(
+            symbol = "2330.TW",
+            items = listOf(
+                StockNewsItem(
+                    title = "台積電 2 奈米產能滿載，法人上修目標價",
+                    summary = "供應鏈指出明年先進製程需求強勁。",
+                    link = "https://example.com/1",
+                    publishedAt = "2026-12-15",
+                    source = "經濟日報"
+                )
+            ),
+            isLoading = false
+        )
+        val holding = StockPositionSummary(
+            symbol = "2330.TW",
+            market = "TW",
+            holdingShares = 1000.0,
+            averageCost = 920.0,
+            investedCost = 920_000.0,
+            totalBoughtCost = 920_000.0,
+            totalSoldProceeds = 0.0,
+            currentPrice = 1050.0,
+            previousClose = 1035.0,
+            hasLiveQuote = true,
+            marketValue = 1_050_000.0,
+            unrealizedPnl = 130_000.0,
+            unrealizedReturnPct = 14.13,
+            realizedPnl = 0.0,
+            cumulativePnl = 130_000.0,
+            cumulativeReturnPct = 14.13,
+            dailyPnl = 15_000.0,
+            dailyReturnPct = 1.45,
+            transactionCount = 1,
+            weightPct = 42.5
+        )
+
+        val prompt = buildAiDiagnosisPrompt(
+            symbol = "2330.TW",
+            displayName = "台積電",
+            isTwMarket = true,
+            quote = quote,
+            signalReport = null,
+            technicalData = null,
+            fundamentalData = null,
+            afterHoursData = null,
+            analystData = null,
+            newsData = news,
+            holdingPosition = holding
+        )
+
+        assertTrue(prompt.contains("2330.TW / 台積電"))
+        assertTrue(prompt.contains("台積電 2 奈米產能滿載"))
+        assertTrue(prompt.contains("持有中"))
+        assertTrue(prompt.contains("920.00"))
+        assertTrue(prompt.contains("42.5%"))
+
+        val body = buildGeminiGenerateContentBody(prompt)
+        val parsed = Json.parseToJsonElement(body).jsonObject
+        val genCfg = parsed["generationConfig"]!!.jsonObject
+        assertEquals("application/json", genCfg["responseMimeType"]!!.jsonPrimitive.content)
+        assertTrue(parsed["contents"]!!.jsonArray.isNotEmpty())
+    }
+
+    @Test
+    fun parseGeminiDiagnosisResponse_skipsThoughtPartsAndParsesStructuredJson() {
+        val innerJson = """
+            ```json
+            {
+              "verdict": "逢低分批",
+              "confidence": "高",
+              "newsSentiment": "利多",
+              "summary": "先進製程需求強勁且均線維持多頭，拉回月線附近具佈局價值。",
+              "newsAnalysis": "2 奈米滿載消息強化中長線毛利與營收能見度。",
+              "buyPlan": "建議回測 1,015 ~ 1,030 支撐帶分批承接，不追高。",
+              "sellPlan": "第一目標看 1,100，若有效跌破 990 嚴守停損。",
+              "holdingAdvice": "均價 920 獲利逾 14%，可續抱並將移動停利設在 1,000 附近。",
+              "catalysts": ["AI 晶片代工需求持續上修", "三大法人近期偏多操作"],
+              "risks": ["短線乖離偏大留意震盪", "單一持股比重逾 40% 留意集中風險"]
+            }
+            ```
+        """.trimIndent()
+
+        val rawResponse = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      { "thought": true, "text": "internal chain of thought should be ignored" },
+                      { "text": ${Json.encodeToString(kotlinx.serialization.serializer<String>(), innerJson)} }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = parseGeminiDiagnosisResponse(
+            rawResponse = rawResponse,
+            symbol = "2330.TW",
+            modelUsed = "gemini-2.5-flash",
+            generatedAt = "21:05",
+            sourceMode = "個人 API Key"
+        )
+
+        assertNull(result.errorMessage)
+        assertFalse(result.needsApiKeyConfig)
+        assertTrue(result.hasContent)
+        assertEquals("逢低分批", result.verdict)
+        assertEquals("高", result.confidence)
+        assertEquals("利多", result.newsSentiment)
+        assertTrue(result.summary.contains("多頭"))
+        assertTrue(result.newsAnalysis.contains("2 奈米"))
+        assertTrue(result.buyPlan.contains("1,015"))
+        assertTrue(result.sellPlan.contains("1,100"))
+        assertTrue(result.holdingAdvice.contains("920"))
+        assertEquals(2, result.catalysts.size)
+        assertEquals(2, result.risks.size)
+        assertNull(result.rawFallbackText)
+    }
+
+    @Test
+    fun parseGeminiDiagnosisResponse_handlesRateLimitAndMissingKeyErrorsGracefully() {
+        val rateLimitJson = """
+            {"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}
+        """.trimIndent()
+        val rateLimitResult = parseGeminiDiagnosisResponse(
+            rawResponse = rateLimitJson,
+            symbol = "NVDA",
+            modelUsed = "gemini-2.5-flash",
+            generatedAt = "21:06",
+            sourceMode = "個人 API Key"
+        )
+        assertNotNull(rateLimitResult.errorMessage)
+        assertTrue(rateLimitResult.errorMessage!!.contains("429"))
+        assertFalse(rateLimitResult.needsApiKeyConfig)
+
+        val workerNoKeyJson = """
+            {"error":"尚未設定 Gemini API Key","code":"NO_API_KEY"}
+        """.trimIndent()
+        val noKeyResult = parseGeminiDiagnosisResponse(
+            rawResponse = workerNoKeyJson,
+            symbol = "NVDA",
+            modelUsed = "gemini-2.5-flash",
+            generatedAt = "21:06",
+            sourceMode = "Cloudflare Worker"
+        )
+        assertNotNull(noKeyResult.errorMessage)
+        assertTrue(noKeyResult.needsApiKeyConfig)
+    }
+
+    @Test
+    fun parseGeminiDiagnosisResponse_fallsBackToPlainTextWhenNotJson() {
+        val raw = """
+            {"candidates":[{"content":{"parts":[{"text":"這是一段非 JSON 的文字分析結論。"}]}}]}
+        """.trimIndent()
+        val result = parseGeminiDiagnosisResponse(
+            rawResponse = raw,
+            symbol = "AAPL",
+            modelUsed = "gemini-2.5-flash",
+            generatedAt = "21:07",
+            sourceMode = "個人 API Key"
+        )
+        assertNull(result.errorMessage)
+        assertTrue(result.hasContent)
+        assertEquals("這是一段非 JSON 的文字分析結論。", result.rawFallbackText)
+    }
+}

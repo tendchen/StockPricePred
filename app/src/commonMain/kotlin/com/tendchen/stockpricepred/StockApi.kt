@@ -3,6 +3,12 @@ package com.tendchen.stockpricepred
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.encodeURLQueryComponent
 
@@ -158,6 +164,36 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
             add("_=$nonce")
         }.joinToString("&")
         return client.get("$base?$params").body()
+    }
+
+    suspend fun postGeminiDirect(
+        apiKey: String,
+        modelId: String,
+        requestJsonBody: String
+    ): String {
+        val cleanModel = modelId.trim().encodeURLPathPart()
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
+        val response = client.post(url) {
+            header("x-goog-api-key", apiKey.trim())
+            contentType(ContentType.Application.Json)
+            setBody(requestJsonBody)
+        }
+        return response.bodyAsText()
+    }
+
+    suspend fun postWorkerAiDiagnose(
+        requestJsonBody: String,
+        userApiKey: String = ""
+    ): String {
+        val url = "https://stock-proxy.tend-chen.workers.dev/ai-diagnose"
+        val response = client.post(url) {
+            if (userApiKey.isNotBlank()) {
+                header("X-Gemini-Api-Key", userApiKey.trim())
+            }
+            contentType(ContentType.Application.Json)
+            setBody(requestJsonBody)
+        }
+        return response.bodyAsText()
     }
 }
 

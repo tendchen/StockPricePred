@@ -48,6 +48,11 @@ fun StockDetailScreen(
     holdingPosition: StockPositionSummary? = null,
     onAddTrade: (TradeType) -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
+    aiDiagnosis: AiDiagnosisResult? = null,
+    geminiModelId: String = GeminiModelOption.FLASH_25.modelId,
+    hasUserGeminiApiKey: Boolean = false,
+    onRequestAiDiagnosis: (TradeSignalReport?, Boolean) -> Unit = { _, _ -> },
+    onOpenGeminiSettings: () -> Unit = {},
     selectedTab: DetailTab,
     onSelectTab: (DetailTab) -> Unit,
     isTwMarket: Boolean,
@@ -95,6 +100,9 @@ fun StockDetailScreen(
                 settingsStorage.getString("trading_signal_horizon", TradeSignalHorizon.SHORT.code)
             )
         )
+    }
+    var aiDiagnosisExpanded by remember {
+        mutableStateOf(settingsStorage.getString("trading_ai_diagnosis_expanded", "true") != "false")
     }
     var intradayChartExpanded by remember { mutableStateOf(true) }
     var orderBookExpanded by remember { mutableStateOf(true) }
@@ -333,6 +341,25 @@ fun StockDetailScreen(
                                 signalExpanded = next
                                 settingsStorage.putString("trading_signal_expanded", next.toString())
                             }
+                        )
+
+                        // 1.9 Gemini AI Deep Diagnosis (方案 B：結合新聞＋財報＋籌碼＋持股之 AI 深度診斷)
+                        DetailAiDiagnosisCard(
+                            diagnosis = aiDiagnosis,
+                            geminiModelId = geminiModelId,
+                            hasUserApiKey = hasUserGeminiApiKey,
+                            newsCount = newsData?.items?.size ?: 0,
+                            hasHolding = holdingPosition?.isOpen == true,
+                            isExpanded = aiDiagnosisExpanded,
+                            onToggleExpanded = {
+                                val next = !aiDiagnosisExpanded
+                                aiDiagnosisExpanded = next
+                                settingsStorage.putString("trading_ai_diagnosis_expanded", next.toString())
+                            },
+                            onRunDiagnosis = { forceRefresh ->
+                                onRequestAiDiagnosis(tradeSignalReport, forceRefresh)
+                            },
+                            onOpenGeminiSettings = onOpenGeminiSettings
                         )
 
                         // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價，含平盤線、支撐壓力與美股盤前後/夜盤)

@@ -4099,6 +4099,88 @@ internal data class TwRealtimeQuote(
         }
     }
 
+    suspend fun fetchAiDiagnosis(
+        symbol: String,
+        displayName: String,
+        isTwMarket: Boolean,
+        quote: StockQuote?,
+        signalReport: TradeSignalReport?,
+        technicalData: TechnicalData?,
+        fundamentalData: FundamentalData?,
+        afterHoursData: AfterHoursData?,
+        analystData: AnalystInsightsData?,
+        newsData: StockNewsData?,
+        holdingPosition: StockPositionSummary?,
+        userApiKey: String,
+        modelId: String
+    ): AiDiagnosisResult {
+        val cleanKey = userApiKey.trim()
+        val cleanModel = GeminiModelOption.fromModelId(modelId).modelId
+        val generatedAt = formatEpochSecToHHmm(currentEpochSeconds(), tzOffsetSec = 28800L)
+        val prompt = buildAiDiagnosisPrompt(
+            symbol = symbol,
+            displayName = displayName,
+            isTwMarket = isTwMarket,
+            quote = quote,
+            signalReport = signalReport,
+            technicalData = technicalData,
+            fundamentalData = fundamentalData,
+            afterHoursData = afterHoursData,
+            analystData = analystData,
+            newsData = newsData,
+            holdingPosition = holdingPosition
+        )
+
+        return try {
+            if (cleanKey.isNotEmpty()) {
+                val body = buildGeminiGenerateContentBody(prompt)
+                val raw = api.postGeminiDirect(
+                    apiKey = cleanKey,
+                    modelId = cleanModel,
+                    requestJsonBody = body
+                )
+                parseGeminiDiagnosisResponse(
+                    rawResponse = raw,
+                    symbol = symbol,
+                    modelUsed = cleanModel,
+                    generatedAt = generatedAt,
+                    sourceMode = "個人 API Key"
+                )
+            } else {
+                val body = buildWorkerAiProxyBody(prompt = prompt, modelId = cleanModel)
+                val raw = api.postWorkerAiDiagnose(requestJsonBody = body)
+                if (raw.contains("Missing url parameter", ignoreCase = true)) {
+                    AiDiagnosisResult(
+                        symbol = symbol,
+                        modelUsed = cleanModel,
+                        generatedAt = generatedAt,
+                        sourceMode = "未設定 API Key",
+                        errorMessage = "尚未設定 Gemini API Key。請點下方按鈕輸入免費 Google AI Studio Key（僅存於本機），或於 Cloudflare Worker 綁定 GEMINI_API_KEY。",
+                        needsApiKeyConfig = true
+                    )
+                } else {
+                    parseGeminiDiagnosisResponse(
+                        rawResponse = raw,
+                        symbol = symbol,
+                        modelUsed = cleanModel,
+                        generatedAt = generatedAt,
+                        sourceMode = "Cloudflare Worker"
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AiDiagnosisResult(
+                symbol = symbol,
+                modelUsed = cleanModel,
+                generatedAt = generatedAt,
+                sourceMode = if (cleanKey.isNotEmpty()) "個人 API Key" else "Cloudflare Worker",
+                errorMessage = "連線 Gemini AI 失敗：${e.message ?: "請檢查網路狀態或稍後再試"}"
+            )
+        }
+    }
+
     private fun extractIsoDatePrefix(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val trimmed = raw.trim()

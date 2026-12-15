@@ -1,0 +1,640 @@
+package com.tendchen.stockpricepred
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+internal fun DetailAiDiagnosisCard(
+    diagnosis: AiDiagnosisResult?,
+    geminiModelId: String,
+    hasUserApiKey: Boolean,
+    newsCount: Int,
+    hasHolding: Boolean,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onRunDiagnosis: (forceRefresh: Boolean) -> Unit,
+    onOpenGeminiSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accentPurple = Color(0xFF6A1B9A)
+    val modelOption = GeminiModelOption.fromModelId(geminiModelId)
+
+    val verdictColor = when {
+        diagnosis == null || !diagnosis.hasContent -> accentPurple
+        diagnosis.verdict.contains("偏多") || diagnosis.verdict.contains("分批") -> Color(0xFF00796B)
+        diagnosis.verdict.contains("減碼") || diagnosis.verdict.contains("警戒") || diagnosis.verdict.contains("偏空") -> Color(0xFFD84315)
+        else -> Color(0xFF1E88E5)
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "Gemini AI 深度診斷",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (diagnosis != null && diagnosis.hasContent && !diagnosis.isLoading) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = verdictColor.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = diagnosis.verdict,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = verdictColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = accentPurple.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = "方案B",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accentPurple,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onOpenGeminiSettings,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "設定 Gemini API Key 與模型",
+                            tint = Color.Gray,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isExpanded) "收合 AI 診斷" else "展開 AI 診斷",
+                        tint = Color.Gray
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Status / Action Strip
+                    when {
+                        diagnosis?.isLoading == true -> {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                color = accentPurple.copy(alpha = 0.07f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.5.dp,
+                                        color = accentPurple
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Gemini 正在整合新聞、基本面與買賣位階分析中…",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = accentPurple
+                                        )
+                                        Text(
+                                            text = "模型：${modelOption.modelId} · 涵蓋最新 $newsCount 則新聞${if (hasHolding) "與個人持股成本" else ""}",
+                                            fontSize = 11.sp,
+                                            color = Color.Gray
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        diagnosis?.errorMessage != null -> {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFFC62828).copy(alpha = 0.08f)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = diagnosis.errorMessage,
+                                        fontSize = 12.sp,
+                                        color = Color(0xFFC62828),
+                                        lineHeight = 17.sp
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (diagnosis.needsApiKeyConfig || !hasUserApiKey) {
+                                            Button(
+                                                onClick = onOpenGeminiSettings,
+                                                colors = ButtonDefaults.buttonColors(containerColor = accentPurple),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.height(34.dp)
+                                            ) {
+                                                Text("設定免費 Gemini Key", fontSize = 12.sp)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onRunDiagnosis(true) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.height(34.dp)
+                                        ) {
+                                            Text("重試診斷", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        diagnosis != null && diagnosis.hasContent -> {
+                            AiDiagnosisContentBody(
+                                diagnosis = diagnosis,
+                                verdictColor = verdictColor,
+                                onRefresh = { onRunDiagnosis(true) }
+                            )
+                        }
+
+                        else -> {
+                            // Idle state: ready to run on demand
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                                color = accentPurple.copy(alpha = 0.06f)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "結合方案 A 買賣區間、K線技術面、基本面財報、籌碼／分析師共識、最新 $newsCount 則新聞${if (hasHolding) "與你的持股成本" else ""}，由 Gemini 生成深度買賣策略與新聞利多空解讀。",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        lineHeight = 17.sp
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (hasUserApiKey) {
+                                                "已設定本機 Key · ${modelOption.modelId}"
+                                            } else {
+                                                "未填本機 Key（可點右上角設定免費 Key）"
+                                            },
+                                            fontSize = 10.5.sp,
+                                            color = Color.Gray,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                        )
+                                        Button(
+                                            onClick = { onRunDiagnosis(false) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = accentPurple),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            modifier = Modifier.height(36.dp)
+                                        ) {
+                                            Text(
+                                                text = "執行 AI 診斷",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "※ AI 診斷僅於點擊時按需觸發（同條件快取 15 分鐘以節省額度）；內容由生成式 AI 依據即時數據統整，僅供研究參考，不構成投資建議。",
+                        fontSize = 10.5.sp,
+                        color = Color.Gray,
+                        lineHeight = 14.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiDiagnosisContentBody(
+    diagnosis: AiDiagnosisResult,
+    verdictColor: Color,
+    onRefresh: () -> Unit
+) {
+    val sentimentColor = when {
+        diagnosis.newsSentiment.contains("利多") || diagnosis.newsSentiment.contains("偏多") -> Color(0xFF00796B)
+        diagnosis.newsSentiment.contains("利空") || diagnosis.newsSentiment.contains("偏空") -> Color(0xFFD84315)
+        else -> Color(0xFF546E7A)
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        // Metadata + Badges Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                if (diagnosis.confidence.isNotBlank()) {
+                    AiMetaChip(label = "信心 ${diagnosis.confidence}", color = verdictColor)
+                }
+                if (diagnosis.newsSentiment.isNotBlank()) {
+                    AiMetaChip(label = "消息 ${diagnosis.newsSentiment}", color = sentimentColor)
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "${diagnosis.generatedAt} · ${diagnosis.modelUsed}",
+                    fontSize = 10.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "重新執行 AI 診斷",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        if (diagnosis.rawFallbackText != null && diagnosis.summary.isBlank()) {
+            AiSectionBlock(
+                title = "AI 分析內容",
+                body = diagnosis.rawFallbackText,
+                accentColor = verdictColor
+            )
+            return
+        }
+
+        // 1. Summary
+        if (diagnosis.summary.isNotBlank()) {
+            AiSectionBlock(
+                title = "核心結論",
+                body = diagnosis.summary,
+                accentColor = verdictColor
+            )
+        }
+
+        // 2. News & Fundamental Impact
+        if (diagnosis.newsAnalysis.isNotBlank()) {
+            AiSectionBlock(
+                title = "新聞與消息面解讀",
+                body = diagnosis.newsAnalysis,
+                accentColor = sentimentColor
+            )
+        }
+
+        // 3. Buy & Sell Plans
+        if (diagnosis.buyPlan.isNotBlank()) {
+            AiSectionBlock(
+                title = "買進策略建議",
+                body = diagnosis.buyPlan,
+                accentColor = Color(0xFF00897B)
+            )
+        }
+        if (diagnosis.sellPlan.isNotBlank()) {
+            AiSectionBlock(
+                title = "賣出／停利與停損紀律",
+                body = diagnosis.sellPlan,
+                accentColor = Color(0xFFD84315)
+            )
+        }
+
+        // 4. Holding Advice
+        if (diagnosis.holdingAdvice.isNotBlank()) {
+            AiSectionBlock(
+                title = "個人持股／空手操作建議",
+                body = diagnosis.holdingAdvice,
+                accentColor = Color(0xFF1E88E5)
+            )
+        }
+
+        // 5. Catalysts & Risks
+        if (diagnosis.catalysts.isNotEmpty() || diagnosis.risks.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (diagnosis.catalysts.isNotEmpty()) {
+                    Text(
+                        text = "正向催化因子",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF00796B)
+                    )
+                    diagnosis.catalysts.forEach { item ->
+                        Text(
+                            text = "• $item",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+                if (diagnosis.risks.isNotEmpty()) {
+                    if (diagnosis.catalysts.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    }
+                    Text(
+                        text = "主要風險警示",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFC62828)
+                    )
+                    diagnosis.risks.forEach { item ->
+                        Text(
+                            text = "• $item",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiMetaChip(label: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(5.dp),
+        color = color.copy(alpha = 0.12f)
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun AiSectionBlock(
+    title: String,
+    body: String,
+    accentColor: Color
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = accentColor.copy(alpha = 0.07f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = accentColor
+            )
+            Text(
+                text = body,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                lineHeight = 18.sp
+            )
+        }
+    }
+}
+
+@Composable
+internal fun GeminiConfigDialog(
+    currentApiKey: String,
+    currentModelId: String,
+    onDismiss: () -> Unit,
+    onSave: (apiKey: String, modelId: String) -> Unit
+) {
+    var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
+    var showKeyPlain by remember { mutableStateOf(false) }
+    var selectedModel by remember(currentModelId) {
+        mutableStateOf(GeminiModelOption.fromModelId(currentModelId))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Gemini AI 診斷設定",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "請至 Google AI Studio（aistudio.google.com/apikey）免費建立 API Key。金鑰只會保存在你的本機裝置，不會上傳至 GitHub。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 17.sp
+                )
+
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = { Text("Gemini API Key（選填）", fontSize = 12.sp) },
+                    placeholder = { Text("AIzaSy...", fontSize = 12.sp) },
+                    singleLine = true,
+                    visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(onClick = { showKeyPlain = !showKeyPlain }) {
+                            Text(if (showKeyPlain) "隱藏" else "顯示", fontSize = 11.sp)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (apiKeyInput.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = { apiKeyInput = "" },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("清除金鑰", fontSize = 11.5.sp, color = Color(0xFFC62828))
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "選擇 Gemini 模型",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GeminiModelOption.entries.forEach { option ->
+                        val isSelected = option == selectedModel
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedModel = option },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RadioButton(
+                                    selected = isSelected,
+                                    onClick = { selectedModel = option },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = option.label,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = option.desc,
+                                        fontSize = 11.sp,
+                                        color = Color.Gray
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(apiKeyInput.trim(), selectedModel.modelId)
+                    onDismiss()
+                }
+            ) {
+                Text("儲存設定")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
+}

@@ -174,7 +174,92 @@ export default {
       );
     }
 
-    // 2. CORS Proxy (?url=...)
+    // 2. Gemini AI Stock Diagnosis Proxy (POST /ai-diagnose)
+    if (reqUrl.pathname === "/ai-diagnose" || reqUrl.pathname === "/ai-diagnose/") {
+      const jsonHeaders = {
+        ...CORS_HEADERS,
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      };
+
+      if (request.method !== "POST") {
+        return new Response(
+          JSON.stringify({ error: "Method Not Allowed (use POST)" }),
+          { status: 405, headers: jsonHeaders }
+        );
+      }
+
+      const headerKey = (request.headers.get("X-Gemini-Api-Key") || "").trim();
+      const serverKey = (env && env.GEMINI_API_KEY ? String(env.GEMINI_API_KEY) : "").trim();
+      const apiKey = headerKey || serverKey;
+
+      if (!apiKey) {
+        return new Response(
+          JSON.stringify({
+            error: "尚未設定 Gemini API Key。請在 App／網頁設定頁輸入個人免費 Google AI Studio Key，或在 Cloudflare Worker 綁定 GEMINI_API_KEY Secret。",
+            code: "NO_API_KEY",
+          }),
+          { status: 200, headers: jsonHeaders }
+        );
+      }
+
+      let payload;
+      try {
+        payload = await request.json();
+      } catch {
+        return new Response(
+          JSON.stringify({ error: "無效的 JSON 請求內容" }),
+          { status: 400, headers: jsonHeaders }
+        );
+      }
+
+      const allowedModels = new Set([
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+      ]);
+      const requestedModel = String(payload?.model || "gemini-2.5-flash").trim();
+      const model = allowedModels.has(requestedModel) ? requestedModel : "gemini-2.5-flash";
+      const prompt = String(payload?.prompt || "").trim();
+
+      if (!prompt) {
+        return new Response(
+          JSON.stringify({ error: "缺少診斷提示詞內容" }),
+          { status: 400, headers: jsonHeaders }
+        );
+      }
+      if (prompt.length > 16000) {
+        return new Response(
+          JSON.stringify({ error: "診斷資料過長，請稍後再試" }),
+          { status: 400, headers: jsonHeaders }
+        );
+      }
+
+      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const geminiResp = await fetch(geminiUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.35,
+            maxOutputTokens: 2048,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
+
+      const respText = await geminiResp.text();
+      return new Response(respText, {
+        status: geminiResp.status,
+        headers: jsonHeaders,
+      });
+    }
+
+    // 3. CORS Proxy (?url=...)
     const targetUrl = reqUrl.searchParams.get("url");
     if (!targetUrl) {
       return new Response("Missing url parameter", {

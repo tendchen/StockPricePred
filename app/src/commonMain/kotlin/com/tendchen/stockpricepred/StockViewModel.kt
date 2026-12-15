@@ -231,6 +231,19 @@ class StockViewModel {
     )
     val portfolioCardMode: StateFlow<TaiexDisplayMode> = _portfolioCardMode.asStateFlow()
 
+    private val _geminiApiKey = MutableStateFlow(storage.getString("gemini_api_key", ""))
+    val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
+
+    private val _geminiModel = MutableStateFlow(
+        GeminiModelOption.fromModelId(
+            storage.getString("gemini_model", GeminiModelOption.FLASH_25.modelId)
+        ).modelId
+    )
+    val geminiModel: StateFlow<String> = _geminiModel.asStateFlow()
+
+    private val _aiDiagnosisResult = MutableStateFlow<AiDiagnosisResult?>(null)
+    val aiDiagnosisResult: StateFlow<AiDiagnosisResult?> = _aiDiagnosisResult.asStateFlow()
+
     private var txSeqCounter = 0L
     private var searchJob: Job? = null
     private var detailJob: Job? = null
@@ -243,6 +256,7 @@ class StockViewModel {
     private var newsJob: Job? = null
     private var analystJob: Job? = null
     private var articleJob: Job? = null
+    private var aiDiagnosisJob: Job? = null
     private var taiexJob: Job? = null
     private var usIndicesJob: Job? = null
     private var visitJob: Job? = null
@@ -251,6 +265,7 @@ class StockViewModel {
     private val schedulerWakeChannel = Channel<Unit>(Channel.CONFLATED)
     private val monotonicClockStart = TimeSource.Monotonic.markNow()
     private val newsArticleCache = mutableMapOf<String, NewsArticleContent>()
+    private val aiDiagnosisCache = mutableMapOf<String, Pair<Long, AiDiagnosisResult>>()
 
     init {
         viewModelScope.launch {
@@ -890,6 +905,12 @@ class StockViewModel {
         _selectedNewsData.value = StockNewsData(symbol = target, isLoading = true)
         _selectedAnalystData.value = AnalystInsightsData(symbol = target, isLoading = true)
         _activeNewsArticle.value = null
+        val nowSec = currentEpochSeconds()
+        val recentCachedAi = aiDiagnosisCache.entries
+            .filter { (k, v) -> k.startsWith("$target|") && (nowSec - v.first) <= 900L && v.second.hasContent }
+            .maxByOrNull { it.value.first }
+            ?.value?.second
+        _aiDiagnosisResult.value = recentCachedAi
 
         detailJob?.cancel()
         tradingRefreshJob?.cancel()
@@ -903,6 +924,7 @@ class StockViewModel {
         newsJob?.cancel()
         analystJob?.cancel()
         articleJob?.cancel()
+        aiDiagnosisJob?.cancel()
 
         val refreshChannel = detailRefreshChannel
         detailJob = viewModelScope.launch {
@@ -1054,6 +1076,7 @@ class StockViewModel {
         newsJob?.cancel()
         analystJob?.cancel()
         articleJob?.cancel()
+        aiDiagnosisJob?.cancel()
         detailJob = null
         tradingRefreshJob = null
         detailRefreshChannel = null
@@ -1064,6 +1087,7 @@ class StockViewModel {
         newsJob = null
         analystJob = null
         articleJob = null
+        aiDiagnosisJob = null
         _isTradingRefreshing.value = false
         _selectedSymbol.value = null
         _selectedStockDetail.value = null
@@ -1073,6 +1097,79 @@ class StockViewModel {
         _selectedNewsData.value = null
         _selectedAnalystData.value = null
         _activeNewsArticle.value = null
+        _aiDiagnosisResult.value = null
+    }
+
+    fun updateGeminiSettings(apiKey: String, modelId: String) {
+        val cleanKey = apiKey.trim()
+        val cleanModel = GeminiModelOption.fromModelId(modelId).modelId
+        _geminiApiKey.value = cleanKey
+        _geminiModel.value = cleanModel
+        storage.putString("gemini_api_key", cleanKey)
+        storage.putString("gemini_model", cleanModel)
+        // Clear any stale "needsApiKeyConfig" error banner immediately when user saves a key
+        val current = _aiDiagnosisResult.value
+        if (current != null && current.needsApiKeyConfig && cleanKey.isNotEmpty()) {
+            _aiDiagnosisResult.value = null
+        }
+    }
+
+    fun requestAiDiagnosis(
+        symbol: String,
+        displayName: String,
+        isTwMarket: Boolean,
+        signalReport: TradeSignalReport?,
+        holdingPosition: StockPositionSummary?,
+        forceRefresh: Boolean = false
+    ) {
+        val target = symbol.uppercase().trim()
+        if (target.isEmpty()) return
+        val modelId = _geminiModel.value
+        val apiKey = _geminiApiKey.value
+        val horizonKey = signalReport?.horizon?.code ?: "NONE"
+        val holdingKey = if (holdingPosition != null && holdingPosition.isOpen) {
+            "${holdingPosition.holdingShares.toLong()}_${holdingPosition.averageCost.toLong()}"
+        } else "FLAT"
+        val cacheKey = "$target|$horizonKey|$modelId|${apiKey.isNotBlank()}|$holdingKey"
+        val nowSec = currentEpochSeconds()
+
+        if (!forceRefresh) {
+            val cached = aiDiagnosisCache[cacheKey]
+            if (cached != null && (nowSec - cached.first) <= 900L && cached.second.hasContent) {
+                _aiDiagnosisResult.value = cached.second
+                return
+            }
+        }
+
+        aiDiagnosisJob?.cancel()
+        _aiDiagnosisResult.value = AiDiagnosisResult(
+            symbol = target,
+            modelUsed = modelId,
+            isLoading = true
+        )
+        aiDiagnosisJob = viewModelScope.launch {
+            val result = repository.fetchAiDiagnosis(
+                symbol = target,
+                displayName = displayName,
+                isTwMarket = isTwMarket,
+                quote = _uiState.value[target],
+                signalReport = signalReport,
+                technicalData = _selectedTechnicalData.value,
+                fundamentalData = _selectedFundamentalData.value,
+                afterHoursData = _selectedAfterHoursData.value,
+                analystData = _selectedAnalystData.value,
+                newsData = _selectedNewsData.value,
+                holdingPosition = holdingPosition,
+                userApiKey = apiKey,
+                modelId = modelId
+            )
+            if (_selectedSymbol.value == target) {
+                if (result.errorMessage == null && result.hasContent) {
+                    aiDiagnosisCache[cacheKey] = currentEpochSeconds() to result
+                }
+                _aiDiagnosisResult.value = result
+            }
+        }
     }
 
     private fun getOrCreateVisitClientId(): String {
@@ -1136,6 +1233,7 @@ class StockViewModel {
         newsJob?.cancel()
         analystJob?.cancel()
         articleJob?.cancel()
+        aiDiagnosisJob?.cancel()
         taiexJob?.cancel()
         usIndicesJob?.cancel()
         visitJob?.cancel()
