@@ -14,6 +14,8 @@ actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
 
 actual fun currentEpochSeconds(): Long = System.currentTimeMillis() / 1000L
 
-actual fun shouldRecordWebVisit(): Boolean = false
+actual fun shouldRecordVisit(): Boolean = true
+
+actual fun visitPlatformKey(): String = "app"
 
 actual fun platformDisplayName(): String = "Android App"

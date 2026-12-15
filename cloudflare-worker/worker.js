@@ -4,9 +4,47 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "*",
 };
 
+const ONLINE_WINDOW_SEC = 240; // 4 minutes active window
+const PING_WRITE_THROTTLE_SEC = 90; // Avoid redundant KV writes within 90s per client
+
 function getTaipeiDateStr() {
   const now = new Date(Date.now() + 8 * 60 * 60 * 1000);
   return now.toISOString().slice(0, 10);
+}
+
+function sanitizeClientId(raw) {
+  if (!raw) return "";
+  return String(raw).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
+}
+
+function parseOnlineSessions(raw) {
+  if (!raw) return { web: {}, app: {} };
+  try {
+    const parsed = JSON.parse(raw);
+    return {
+      web: parsed && typeof parsed.web === "object" && parsed.web ? parsed.web : {},
+      app: parsed && typeof parsed.app === "object" && parsed.app ? parsed.app : {},
+    };
+  } catch {
+    return { web: {}, app: {} };
+  }
+}
+
+function pruneOnlineSessions(sessions, nowSec) {
+  let pruned = false;
+  const clean = { web: {}, app: {} };
+  for (const key of ["web", "app"]) {
+    const map = sessions[key] || {};
+    for (const [cid, ts] of Object.entries(map)) {
+      const n = Number(ts);
+      if (Number.isFinite(n) && nowSec - n <= ONLINE_WINDOW_SEC && nowSec - n >= -60) {
+        clean[key][cid] = n;
+      } else {
+        pruned = true;
+      }
+    }
+  }
+  return { clean, pruned };
 }
 
 export default {
@@ -17,7 +55,7 @@ export default {
 
     const reqUrl = new URL(request.url);
 
-    // 1. Web visitor counter API (/visit)
+    // 1. Visitor & online stats API (/visit)
     if (reqUrl.pathname === "/visit" || reqUrl.pathname === "/visit/") {
       const jsonHeaders = {
         ...CORS_HEADERS,
@@ -33,23 +71,105 @@ export default {
       }
 
       const today = getTaipeiDateStr();
-      const dailyKey = `daily:${today}`;
-      const totalKey = "total";
+      const nowSec = Math.floor(Date.now() / 1000);
+      const rawPlatform = (reqUrl.searchParams.get("platform") || "web").toLowerCase();
+      const platform = rawPlatform === "app" ? "app" : "web";
+      const action = (reqUrl.searchParams.get("action") || "get").toLowerCase();
+      const clientId = sanitizeClientId(reqUrl.searchParams.get("cid"));
 
-      let daily = parseInt((await env.VISIT_STATS.get(dailyKey)) || "0", 10) || 0;
-      let total = parseInt((await env.VISIT_STATS.get(totalKey)) || "0", 10) || 0;
+      const legacyDailyKey = `daily:${today}`;
+      const legacyTotalKey = "total";
+      const webDailyKey = `daily:web:${today}`;
+      const webTotalKey = "total:web";
+      const appDailyKey = `daily:app:${today}`;
+      const appTotalKey = "total:app";
+      const onlineKey = "online_sessions";
 
-      if (reqUrl.searchParams.get("action") === "hit") {
-        daily += 1;
-        total += 1;
-        await Promise.all([
-          env.VISIT_STATS.put(dailyKey, String(daily), { expirationTtl: 60 * 60 * 24 * 90 }),
-          env.VISIT_STATS.put(totalKey, String(total)),
-        ]);
+      const [
+        rawWebDaily,
+        rawWebTotal,
+        rawAppDaily,
+        rawAppTotal,
+        rawLegacyDaily,
+        rawLegacyTotal,
+        rawOnline,
+      ] = await Promise.all([
+        env.VISIT_STATS.get(webDailyKey),
+        env.VISIT_STATS.get(webTotalKey),
+        env.VISIT_STATS.get(appDailyKey),
+        env.VISIT_STATS.get(appTotalKey),
+        env.VISIT_STATS.get(legacyDailyKey),
+        env.VISIT_STATS.get(legacyTotalKey),
+        env.VISIT_STATS.get(onlineKey),
+      ]);
+
+      // Seamlessly seed Web counters from legacy keys so historical Web stats are preserved
+      let webDaily = parseInt(rawWebDaily ?? rawLegacyDaily ?? "0", 10) || 0;
+      let webTotal = parseInt(rawWebTotal ?? rawLegacyTotal ?? "0", 10) || 0;
+      let appDaily = parseInt(rawAppDaily || "0", 10) || 0;
+      let appTotal = parseInt(rawAppTotal || "0", 10) || 0;
+
+      const parsedOnline = parseOnlineSessions(rawOnline);
+      const { clean: onlineSessions, pruned } = pruneOnlineSessions(parsedOnline, nowSec);
+
+      const writes = [];
+      let onlineDirty = pruned;
+
+      if (action === "hit") {
+        if (platform === "app") {
+          appDaily += 1;
+          appTotal += 1;
+          writes.push(
+            env.VISIT_STATS.put(appDailyKey, String(appDaily), { expirationTtl: 60 * 60 * 24 * 90 }),
+            env.VISIT_STATS.put(appTotalKey, String(appTotal))
+          );
+        } else {
+          webDaily += 1;
+          webTotal += 1;
+          writes.push(
+            env.VISIT_STATS.put(webDailyKey, String(webDaily), { expirationTtl: 60 * 60 * 24 * 90 }),
+            env.VISIT_STATS.put(webTotalKey, String(webTotal))
+          );
+        }
       }
 
+      if ((action === "hit" || action === "ping") && clientId) {
+        const prevTs = onlineSessions[platform][clientId] || 0;
+        if (action === "hit" || prevTs === 0 || nowSec - prevTs >= PING_WRITE_THROTTLE_SEC) {
+          onlineSessions[platform][clientId] = nowSec;
+          onlineDirty = true;
+        }
+      }
+
+      if (onlineDirty && (action === "hit" || action === "ping")) {
+        writes.push(
+          env.VISIT_STATS.put(onlineKey, JSON.stringify(onlineSessions), {
+            expirationTtl: 60 * 60,
+          })
+        );
+      }
+
+      if (writes.length > 0) {
+        await Promise.all(writes);
+      }
+
+      const webOnline = Object.keys(onlineSessions.web).length;
+      const appOnline = Object.keys(onlineSessions.app).length;
+
       return new Response(
-        JSON.stringify({ date: today, daily, total }),
+        JSON.stringify({
+          date: today,
+          daily: webDaily + appDaily,
+          total: webTotal + appTotal,
+          webDaily,
+          webTotal,
+          appDaily,
+          appTotal,
+          online: webOnline + appOnline,
+          webOnline,
+          appOnline,
+          onlineWindowSec: ONLINE_WINDOW_SEC,
+        }),
         { status: 200, headers: jsonHeaders }
       );
     }

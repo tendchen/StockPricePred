@@ -1,7 +1,9 @@
 package com.tendchen.stockpricepred
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -81,7 +83,7 @@ fun StockInfoScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 1. Web Visitor Statistics Card
+                // 1. Visitor & Live Online Statistics Card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
@@ -99,16 +101,27 @@ fun StockInfoScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "網頁版造訪人數統計",
+                                text = "使用人數與在線統計",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )
-                            if (visitStats.date.isNotBlank()) {
-                                Text(
-                                    text = visitStats.date,
-                                    fontSize = 12.sp,
-                                    color = Color.Gray
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (visitStats.isLoading && visitStats.totalCount > 0L) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                }
+                                if (visitStats.date.isNotBlank()) {
+                                    Text(
+                                        text = visitStats.date,
+                                        fontSize = 12.sp,
+                                        color = Color.Gray
+                                    )
+                                }
                             }
                         }
 
@@ -128,29 +141,114 @@ fun StockInfoScreen(
                                 color = Color.Gray
                             )
                         } else {
+                            // Live online status banner
+                            val onlineColor = Color(0xFF2E7D32)
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.medium,
+                                color = if (visitStats.onlineCount != null) {
+                                    onlineColor.copy(alpha = 0.08f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .background(
+                                                    color = if (visitStats.onlineCount != null) Color(0xFF43A047) else Color.Gray,
+                                                    shape = CircleShape
+                                                )
+                                        )
+                                        if (visitStats.onlineCount != null) {
+                                            Text(
+                                                text = "目前在線",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = "${formatWithCommas(visitStats.onlineCount)} 人",
+                                                fontSize = 18.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = onlineColor
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "目前在線（需更新並部署 Worker 後啟用）",
+                                                fontSize = 12.sp,
+                                                color = Color.Gray
+                                            )
+                                        }
+                                    }
+                                    if (visitStats.onlineCount != null) {
+                                        Text(
+                                            text = "網頁 ${formatWithCommas(visitStats.webOnlineCount)} ｜ App ${formatWithCommas(visitStats.appOnlineCount)}",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Combined total daily & cumulative
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 StatCounterTile(
-                                    label = "單日造訪人數",
+                                    label = "今日造訪合計",
                                     value = formatWithCommas(visitStats.dailyCount),
                                     accentColor = Color(0xFF1E88E5),
                                     modifier = Modifier.weight(1f)
                                 )
                                 StatCounterTile(
-                                    label = "累積造訪人數",
+                                    label = "累積造訪合計",
                                     value = formatWithCommas(visitStats.totalCount),
                                     accentColor = Color(0xFF00897B),
                                     modifier = Modifier.weight(1f)
                                 )
                             }
+
+                            // Platform breakdown (Web vs Android App)
+                            if (visitStats.hasPlatformBreakdown) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    PlatformStatTile(
+                                        title = "網頁版 (Web)",
+                                        dailyValue = formatWithCommas(visitStats.webDailyCount),
+                                        totalValue = formatWithCommas(visitStats.webTotalCount),
+                                        accentColor = Color(0xFF3949AB),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    PlatformStatTile(
+                                        title = "手機 App",
+                                        dailyValue = formatWithCommas(visitStats.appDailyCount),
+                                        totalValue = formatWithCommas(visitStats.appTotalCount),
+                                        accentColor = Color(0xFF8E24AA),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
 
                         Text(
-                            text = "計算規則：以台灣時間（UTC+8）為準，同裝置每日僅計 1 次；Android 端僅唯讀顯示網頁版統計。",
+                            text = "計算規則：以台灣時間（UTC+8）為準，同裝置每日於各平台僅計 1 次；目前在線為近 4 分鐘內活躍裝置數（區分網頁版與手機 App）。",
                             fontSize = 11.sp,
-                            color = Color.Gray
+                            color = Color.Gray,
+                            lineHeight = 16.sp
                         )
                     }
                 }
@@ -260,6 +358,57 @@ private fun StatCounterTile(
                 fontSize = 11.sp,
                 color = Color.Gray
             )
+        }
+    }
+}
+
+@Composable
+private fun PlatformStatTile(
+    title: String,
+    dailyValue: String,
+    totalValue: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.medium,
+        color = accentColor.copy(alpha = 0.07f)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accentColor
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = "今日", fontSize = 11.sp, color = Color.Gray)
+                Text(
+                    text = "$dailyValue 人",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = "累積", fontSize = 11.sp, color = Color.Gray)
+                Text(
+                    text = "$totalValue 人",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }

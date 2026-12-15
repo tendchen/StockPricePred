@@ -4052,18 +4052,39 @@ internal data class TwRealtimeQuote(
         val daily = obj["daily"]?.jsonPrimitive?.longOrNull ?: return null
         val total = obj["total"]?.jsonPrimitive?.longOrNull ?: return null
         val date = obj["date"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val webDailyRaw = obj["webDaily"]?.jsonPrimitive?.longOrNull
+        val webTotalRaw = obj["webTotal"]?.jsonPrimitive?.longOrNull
+        val appDailyRaw = obj["appDaily"]?.jsonPrimitive?.longOrNull
+        val appTotalRaw = obj["appTotal"]?.jsonPrimitive?.longOrNull
+        val onlineRaw = obj["online"]?.jsonPrimitive?.longOrNull
+        val webOnlineRaw = obj["webOnline"]?.jsonPrimitive?.longOrNull
+        val appOnlineRaw = obj["appOnline"]?.jsonPrimitive?.longOrNull
+        val hasBreakdown = webDailyRaw != null || appDailyRaw != null || onlineRaw != null
+
         return VisitStats(
             date = date,
             dailyCount = daily.coerceAtLeast(0L),
             totalCount = total.coerceAtLeast(0L),
+            webDailyCount = (webDailyRaw ?: daily).coerceAtLeast(0L),
+            webTotalCount = (webTotalRaw ?: total).coerceAtLeast(0L),
+            appDailyCount = (appDailyRaw ?: 0L).coerceAtLeast(0L),
+            appTotalCount = (appTotalRaw ?: 0L).coerceAtLeast(0L),
+            onlineCount = onlineRaw?.coerceAtLeast(0L),
+            webOnlineCount = (webOnlineRaw ?: 0L).coerceAtLeast(0L),
+            appOnlineCount = (appOnlineRaw ?: 0L).coerceAtLeast(0L),
+            hasPlatformBreakdown = hasBreakdown,
             isLoading = false,
             errorMessage = null
         )
     }
 
-    suspend fun fetchVisitStats(hit: Boolean): VisitStats {
+    suspend fun fetchVisitStats(
+        action: String = "get",
+        platform: String = "web",
+        clientId: String = ""
+    ): VisitStats {
         return try {
-            val jsonStr = api.getVisitStats(hit = hit)
+            val jsonStr = api.getVisitStats(action = action, platform = platform, clientId = clientId)
             parseVisitStats(jsonStr) ?: VisitStats(
                 isLoading = false,
                 errorMessage = "尚未設定 Cloudflare Worker 計數服務"

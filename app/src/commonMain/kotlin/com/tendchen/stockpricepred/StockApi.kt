@@ -140,11 +140,24 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         return client.get(wrapUrl(fullUrl)).body()
     }
 
-    suspend fun getVisitStats(hit: Boolean): String {
+    suspend fun getVisitStats(
+        action: String = "get",
+        platform: String = "web",
+        clientId: String = ""
+    ): String {
         val nonce = kotlin.random.Random.nextLong()
         val base = "https://stock-proxy.tend-chen.workers.dev/visit"
-        val url = if (hit) "$base?action=hit&_=$nonce" else "$base?_=$nonce"
-        return client.get(url).body()
+        val cleanAction = action.lowercase()
+        val cleanPlatform = if (platform.equals("app", ignoreCase = true)) "app" else "web"
+        val params = buildList {
+            if (cleanAction == "hit" || cleanAction == "ping") {
+                add("action=$cleanAction")
+                add("platform=$cleanPlatform")
+                if (clientId.isNotBlank()) add("cid=$clientId")
+            }
+            add("_=$nonce")
+        }.joinToString("&")
+        return client.get("$base?$params").body()
     }
 }
 

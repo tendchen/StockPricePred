@@ -301,12 +301,37 @@ class StockDetailTest {
 
     @Test
     fun parseVisitStats_parsesValidAndErrorPayloads() {
-        val ok = repository.parseVisitStats("""{"date":"2026-12-13","daily":15,"total":1234}""")
-        assertNotNull(ok)
-        assertEquals("2026-12-13", ok!!.date)
-        assertEquals(15L, ok.dailyCount)
-        assertEquals(1234L, ok.totalCount)
-        assertNull(ok.errorMessage)
+        // Legacy payload (before Worker upgrade)
+        val legacy = repository.parseVisitStats("""{"date":"2026-12-13","daily":15,"total":1234}""")
+        assertNotNull(legacy)
+        assertEquals("2026-12-13", legacy!!.date)
+        assertEquals(15L, legacy.dailyCount)
+        assertEquals(1234L, legacy.totalCount)
+        assertEquals(15L, legacy.webDailyCount)
+        assertEquals(1234L, legacy.webTotalCount)
+        assertEquals(0L, legacy.appDailyCount)
+        assertEquals(0L, legacy.appTotalCount)
+        assertNull(legacy.onlineCount)
+        assertEquals(false, legacy.hasPlatformBreakdown)
+        assertNull(legacy.errorMessage)
+
+        // New payload with Web/App breakdown and live online counts
+        val modern = repository.parseVisitStats(
+            """{"date":"2026-12-15","daily":18,"total":1250,"webDaily":11,"webTotal":1200,"appDaily":7,"appTotal":50,"online":5,"webOnline":3,"appOnline":2,"onlineWindowSec":240}"""
+        )
+        assertNotNull(modern)
+        assertEquals("2026-12-15", modern!!.date)
+        assertEquals(18L, modern.dailyCount)
+        assertEquals(1250L, modern.totalCount)
+        assertEquals(11L, modern.webDailyCount)
+        assertEquals(1200L, modern.webTotalCount)
+        assertEquals(7L, modern.appDailyCount)
+        assertEquals(50L, modern.appTotalCount)
+        assertEquals(5L, modern.onlineCount)
+        assertEquals(3L, modern.webOnlineCount)
+        assertEquals(2L, modern.appOnlineCount)
+        assertEquals(true, modern.hasPlatformBreakdown)
+        assertNull(modern.errorMessage)
 
         val err = repository.parseVisitStats("""{"error":"VISIT_STATS KV not bound"}""")
         assertNotNull(err)

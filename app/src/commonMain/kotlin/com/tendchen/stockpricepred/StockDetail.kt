@@ -7,7 +7,9 @@ expect fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit)
 
 expect fun currentEpochSeconds(): Long
 
-expect fun shouldRecordWebVisit(): Boolean
+expect fun shouldRecordVisit(): Boolean
+
+expect fun visitPlatformKey(): String
 
 expect fun platformDisplayName(): String
 
@@ -168,6 +170,14 @@ data class VisitStats(
     val date: String = "",
     val dailyCount: Long = 0L,
     val totalCount: Long = 0L,
+    val webDailyCount: Long = 0L,
+    val webTotalCount: Long = 0L,
+    val appDailyCount: Long = 0L,
+    val appTotalCount: Long = 0L,
+    val onlineCount: Long? = null,
+    val webOnlineCount: Long = 0L,
+    val appOnlineCount: Long = 0L,
+    val hasPlatformBreakdown: Boolean = false,
     val isLoading: Boolean = false,
     val errorMessage: String? = null
 )

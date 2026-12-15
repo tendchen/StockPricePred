@@ -246,6 +246,7 @@ class StockViewModel {
     private var taiexJob: Job? = null
     private var usIndicesJob: Job? = null
     private var visitJob: Job? = null
+    private var visitHeartbeatJob: Job? = null
     private var quoteSchedulerJob: Job? = null
     private val schedulerWakeChannel = Channel<Unit>(Channel.CONFLATED)
     private val monotonicClockStart = TimeSource.Monotonic.markNow()
@@ -256,6 +257,7 @@ class StockViewModel {
             repository.refreshTwStocks()
         }
         refreshVisitStats()
+        startVisitHeartbeat()
         syncTaiexPolling()
         syncUsIndicesPolling()
         restartQuoteScheduler()
@@ -1073,19 +1075,53 @@ class StockViewModel {
         _activeNewsArticle.value = null
     }
 
-    fun refreshVisitStats() {
+    private fun getOrCreateVisitClientId(): String {
+        val existing = storage.getString("visit_client_id", "").trim()
+        if (existing.isNotEmpty()) return existing
+        val generated = "${visitPlatformKey()}_${currentEpochSeconds()}_${kotlin.random.Random.nextInt(100000, 999999)}"
+        storage.putString("visit_client_id", generated)
+        return generated
+    }
+
+    private fun startVisitHeartbeat() {
+        visitHeartbeatJob?.cancel()
+        if (!shouldRecordVisit()) return
+        visitHeartbeatJob = viewModelScope.launch {
+            while (true) {
+                delay(120_000L)
+                refreshVisitStats(silent = true)
+            }
+        }
+    }
+
+    fun refreshVisitStats(silent: Boolean = false) {
         visitJob?.cancel()
         visitJob = viewModelScope.launch {
             val today = repository.getTodayTaipeiDate()
+            val platform = visitPlatformKey()
+            val canRecord = shouldRecordVisit()
             val lastVisitedDate = storage.getString("last_visit_date", "")
-            val shouldHit = shouldRecordWebVisit() && lastVisitedDate != today
+            val action = when {
+                !canRecord -> "get"
+                lastVisitedDate != today -> "hit"
+                else -> "ping"
+            }
+            val clientId = if (canRecord) getOrCreateVisitClientId() else ""
 
-            _visitStats.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = repository.fetchVisitStats(hit = shouldHit)
-            if (result.errorMessage == null && shouldHit) {
+            if (!silent) {
+                _visitStats.update { it.copy(isLoading = true, errorMessage = null) }
+            }
+            val result = repository.fetchVisitStats(
+                action = action,
+                platform = platform,
+                clientId = clientId
+            )
+            if (result.errorMessage == null && action == "hit") {
                 storage.putString("last_visit_date", result.date.ifBlank { today })
             }
-            _visitStats.value = result
+            if (!silent || result.errorMessage == null || _visitStats.value.totalCount == 0L) {
+                _visitStats.value = result
+            }
         }
     }
 
@@ -1103,6 +1139,7 @@ class StockViewModel {
         taiexJob?.cancel()
         usIndicesJob?.cancel()
         visitJob?.cancel()
+        visitHeartbeatJob?.cancel()
         quoteSchedulerJob?.cancel()
         schedulerWakeChannel.close()
         _isRefreshing.value = false
