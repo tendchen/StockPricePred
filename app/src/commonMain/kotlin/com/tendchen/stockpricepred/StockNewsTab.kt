@@ -42,11 +42,13 @@ internal fun NewsTabContent(
     analystData: AnalystInsightsData? = null,
     currentPrice: Double? = null,
     isTwMarket: Boolean = false,
+    isMarketIndex: Boolean = false,
     onOpenArticle: (StockNewsItem) -> Unit,
     onRefresh: () -> Unit
 ) {
     val settingsStorage = remember { SettingsStorage() }
-    var analystExpanded by remember(analystData?.symbol) { mutableStateOf(true) }
+    var analystExpanded by remember(analystData?.symbol, newsData?.symbol) { mutableStateOf(true) }
+    var showAllAnalyst by remember(newsData?.symbol) { mutableStateOf(false) }
     var newsExpanded by remember(newsData?.symbol) { mutableStateOf(true) }
     var showAllNews by remember {
         mutableStateOf(settingsStorage.getString("news_display_all", "false") == "true")
@@ -56,18 +58,33 @@ internal fun NewsTabContent(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Analyst Insights Card (推薦走勢 / 目標價 vs 目前價位 / 近期評級) - Collapsible
-        AnalystInsightsCard(
-            analystData = analystData,
-            liveCurrentPrice = currentPrice,
-            isTwMarket = isTwMarket,
-            isExpanded = analystExpanded,
-            onToggleExpanded = { analystExpanded = !analystExpanded }
-        )
+        if (isMarketIndex) {
+            // 1. Market Index Analyst / Research Commentary Card (大盤分析師與研究觀點)
+            MarketAnalystArticlesCard(
+                newsData = newsData,
+                isTwMarket = isTwMarket,
+                isExpanded = analystExpanded,
+                onToggleExpanded = { analystExpanded = !analystExpanded },
+                showAll = showAllAnalyst,
+                onSetShowAll = { showAllAnalyst = it },
+                onOpenArticle = onOpenArticle,
+                onRefresh = onRefresh
+            )
+        } else {
+            // 1. Stock Analyst Insights Card (推薦走勢 / 目標價 vs 目前價位 / 近期評級) - Collapsible
+            AnalystInsightsCard(
+                analystData = analystData,
+                liveCurrentPrice = currentPrice,
+                isTwMarket = isTwMarket,
+                isExpanded = analystExpanded,
+                onToggleExpanded = { analystExpanded = !analystExpanded }
+            )
+        }
 
-        // 2. Stock News Card (最新個股新聞 - 可展開/收折 + 切換最近5則/全部)
+        // 2. News Card (最新個股新聞 / 最新大盤新聞 - 可展開/收折 + 切換最近5則/全部)
         StockNewsSectionCard(
             newsData = newsData,
+            isMarketIndex = isMarketIndex,
             isExpanded = newsExpanded,
             onToggleExpanded = { newsExpanded = !newsExpanded },
             showAllNews = showAllNews,
@@ -82,8 +99,183 @@ internal fun NewsTabContent(
 }
 
 @Composable
+private fun MarketAnalystArticlesCard(
+    newsData: StockNewsData?,
+    isTwMarket: Boolean,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    showAll: Boolean,
+    onSetShowAll: (Boolean) -> Unit,
+    onOpenArticle: (StockNewsItem) -> Unit,
+    onRefresh: () -> Unit
+) {
+    val articles = newsData?.analystArticles.orEmpty()
+    val totalCount = articles.size
+    val cardTitle = if (isTwMarket) "大盤分析師／研究觀點" else "華爾街大盤觀點與分析"
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = cardTitle,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (totalCount > 0) {
+                        Text(
+                            text = "($totalCount 則)",
+                            fontSize = 12.sp,
+                            color = Color.Gray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "重新整理分析師觀點",
+                            modifier = Modifier.size(17.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isExpanded) "收折分析師觀點" else "展開分析師觀點",
+                        tint = Color.Gray
+                    )
+                }
+            }
+
+            if (isExpanded) {
+                when {
+                    newsData == null || newsData.isLoading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(120.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                Text(text = "正在載入大盤分析師觀點...", fontSize = 13.sp, color = Color.Gray)
+                            }
+                        }
+                    }
+
+                    articles.isEmpty() -> {
+                        Text(
+                            text = "目前尚無最新大盤分析師／研究機構觀點文章。",
+                            fontSize = 12.5.sp,
+                            color = Color.Gray,
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                    }
+
+                    else -> {
+                        if (totalCount > 5) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (showAll) "顯示全部 $totalCount 則" else "顯示最近 5 則",
+                                    fontSize = 11.sp,
+                                    color = Color.Gray,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                ) {
+                                    Row(modifier = Modifier.padding(2.dp)) {
+                                        NewsLimitChip(
+                                            text = "最近5則",
+                                            selected = !showAll,
+                                            onClick = { onSetShowAll(false) }
+                                        )
+                                        NewsLimitChip(
+                                            text = "全部",
+                                            selected = showAll,
+                                            onClick = { onSetShowAll(true) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val visible = if (showAll) articles else articles.take(5)
+                        visible.forEachIndexed { idx, item ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            }
+                            NewsListItemRow(
+                                item = item,
+                                onClick = { onOpenArticle(item) }
+                            )
+                        }
+
+                        if (!showAll && totalCount > 5) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            TextButton(
+                                onClick = { onSetShowAll(true) },
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "顯示全部 $totalCount 則分析觀點",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StockNewsSectionCard(
     newsData: StockNewsData?,
+    isMarketIndex: Boolean,
     isExpanded: Boolean,
     onToggleExpanded: () -> Unit,
     showAllNews: Boolean,
@@ -92,6 +284,9 @@ private fun StockNewsSectionCard(
     onRefresh: () -> Unit
 ) {
     val totalCount = newsData?.items?.size ?: 0
+    val titleText = if (isMarketIndex) "最新大盤新聞" else "最新個股新聞"
+    val loadingText = if (isMarketIndex) "正在載入大盤新聞..." else "正在載入個股新聞..."
+    val emptyText = if (isMarketIndex) "目前查無最新大盤新聞" else "目前查無此個股之相關新聞"
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -119,7 +314,7 @@ private fun StockNewsSectionCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = "最新個股新聞",
+                        text = titleText,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -152,7 +347,7 @@ private fun StockNewsSectionCard(
                     }
                     Icon(
                         imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (isExpanded) "收折個股新聞" else "展開個股新聞",
+                        contentDescription = if (isExpanded) "收折新聞" else "展開新聞",
                         tint = Color.Gray
                     )
                 }
@@ -172,7 +367,7 @@ private fun StockNewsSectionCard(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(26.dp))
-                                Text(text = "正在載入個股新聞...", fontSize = 13.sp, color = Color.Gray)
+                                Text(text = loadingText, fontSize = 13.sp, color = Color.Gray)
                             }
                         }
                     }
@@ -186,7 +381,7 @@ private fun StockNewsSectionCard(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = newsData.errorMessage ?: "目前查無此個股之相關新聞",
+                                text = newsData.errorMessage ?: emptyText,
                                 fontSize = 13.sp,
                                 color = Color.Gray
                             )

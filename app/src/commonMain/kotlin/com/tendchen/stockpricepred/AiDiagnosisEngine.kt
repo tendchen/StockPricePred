@@ -102,10 +102,12 @@ internal fun buildAiDiagnosisPrompt(
     holdingPosition: StockPositionSummary?
 ): String {
     val marketLabel = if (isTwMarket) "台股" else "美股"
+    val isIndex = isMarketIndexSymbol(symbol)
+    val subjectLabel = if (isIndex) "大盤指數" else "個股"
     val fmt: (Double) -> String = { p -> formatPortfolioUnitPrice(p, isTwMarket) }
     val sb = StringBuilder()
 
-    sb.appendLine("你是一位專業、客觀且重視風險控管的股票分析師。請使用繁體中文（台灣股市習慣用語），根據以下真實即時數據、技術指標、基本面、籌碼／分析師共識、近期新聞與使用者持股狀態，提供具體且可執行的個股深度診斷。")
+    sb.appendLine("你是一位專業、客觀且重視風險控管的股票分析師。請使用繁體中文（台灣股市習慣用語），根據以下真實即時數據、技術指標、基本面、籌碼／分析師觀點、近期新聞與使用者部位狀態，提供具體且可執行的${subjectLabel}深度診斷。")
     sb.appendLine("嚴格規則：")
     sb.appendLine("1. 只能引用以下提供的數據與新聞，絕不捏造未提供的價格、財報數字或新聞事件。")
     sb.appendLine("2. 請直接輸出完整合法的純 JSON（不要加上 markdown 程式碼區塊或額外解說），所有欄位皆須為繁體中文，每個文字欄位精簡扼要（2~3 句內）、具價位紀律。")
@@ -280,11 +282,25 @@ internal fun buildAiDiagnosisPrompt(
         }
     }
 
+    val analystArticles = newsData?.analystArticles.orEmpty().take(4)
+    if (analystArticles.isNotEmpty()) {
+        sb.appendLine()
+        sb.appendLine("【大盤分析師／研究觀點（最新 ${analystArticles.size} 則）】")
+        analystArticles.forEachIndexed { idx, item ->
+            val meta = listOf(item.publishedAt, item.source).filter { it.isNotBlank() }.joinToString(" / ")
+            val shortSummary = item.summary.trim().take(120)
+            sb.appendLine("${idx + 1}. [$meta] ${item.title}")
+            if (shortSummary.isNotBlank() && shortSummary != item.title) {
+                sb.appendLine("   摘要：$shortSummary")
+            }
+        }
+    }
+
     val newsItems = newsData?.items.orEmpty().take(AI_DIAGNOSIS_MAX_NEWS_COUNT)
     sb.appendLine()
     sb.appendLine("【近期相關新聞（最新 ${newsItems.size} 則）】")
     if (newsItems.isEmpty()) {
-        sb.appendLine("- 目前無抓取到最新個股新聞。")
+        sb.appendLine("- 目前無抓取到最新相關新聞。")
     } else {
         newsItems.forEachIndexed { idx, item ->
             val meta = listOf(item.publishedAt, item.source).filter { it.isNotBlank() }.joinToString(" / ")

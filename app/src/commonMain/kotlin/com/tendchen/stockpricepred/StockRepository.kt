@@ -1295,6 +1295,13 @@ internal data class TwRealtimeQuote(
 
     private suspend fun fetchTwMisItem(symbol: String): JsonObject? {
         val cleanSymbol = symbol.uppercase().trim()
+        val twIndex = TwMarketIndex.fromSymbol(cleanSymbol)
+        if (twIndex != null) {
+            val jsonStr = api.getTwseRealtime(twIndex.misChannel)
+            val root = safeParseJson(jsonStr)?.jsonObject ?: return null
+            val msgArray = root["msgArray"]?.jsonArray ?: return null
+            return msgArray.mapNotNull { it as? JsonObject }.firstOrNull()
+        }
         val code = cleanSymbol.removeSuffix(".TW").removeSuffix(".TWO")
         if (code.isBlank()) return null
         val isOtc = cleanSymbol.endsWith(".TWO")
@@ -3108,17 +3115,19 @@ internal data class TwRealtimeQuote(
                         // Keep existing cached quote extra if transient error occurs
                     }
 
-                    // 4. Refresh TW intraday price-volume distribution (分價量表) every 20s poll
-                    try {
-                        val pvStr = api.getTwPriceVolumes(symbol)
-                        val parsedPv = parseTwPriceVolumes(pvStr)
-                        if (parsedPv.isNotEmpty()) {
-                            cachedPriceVolumes = parsedPv
+                    // 4. Refresh TW intraday price-volume distribution (分價量表) every 20s poll (not applicable for market indices)
+                    if (!isMarketIndexSymbol(symbol)) {
+                        try {
+                            val pvStr = api.getTwPriceVolumes(symbol)
+                            val parsedPv = parseTwPriceVolumes(pvStr)
+                            if (parsedPv.isNotEmpty()) {
+                                cachedPriceVolumes = parsedPv
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Keep existing cached price-volume table if transient error occurs
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        // Keep existing cached price-volume table if transient error occurs
                     }
 
                     // Resolve intraday series against live TWSE MIS so 09:00 open switches immediately to today's live session
@@ -3472,9 +3481,84 @@ internal data class TwRealtimeQuote(
         }
     }
 
+    internal fun isoDateToTaipeiNoonEpochSec(dateStr: String): Long? {
+        val parts = dateStr.trim().split("-")
+        if (parts.size < 3) return null
+        val y0 = parts[0].toIntOrNull() ?: return null
+        val m0 = parts[1].toIntOrNull() ?: return null
+        val d = parts[2].toIntOrNull() ?: return null
+        if (m0 !in 1..12 || d !in 1..31) return null
+        val y = if (m0 <= 2) y0 - 1 else y0
+        val era = if (y >= 0) y / 400 else (y - 399) / 400
+        val yoe = y - era * 400
+        val mPrime = if (m0 > 2) m0 - 3 else m0 + 9
+        val doy = (153 * mPrime + 2) / 5 + d - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        val daysSinceEpoch = era * 146097L + doe - 719468L
+        return daysSinceEpoch * 86400L + 4L * 3600L // 12:00 Asia/Taipei
+    }
+
+    internal fun parseFinMindTechnicalPoints(jsonStr: String, isTwMarket: Boolean = true): List<TechnicalPoint> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val data = root["data"]?.jsonArray ?: return emptyList()
+        val timestamps = mutableListOf<Long>()
+        val opens = mutableListOf<Double>()
+        val highs = mutableListOf<Double>()
+        val lows = mutableListOf<Double>()
+        val closes = mutableListOf<Double>()
+        val volumes = mutableListOf<Double>()
+        val seenDates = HashSet<String>()
+
+        for (el in data) {
+            val obj = el as? JsonObject ?: continue
+            val isoDate = extractIsoDatePrefix(obj["date"]?.jsonPrimitive?.contentOrNull) ?: continue
+            if (!seenDates.add(isoDate)) continue
+            val ts = isoDateToTaipeiNoonEpochSec(isoDate) ?: continue
+            val close = jsonDoubleOrNull(obj, "close")?.takeIf { it > 0.0 } ?: continue
+            val open = jsonDoubleOrNull(obj, "open")?.takeIf { it > 0.0 } ?: close
+            val high = jsonDoubleOrNull(obj, "max")?.takeIf { it > 0.0 } ?: close
+            val low = jsonDoubleOrNull(obj, "min")?.takeIf { it > 0.0 } ?: close
+            val volShares = jsonDoubleOrNull(obj, "Trading_Volume")?.coerceAtLeast(0.0) ?: 0.0
+            timestamps.add(ts)
+            opens.add(open)
+            highs.add(maxOf(high, open, close))
+            lows.add(minOf(low, open, close))
+            closes.add(close)
+            volumes.add(volShares)
+        }
+        return computeTechnicalPoints(
+            timestamps = timestamps,
+            closes = closes,
+            volumes = volumes,
+            isTwMarket = isTwMarket,
+            tzOffsetSec = 28800L,
+            opens = opens,
+            highs = highs,
+            lows = lows
+        )
+    }
+
     suspend fun fetchTechnicalData(symbol: String, isTwMarket: Boolean): TechnicalData {
-        val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
+        val twIndex = TwMarketIndex.fromSymbol(symbol)
+        val isTw = isTwMarket || twIndex != null || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
         return try {
+            // Yahoo Finance v8 chart does not serve ^TWOII (TPEx); fetch 5y daily OHLCV directly from FinMind
+            if (twIndex == TwMarketIndex.TPEX) {
+                val startDate = formatEpochSecToDate(
+                    (currentEpochSeconds() - 5L * 366L * 86400L).coerceAtLeast(0L),
+                    tzOffsetSec = 28800L
+                )
+                val fmJson = api.getFinMindData("TaiwanStockPrice", "TPEx", startDate)
+                val fmPoints = parseFinMindTechnicalPoints(fmJson, isTwMarket = true)
+                return TechnicalData(
+                    symbol = symbol,
+                    isTwMarket = true,
+                    points = fmPoints,
+                    isLoading = false,
+                    errorMessage = if (fmPoints.isEmpty()) "目前無法取得櫃買指數技術面歷史資料" else null
+                )
+            }
+
             val jsonStr = api.getChart(symbol, range = "5y", interval = "1d")
             val root = safeParseJson(jsonStr)?.jsonObject
             val result = root?.get("chart")?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
@@ -3514,7 +3598,7 @@ internal data class TwRealtimeQuote(
                 volumes.add(vol)
             }
 
-            val points = computeTechnicalPoints(
+            var points = computeTechnicalPoints(
                 timestamps = timestamps,
                 closes = closes,
                 volumes = volumes,
@@ -3524,6 +3608,15 @@ internal data class TwRealtimeQuote(
                 highs = highs,
                 lows = lows
             )
+            // Fallback to FinMind TAIEX if Yahoo returned empty for ^TWII
+            if (points.isEmpty() && twIndex == TwMarketIndex.TAIEX) {
+                val startDate = formatEpochSecToDate(
+                    (currentEpochSeconds() - 5L * 366L * 86400L).coerceAtLeast(0L),
+                    tzOffsetSec = 28800L
+                )
+                val fmJson = api.getFinMindData("TaiwanStockPrice", "TAIEX", startDate)
+                points = parseFinMindTechnicalPoints(fmJson, isTwMarket = true)
+            }
             TechnicalData(
                 symbol = symbol,
                 isTwMarket = isTw,
@@ -5501,7 +5594,100 @@ internal data class TwRealtimeQuote(
     }
 
     suspend fun fetchStockNews(symbol: String, isTwMarket: Boolean): StockNewsData {
+        if (TwMarketIndex.fromSymbol(symbol) != null) {
+            return fetchTwMarketIndexNews(symbol)
+        }
+        if (UsMarketIndex.fromSymbol(symbol) != null) {
+            return fetchUsMarketIndexNews(symbol)
+        }
         return if (isTwMarket) fetchTwStockNews(symbol) else fetchUsStockNews(symbol)
+    }
+
+    private suspend fun fetchTwMarketIndexNews(symbol: String): StockNewsData = coroutineScope {
+        val marketDeferred = async {
+            try {
+                parseTwStockNewsRss(api.getTwMarketCategoryRss("tw-market"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        val researchDeferred = async {
+            try {
+                parseTwStockNewsRss(api.getTwMarketCategoryRss("research"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        val marketItems = marketDeferred.await()
+        val researchItems = researchDeferred.await()
+
+        val sortedMarket = if (TwMarketIndex.fromSymbol(symbol) == TwMarketIndex.TPEX) {
+            val otcKeywords = listOf("櫃買", "上櫃", "OTC", "中小型", "內資")
+            marketItems.sortedByDescending { item ->
+                if (otcKeywords.any { kw -> item.title.contains(kw, ignoreCase = true) }) 1 else 0
+            }
+        } else {
+            marketItems
+        }
+
+        StockNewsData(
+            symbol = symbol,
+            items = sortedMarket.take(30),
+            analystArticles = researchItems.take(20),
+            isLoading = false,
+            errorMessage = if (sortedMarket.isEmpty() && researchItems.isEmpty()) {
+                "目前無法取得台股大盤新聞，請稍後再試"
+            } else null
+        )
+    }
+
+    private suspend fun fetchUsMarketIndexNews(symbol: String): StockNewsData = coroutineScope {
+        val usIndex = UsMarketIndex.fromSymbol(symbol)
+        val outlookQuery = when (usIndex) {
+            UsMarketIndex.SP500 -> "S&P 500 analyst outlook forecast"
+            UsMarketIndex.NASDAQ -> "Nasdaq tech stocks analyst outlook"
+            UsMarketIndex.DOW -> "Dow Jones Wall Street strategist outlook"
+            UsMarketIndex.SOX -> "Semiconductor stocks analyst outlook"
+            null -> "US stock market analyst outlook"
+        }
+        val indexNewsDeferred = async {
+            try {
+                val json = api.searchSymbolJson(query = symbol, quotesCount = 0, newsCount = 25)
+                parseYahooSearchNews(json, symbol, emptyMap(), emptyMap())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        val analystNewsDeferred = async {
+            try {
+                val json = api.searchSymbolJson(query = outlookQuery, quotesCount = 0, newsCount = 15)
+                parseYahooSearchNews(json, symbol, emptyMap(), emptyMap())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        val indexNews = indexNewsDeferred.await()
+        val rawAnalyst = analystNewsDeferred.await()
+        val seenNewsTitles = indexNews.map { it.title.lowercase() }.toHashSet()
+        val analystArticles = rawAnalyst.filter { it.title.lowercase() !in seenNewsTitles }.ifEmpty { rawAnalyst }
+
+        StockNewsData(
+            symbol = symbol,
+            items = indexNews.take(30),
+            analystArticles = analystArticles.take(15),
+            isLoading = false,
+            errorMessage = if (indexNews.isEmpty() && analystArticles.isEmpty()) {
+                "目前無法取得美股大盤新聞，請稍後再試"
+            } else null
+        )
     }
 
     suspend fun fetchTwStockNews(symbol: String): StockNewsData {

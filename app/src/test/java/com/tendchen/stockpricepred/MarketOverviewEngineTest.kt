@@ -129,4 +129,59 @@ class MarketOverviewEngineTest {
             )
         )
     }
+
+    @Test
+    fun marketIndexHelpers_identifyTwAndUsIndicesCorrectly() {
+        assertTrue(isMarketIndexSymbol("^TWII"))
+        assertTrue(isMarketIndexSymbol("^twoii"))
+        assertTrue(isMarketIndexSymbol("^GSPC"))
+        assertTrue(isMarketIndexSymbol("^SOX"))
+        assertTrue(!isMarketIndexSymbol("2330.TW"))
+        assertTrue(!isMarketIndexSymbol("NVDA"))
+
+        assertTrue(isTwMarketIndexSymbol("^TWII"))
+        assertTrue(isTwMarketIndexSymbol("^TWOII"))
+        assertTrue(!isTwMarketIndexSymbol("^GSPC"))
+        assertTrue(!isTwMarketIndexSymbol("2330.TW"))
+
+        assertEquals("加權指數", marketIndexDisplayName("^TWII"))
+        assertEquals("櫃買指數", marketIndexDisplayName("^TWOII"))
+        assertEquals("標普 500", marketIndexDisplayName("^GSPC"))
+        assertEquals("費城半導體", marketIndexDisplayName("^SOX"))
+        assertNull(marketIndexDisplayName("2330.TW"))
+    }
+
+    @Test
+    fun isoDateToTaipeiNoonEpochSec_parsesValidAndRejectsInvalidDates() {
+        val ts1 = repository.isoDateToTaipeiNoonEpochSec("2025-01-02")
+        val ts2 = repository.isoDateToTaipeiNoonEpochSec("2025-01-03")
+        assertNotNull(ts1)
+        assertNotNull(ts2)
+        assertEquals(86_400L, ts2!! - ts1!!)
+        assertNull(repository.isoDateToTaipeiNoonEpochSec("invalid-date"))
+        assertNull(repository.isoDateToTaipeiNoonEpochSec("2025-13-40"))
+    }
+
+    @Test
+    fun parseFinMindTechnicalPoints_parsesTpexDailyBarsAndComputesIndicators() {
+        val rows = (1..25).joinToString(",") { day ->
+            val dd = day.toString().padStart(2, '0')
+            val base = 250.0 + day * 0.8
+            """{"date":"2025-03-$dd","stock_id":"TPEx","Trading_Volume":${1_000_000L + day * 50_000L},"open":${base - 0.5},"max":${base + 1.2},"min":${base - 1.1},"close":$base}"""
+        }
+        val json = """{"msg":"success","status":200,"data":[$rows]}"""
+
+        val points = repository.parseFinMindTechnicalPoints(json, isTwMarket = true)
+        assertEquals(25, points.size)
+        assertEquals("2025-03-01", points.first().date)
+        assertEquals("2025-03-25", points.last().date)
+        assertNotNull(points.last().ma5)
+        assertNotNull(points.last().ma20)
+        assertNotNull(points.last().rsi14)
+        assertNotNull(points.last().k9)
+        assertNotNull(points.last().d9)
+
+        val sr = computeSupportResistanceSummary(points = points, livePrice = points.last().close)
+        assertNotNull(sr)
+    }
 }

@@ -52,13 +52,21 @@ fun StockDetailScreen(
     hasUserGeminiApiKey: Boolean = false,
     onRequestAiDiagnosis: (TradeSignalReport?, Boolean) -> Unit = { _, _ -> },
     onOpenGeminiSettings: () -> Unit = {},
+    twListedSectors: MarketSectorsData? = null,
+    twOtcSectors: MarketSectorsData? = null,
+    usSectors: MarketSectorsData? = null,
+    twIndexQuotes: Map<TwMarketIndex, StockQuote> = emptyMap(),
+    usIndexQuotes: Map<UsMarketIndex, StockQuote> = emptyMap(),
+    selectedTwSectorBoard: SectorBoard = SectorBoard.TW_LISTED,
+    onSelectTwSectorBoard: (SectorBoard) -> Unit = {},
     selectedTab: DetailTab,
     onSelectTab: (DetailTab) -> Unit,
     isTwMarket: Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val effectiveIsTw = detail?.isTwMarket ?: isTwMarket
+    val isMarketIndex = remember(symbol) { isMarketIndexSymbol(symbol) }
+    val effectiveIsTw = if (isMarketIndex) isTwMarketIndexSymbol(symbol) else (detail?.isTwMarket ?: isTwMarket)
     val referencePrice = detail?.referencePrice ?: quote?.previousClose?.toDouble()?.takeIf { it > 0.0 }
     val tradingScrollState = rememberScrollState()
     val technicalScrollState = rememberScrollState()
@@ -113,6 +121,9 @@ fun StockDetailScreen(
         mutableStateOf(settingsStorage.getString("trading_intraday_day_trade_overlay", "false") == "true")
     }
     var intradayChartExpanded by remember { mutableStateOf(true) }
+    var indexOverviewExpanded by remember {
+        mutableStateOf(settingsStorage.getString("index_detail_overview_expanded", "true") != "false")
+    }
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
     var recentTradesExpanded by remember { mutableStateOf(true) }
@@ -164,6 +175,7 @@ fun StockDetailScreen(
     }
     val dayTradeReport = remember(
         symbol,
+        isMarketIndex,
         effectiveIsTw,
         quote,
         detail,
@@ -171,15 +183,19 @@ fun StockDetailScreen(
         monthlyAvgVolume,
         afterHoursData
     ) {
-        computeDayTradeReport(
-            symbol = symbol,
-            isTwMarket = effectiveIsTw,
-            quote = quote,
-            detail = detail,
-            technicalPoints = technicalData?.points.orEmpty(),
-            monthlyAvgVolume = monthlyAvgVolume,
-            afterHoursData = afterHoursData
-        )
+        if (isMarketIndex) {
+            null
+        } else {
+            computeDayTradeReport(
+                symbol = symbol,
+                isTwMarket = effectiveIsTw,
+                quote = quote,
+                detail = detail,
+                technicalPoints = technicalData?.points.orEmpty(),
+                monthlyAvgVolume = monthlyAvgVolume,
+                afterHoursData = afterHoursData
+            )
+        }
     }
 
     if (activeNewsArticle != null) {
@@ -233,7 +249,22 @@ fun StockDetailScreen(
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    if (effectiveIsTw) {
+                    if (isMarketIndex) {
+                        Text(
+                            text = displayName,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${if (effectiveIsTw) "台股大盤" else "美股大盤"} · $symbol",
+                            fontSize = 12.sp,
+                            color = Color.Gray,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (effectiveIsTw) {
                         val isNameFound = displayName != symbol
                         Text(
                             text = if (isNameFound) displayName else symbol,
@@ -281,8 +312,12 @@ fun StockDetailScreen(
                 }
             }
 
-            // Tabs: 交易面 / 技術面 / 基本面 / 消息面 (TW & US)
-            val tabs = listOf(DetailTab.TRADING, DetailTab.TECHNICAL, DetailTab.FUNDAMENTAL, DetailTab.NEWS)
+            // Tabs: Market Index = 交易面 / 技術面 / 消息面; Stock = 交易面 / 技術面 / 基本面 / 消息面
+            val tabs = if (isMarketIndex) {
+                listOf(DetailTab.TRADING, DetailTab.TECHNICAL, DetailTab.NEWS)
+            } else {
+                listOf(DetailTab.TRADING, DetailTab.TECHNICAL, DetailTab.FUNDAMENTAL, DetailTab.NEWS)
+            }
             val effectiveSelectedTab = if (selectedTab in tabs) selectedTab else DetailTab.TRADING
             PrimaryTabRow(
                 selectedTabIndex = tabs.indexOf(effectiveSelectedTab).coerceAtLeast(0),
@@ -330,6 +365,7 @@ fun StockDetailScreen(
                                 nearestSupport = nearestSupportLevel,
                                 nearestResistance = nearestResistanceLevel,
                                 isTwMarket = effectiveIsTw,
+                                isMarketIndex = isMarketIndex,
                                 isDetailed = showDetailedSummary,
                                 onSetDetailed = { detailed ->
                                     showDetailedSummary = detailed
@@ -338,22 +374,24 @@ fun StockDetailScreen(
                             )
                         }
 
-                        // 1.5 User Holding Summary for this stock (持股均價、個股現值、累積與當日損益，可收折)
-                        DetailTradingHoldingCard(
-                            symbol = symbol,
-                            position = holdingPosition,
-                            isTwMarket = effectiveIsTw,
-                            isExpanded = holdingExpanded,
-                            onToggleExpanded = {
-                                val next = !holdingExpanded
-                                holdingExpanded = next
-                                settingsStorage.putString("trading_holding_expanded", next.toString())
-                            },
-                            onAddTrade = onAddTrade,
-                            onOpenPortfolio = onOpenPortfolio
-                        )
+                        // 1.5 User Holding Summary (stocks only)
+                        if (!isMarketIndex) {
+                            DetailTradingHoldingCard(
+                                symbol = symbol,
+                                position = holdingPosition,
+                                isTwMarket = effectiveIsTw,
+                                isExpanded = holdingExpanded,
+                                onToggleExpanded = {
+                                    val next = !holdingExpanded
+                                    holdingExpanded = next
+                                    settingsStorage.putString("trading_holding_expanded", next.toString())
+                                },
+                                onAddTrade = onAddTrade,
+                                onOpenPortfolio = onOpenPortfolio
+                            )
+                        }
 
-                        // 1.8 Buy/Sell Zone & Risk-Reward Signal Engine (方案 A：免 Key 多因子買賣點＋持股診斷)
+                        // 1.8 Buy/Sell Zone & Risk-Reward Signal Engine (方案 A：免 Key 多因子買賣點＋道氏／波浪推斷)
                         DetailTradeSignalCard(
                             report = tradeSignalReport,
                             isLoading = technicalData?.isLoading == true && tradeSignalReport == null,
@@ -371,13 +409,15 @@ fun StockDetailScreen(
                             }
                         )
 
-                        // 1.9 Gemini AI Deep Diagnosis (方案 B：結合新聞＋財報＋籌碼＋持股之 AI 深度診斷)
+                        // 1.9 Gemini AI Deep Diagnosis (方案 B：結合新聞＋分析師觀點＋技術面之 AI 深度診斷)
+                        val aiNewsCount = ((newsData?.items?.size ?: 0) + (newsData?.analystArticles?.size ?: 0))
+                            .coerceAtMost(AI_DIAGNOSIS_MAX_NEWS_COUNT)
                         DetailAiDiagnosisCard(
                             diagnosis = aiDiagnosis,
                             geminiModelId = geminiModelId,
                             hasUserApiKey = hasUserGeminiApiKey,
-                            newsCount = (newsData?.items?.size ?: 0).coerceAtMost(AI_DIAGNOSIS_MAX_NEWS_COUNT),
-                            hasHolding = holdingPosition?.isOpen == true,
+                            newsCount = aiNewsCount,
+                            hasHolding = !isMarketIndex && holdingPosition?.isOpen == true,
                             isExpanded = aiDiagnosisExpanded,
                             onToggleExpanded = {
                                 val next = !aiDiagnosisExpanded
@@ -422,10 +462,10 @@ fun StockDetailScreen(
                             overnightTrackHigh = detail?.overnightTrackHigh,
                             overnightTrackLow = detail?.overnightTrackLow,
                             overnightTrackCount = detail?.overnightTrackCount ?: 0,
-                            dayTradeOrbHigh = dayTradeReport?.orb15?.high,
-                            dayTradeOrbLow = dayTradeReport?.orb15?.low,
-                            dayTradePocPrice = dayTradeReport?.keyLevels?.pocPrice,
-                            showDayTradeOverlay = showIntradayDayTradeOverlay,
+                            dayTradeOrbHigh = if (isMarketIndex) null else dayTradeReport?.orb15?.high,
+                            dayTradeOrbLow = if (isMarketIndex) null else dayTradeReport?.orb15?.low,
+                            dayTradePocPrice = if (isMarketIndex) null else dayTradeReport?.keyLevels?.pocPrice,
+                            showDayTradeOverlay = if (isMarketIndex) false else showIntradayDayTradeOverlay,
                             onToggleDayTradeOverlay = { enabled ->
                                 showIntradayDayTradeOverlay = enabled
                                 settingsStorage.putString("trading_intraday_day_trade_overlay", enabled.toString())
@@ -436,72 +476,98 @@ fun StockDetailScreen(
                             onToggleExpanded = { intradayChartExpanded = !intradayChartExpanded }
                         )
 
-                        // 2.5 Day-Trading / Short-Term Intraday Radar (當沖／短線雷達：VWAP/ORB/RVOL/ATR/POC/Pivot/損益兩平與日內RR)
-                        DetailDayTradeCard(
-                            report = dayTradeReport,
-                            isLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
-                            isTwMarket = effectiveIsTw,
-                            isExpanded = dayTradeExpanded,
-                            isDetailed = dayTradeDetailed,
-                            onToggleExpanded = {
-                                val next = !dayTradeExpanded
-                                dayTradeExpanded = next
-                                settingsStorage.putString("trading_day_trade_expanded", next.toString())
-                            },
-                            onSetDetailed = { detailed ->
-                                dayTradeDetailed = detailed
-                                settingsStorage.putString("trading_day_trade_detailed", detailed.toString())
+                        if (isMarketIndex) {
+                            // Full Detailed Market Overview & Sector Performance inside Market Index Trading Tab
+                            val activeBoard = if (effectiveIsTw) selectedTwSectorBoard else SectorBoard.US_SECTORS
+                            val activeSectors = when (activeBoard) {
+                                SectorBoard.TW_LISTED -> twListedSectors
+                                SectorBoard.TW_OTC -> twOtcSectors
+                                SectorBoard.US_SECTORS -> usSectors
                             }
-                        )
-
-                        // 3. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
-                        if (effectiveIsTw) {
-                            TwOrderBookCard(
-                                orderBook = detail?.orderBook,
-                                referencePrice = referencePrice,
-                                isLoading = detail?.isLoading == true,
-                                isExpanded = orderBookExpanded,
-                                onToggleExpanded = { orderBookExpanded = !orderBookExpanded }
+                            HomeMarketOverviewCard(
+                                isTwMarket = effectiveIsTw,
+                                selectedBoard = activeBoard,
+                                sectorsData = activeSectors,
+                                twQuotes = if (effectiveIsTw) twIndexQuotes else emptyMap(),
+                                usQuotes = if (!effectiveIsTw) usIndexQuotes else emptyMap(),
+                                isExpanded = indexOverviewExpanded,
+                                isDetailed = true,
+                                allowDetailToggle = false,
+                                onToggleExpanded = {
+                                    val next = !indexOverviewExpanded
+                                    indexOverviewExpanded = next
+                                    settingsStorage.putString("index_detail_overview_expanded", next.toString())
+                                },
+                                onSelectTwBoard = onSelectTwSectorBoard
                             )
-                        }
+                        } else {
+                            // 2.5 Day-Trading / Short-Term Intraday Radar (當沖／短線雷達：VWAP/ORB/RVOL/ATR/POC/Pivot/損益兩平與日內RR)
+                            DetailDayTradeCard(
+                                report = dayTradeReport,
+                                isLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
+                                isTwMarket = effectiveIsTw,
+                                isExpanded = dayTradeExpanded,
+                                isDetailed = dayTradeDetailed,
+                                onToggleExpanded = {
+                                    val next = !dayTradeExpanded
+                                    dayTradeExpanded = next
+                                    settingsStorage.putString("trading_day_trade_expanded", next.toString())
+                                },
+                                onSetDetailed = { detailed ->
+                                    dayTradeDetailed = detailed
+                                    settingsStorage.putString("trading_day_trade_detailed", detailed.toString())
+                                }
+                            )
 
-                        // 4. Recent Trades (前五筆 / 前十筆成交明細) - Placed right below 5-level order book
-                        RecentTradesCard(
-                            trades = detail?.recentTrades.orEmpty(),
-                            referencePrice = referencePrice,
-                            isTwMarket = effectiveIsTw,
-                            isLoading = detail?.isLoading == true,
-                            errorMessage = detail?.errorMessage,
-                            isExpanded = recentTradesExpanded,
-                            onToggleExpanded = { recentTradesExpanded = !recentTradesExpanded },
-                            tradeLimit = recentTradesLimit,
-                            onSelectTradeLimit = { limit ->
-                                recentTradesLimit = limit
-                                settingsStorage.putString("trading_recent_trades_limit", limit.toString())
+                            // 3. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
+                            if (effectiveIsTw) {
+                                TwOrderBookCard(
+                                    orderBook = detail?.orderBook,
+                                    referencePrice = referencePrice,
+                                    isLoading = detail?.isLoading == true,
+                                    isExpanded = orderBookExpanded,
+                                    onToggleExpanded = { orderBookExpanded = !orderBookExpanded }
+                                )
                             }
-                        )
 
-                        // 5. TW Intraday Price-Volume Distribution (分價量表) - Only for TW Market
-                        if (effectiveIsTw) {
-                            TwPriceVolumeCard(
-                                symbol = symbol,
-                                priceVolumes = detail?.priceVolumes.orEmpty(),
-                                currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
+                            // 4. Recent Trades (前五筆 / 前十筆成交明細) - Placed right below 5-level order book
+                            RecentTradesCard(
+                                trades = detail?.recentTrades.orEmpty(),
                                 referencePrice = referencePrice,
+                                isTwMarket = effectiveIsTw,
                                 isLoading = detail?.isLoading == true,
-                                isExpanded = priceVolumeExpanded,
-                                onToggleExpanded = { priceVolumeExpanded = !priceVolumeExpanded }
+                                errorMessage = detail?.errorMessage,
+                                isExpanded = recentTradesExpanded,
+                                onToggleExpanded = { recentTradesExpanded = !recentTradesExpanded },
+                                tradeLimit = recentTradesLimit,
+                                onSelectTradeLimit = { limit ->
+                                    recentTradesLimit = limit
+                                    settingsStorage.putString("trading_recent_trades_limit", limit.toString())
+                                }
                             )
-                        }
 
-                        // 6. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
-                        if (effectiveIsTw) {
-                            TwAfterHoursCard(
-                                afterHoursData = afterHoursData,
-                                isExpanded = afterHoursExpanded,
-                                onToggleExpanded = { afterHoursExpanded = !afterHoursExpanded },
-                                onOpenDetail = { activeAfterHoursDetail = it }
-                            )
+                            // 5. TW Intraday Price-Volume Distribution (分價量表) - Only for TW Market
+                            if (effectiveIsTw) {
+                                TwPriceVolumeCard(
+                                    symbol = symbol,
+                                    priceVolumes = detail?.priceVolumes.orEmpty(),
+                                    currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
+                                    referencePrice = referencePrice,
+                                    isLoading = detail?.isLoading == true,
+                                    isExpanded = priceVolumeExpanded,
+                                    onToggleExpanded = { priceVolumeExpanded = !priceVolumeExpanded }
+                                )
+                            }
+
+                            // 6. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
+                            if (effectiveIsTw) {
+                                TwAfterHoursCard(
+                                    afterHoursData = afterHoursData,
+                                    isExpanded = afterHoursExpanded,
+                                    onToggleExpanded = { afterHoursExpanded = !afterHoursExpanded },
+                                    onOpenDetail = { activeAfterHoursDetail = it }
+                                )
+                            }
                         }
                     }
                 }
@@ -544,6 +610,7 @@ fun StockDetailScreen(
                                 analystData = analystData,
                                 currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
                                 isTwMarket = effectiveIsTw,
+                                isMarketIndex = isMarketIndex,
                                 onOpenArticle = onOpenNewsArticle,
                                 onRefresh = onRefreshNews
                             )
@@ -566,6 +633,7 @@ private fun PriceSummaryCard(
     nearestSupport: NearestSrLevel?,
     nearestResistance: NearestSrLevel?,
     isTwMarket: Boolean,
+    isMarketIndex: Boolean = false,
     isDetailed: Boolean,
     onSetDetailed: (Boolean) -> Unit
 ) {
@@ -606,7 +674,7 @@ private fun PriceSummaryCard(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "$${formatPriceText(quote.currentPrice)}",
+                        text = if (isMarketIndex) formatIndexPoints(quote.currentPrice) else "$${formatPriceText(quote.currentPrice)}",
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Bold,
                         color = changeColor,
@@ -658,7 +726,7 @@ private fun PriceSummaryCard(
                                     )
                                 }
                                 Text(
-                                    text = "$${formatPriceText(extPrice)}",
+                                    text = if (isMarketIndex) formatIndexPoints(extPrice) else "$${formatPriceText(extPrice)}",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = extColor,

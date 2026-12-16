@@ -114,3 +114,13 @@ enum class UsMarketIndex(
         }
     }
 }
+
+fun isTwMarketIndexSymbol(symbol: String): Boolean =
+    TwMarketIndex.fromSymbol(symbol) != null
+
+fun isMarketIndexSymbol(symbol: String): Boolean =
+    TwMarketIndex.fromSymbol(symbol) != null || UsMarketIndex.fromSymbol(symbol) != null
+
+fun marketIndexDisplayName(symbol: String): String? =
+    TwMarketIndex.fromSymbol(symbol)?.displayName ?: UsMarketIndex.fromSymbol(symbol)?.displayName
+

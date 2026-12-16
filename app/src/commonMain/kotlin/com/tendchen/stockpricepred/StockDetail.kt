@@ -315,6 +315,7 @@ data class StockNewsItem(
 data class StockNewsData(
     val symbol: String,
     val items: List<StockNewsItem> = emptyList(),
+    val analystArticles: List<StockNewsItem> = emptyList(),
     val isLoading: Boolean = true,
     val errorMessage: String? = null
 )

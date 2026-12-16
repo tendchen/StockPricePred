@@ -116,7 +116,6 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val usSectors by viewModel.usSectors.collectAsState()
     val selectedTwSectorBoard by viewModel.selectedTwSectorBoard.collectAsState()
     val homeMarketOverviewExpanded by viewModel.homeMarketOverviewExpanded.collectAsState()
-    val homeMarketOverviewDetailed by viewModel.homeMarketOverviewDetailed.collectAsState()
     val selectedNewsData by viewModel.selectedNewsData.collectAsState()
     val selectedAnalystData by viewModel.selectedAnalystData.collectAsState()
     val activeNewsArticle by viewModel.activeNewsArticle.collectAsState()
@@ -322,10 +321,19 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 onBack = { showInfoScreen = false }
             )
         } else if (activeSymbol != null) {
+            val activeIsMarketIndex = isMarketIndexSymbol(activeSymbol)
+            val activeIsTwMarket = if (activeIsMarketIndex) {
+                isTwMarketIndexSymbol(activeSymbol)
+            } else {
+                market == "TW"
+            }
+            val activeQuote = TwMarketIndex.fromSymbol(activeSymbol)?.let { twIndexQuotes[it] }
+                ?: UsMarketIndex.fromSymbol(activeSymbol)?.let { usIndexQuotes[it] }
+                ?: uiState[activeSymbol]
             StockDetailScreen(
                 symbol = activeSymbol,
                 displayName = viewModel.getDisplayName(activeSymbol, 16),
-                quote = uiState[activeSymbol],
+                quote = activeQuote,
                 detail = selectedStockDetail,
                 technicalData = selectedTechnicalData,
                 fundamentalData = selectedFundamentalData,
@@ -338,7 +346,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 onRefreshNews = { viewModel.refreshStockNews() },
                 isTradingRefreshing = isTradingRefreshing,
                 onRefreshTrading = { viewModel.refreshTradingDetail() },
-                holdingPosition = portfolioSummary.positionsBySymbol[activeSymbol],
+                holdingPosition = if (activeIsMarketIndex) null else portfolioSummary.positionsBySymbol[activeSymbol],
                 aiDiagnosis = aiDiagnosisResult?.takeIf { it.symbol == activeSymbol },
                 geminiModelId = geminiModel,
                 hasUserGeminiApiKey = geminiApiKey.isNotBlank(),
@@ -346,13 +354,20 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                     viewModel.requestAiDiagnosis(
                         symbol = activeSymbol,
                         displayName = viewModel.getDisplayName(activeSymbol, 16),
-                        isTwMarket = isTwMarket,
+                        isTwMarket = activeIsTwMarket,
                         signalReport = signalReport,
-                        holdingPosition = portfolioSummary.positionsBySymbol[activeSymbol],
+                        holdingPosition = if (activeIsMarketIndex) null else portfolioSummary.positionsBySymbol[activeSymbol],
                         forceRefresh = forceRefresh
                     )
                 },
                 onOpenGeminiSettings = { showGeminiConfigDialog = true },
+                twListedSectors = twListedSectors,
+                twOtcSectors = twOtcSectors,
+                usSectors = usSectors,
+                twIndexQuotes = twIndexQuotes,
+                usIndexQuotes = usIndexQuotes,
+                selectedTwSectorBoard = selectedTwSectorBoard,
+                onSelectTwSectorBoard = { viewModel.selectTwSectorBoard(it) },
                 onAddTrade = { tradeType ->
                     quickTradeSymbol = activeSymbol
                     quickTradeType = tradeType
@@ -364,7 +379,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 },
                 selectedTab = selectedDetailTab,
                 onSelectTab = { viewModel.selectDetailTab(it) },
-                isTwMarket = market == "TW",
+                isTwMarket = activeIsTwMarket,
                 onBack = { viewModel.closeStockDetail() }
             )
         } else if (showPortfolioScreen) {
@@ -669,7 +684,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                         isTwMarket = true,
                                         onSelectIndexAndExpand = { id ->
                                             TwMarketIndex.fromSymbol(id)?.let { viewModel.selectTwCardIndex(it) }
-                                            viewModel.setTaiexDisplayMode(TaiexDisplayMode.CARD)
+                                            viewModel.openStockDetail(id)
                                         }
                                     )
                                     TaiexDisplayMode.CARD -> MarketIndicesTabbedFullCard(
@@ -681,7 +696,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                         onSelectIndexId = { id ->
                                             TwMarketIndex.fromSymbol(id)?.let { viewModel.selectTwCardIndex(it) }
                                         },
-                                        onCollapseToText = { viewModel.setTaiexDisplayMode(TaiexDisplayMode.TEXT) }
+                                        onOpenDetail = { id -> viewModel.openStockDetail(id) }
                                     )
                                     TaiexDisplayMode.HIDDEN -> Unit
                                 }
@@ -692,6 +707,11 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                 } else {
                                     twListedSectors
                                 }
+                                val targetTwIndexSymbol = if (selectedTwSectorBoard == SectorBoard.TW_OTC) {
+                                    TwMarketIndex.TPEX.yahooSymbol
+                                } else {
+                                    TwMarketIndex.TAIEX.yahooSymbol
+                                }
                                 HomeMarketOverviewCard(
                                     isTwMarket = true,
                                     selectedBoard = selectedTwSectorBoard,
@@ -699,12 +719,13 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                     twQuotes = twIndexQuotes,
                                     usQuotes = emptyMap(),
                                     isExpanded = homeMarketOverviewExpanded,
-                                    isDetailed = homeMarketOverviewDetailed,
+                                    isDetailed = false,
+                                    allowDetailToggle = false,
                                     onToggleExpanded = {
                                         viewModel.setHomeMarketOverviewExpanded(!homeMarketOverviewExpanded)
                                     },
-                                    onSetDetailed = { viewModel.setHomeMarketOverviewDetailed(it) },
-                                    onSelectTwBoard = { viewModel.selectTwSectorBoard(it) }
+                                    onSelectTwBoard = { viewModel.selectTwSectorBoard(it) },
+                                    onOpenDetail = { viewModel.openStockDetail(targetTwIndexSymbol) }
                                 )
                             }
                         } else {
@@ -728,7 +749,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                         isTwMarket = false,
                                         onSelectIndexAndExpand = { id ->
                                             UsMarketIndex.fromSymbol(id)?.let { viewModel.selectUsCardIndex(it) }
-                                            viewModel.setUsIndexDisplayMode(TaiexDisplayMode.CARD)
+                                            viewModel.openStockDetail(id)
                                         }
                                     )
                                     TaiexDisplayMode.CARD -> MarketIndicesTabbedFullCard(
@@ -740,7 +761,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                         onSelectIndexId = { id ->
                                             UsMarketIndex.fromSymbol(id)?.let { viewModel.selectUsCardIndex(it) }
                                         },
-                                        onCollapseToText = { viewModel.setUsIndexDisplayMode(TaiexDisplayMode.TEXT) }
+                                        onOpenDetail = { id -> viewModel.openStockDetail(id) }
                                     )
                                     TaiexDisplayMode.HIDDEN -> Unit
                                 }
@@ -753,12 +774,13 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                     twQuotes = emptyMap(),
                                     usQuotes = usIndexQuotes,
                                     isExpanded = homeMarketOverviewExpanded,
-                                    isDetailed = homeMarketOverviewDetailed,
+                                    isDetailed = false,
+                                    allowDetailToggle = false,
                                     onToggleExpanded = {
                                         viewModel.setHomeMarketOverviewExpanded(!homeMarketOverviewExpanded)
                                     },
-                                    onSetDetailed = { viewModel.setHomeMarketOverviewDetailed(it) },
-                                    onSelectTwBoard = {}
+                                    onSelectTwBoard = {},
+                                    onOpenDetail = { viewModel.openStockDetail(selectedUsCardIndex.symbol) }
                                 )
                             }
                         }
@@ -2046,7 +2068,7 @@ private fun MarketIndicesTabbedFullCard(
     isTwMarket: Boolean,
     isLandscape: Boolean,
     onSelectIndexId: (String) -> Unit,
-    onCollapseToText: () -> Unit
+    onOpenDetail: (String) -> Unit
 ) {
     val activeIndex = enabledIndices.firstOrNull { it.id == selectedId } ?: enabledIndices.first()
     val quote = quotes[activeIndex.id]
@@ -2128,19 +2150,38 @@ private fun MarketIndicesTabbedFullCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onCollapseToText)
+                    .clickable { onOpenDetail(activeIndex.id) }
                     .padding(vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(
-                        text = activeIndex.displayName,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = activeIndex.displayName,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = "詳細 ›",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                     Text(
                         text = "${activeIndex.subtitle} · 即時",
                         fontSize = 12.sp,
@@ -2215,7 +2256,7 @@ private fun MarketIndicesTabbedFullCard(
     }
 }
 
-private fun formatIndexPoints(value: Double): String {
+internal fun formatIndexPoints(value: Double): String {
     val scaled = kotlin.math.round(value * 100.0).toLong()
     val isNeg = scaled < 0L
     val absScaled = abs(scaled)

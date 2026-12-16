@@ -106,7 +106,15 @@ class StockViewModel {
     private val twSymbolsList = loadStoredSymbols("tw_symbols", defaultTwList)
 
     fun getDisplayName(symbol: String, maxChineseChars: Int = 6): String {
+        marketIndexDisplayName(symbol)?.let { return it }
         return repository.getTwNameMap(maxChineseChars)[symbol.uppercase()] ?: symbol
+    }
+
+    private fun resolveQuoteForSymbol(symbol: String): StockQuote? {
+        val clean = symbol.uppercase().trim()
+        TwMarketIndex.fromSymbol(clean)?.let { return _twIndexQuotes.value[it] }
+        UsMarketIndex.fromSymbol(clean)?.let { return _usIndexQuotes.value[it] }
+        return _uiState.value[clean]
     }
 
     private val _market = MutableStateFlow(storage.getString("market_mode", "US"))
@@ -578,10 +586,16 @@ class StockViewModel {
         }
     }
 
-    fun refreshHomeMarketSectors(forceRefresh: Boolean = false) {
-        val isTw = _market.value == "TW"
-        if (isTw && _taiexDisplayMode.value == TaiexDisplayMode.HIDDEN) return
-        if (!isTw && _usIndexDisplayMode.value == TaiexDisplayMode.HIDDEN) return
+    fun refreshHomeMarketSectors(
+        forceRefresh: Boolean = false,
+        ignoreHidden: Boolean = false,
+        targetTwMarket: Boolean? = null
+    ) {
+        val isTw = targetTwMarket ?: (_market.value == "TW")
+        if (!ignoreHidden) {
+            if (isTw && _taiexDisplayMode.value == TaiexDisplayMode.HIDDEN) return
+            if (!isTw && _usIndexDisplayMode.value == TaiexDisplayMode.HIDDEN) return
+        }
         sectorsJob?.cancel()
         sectorsJob = viewModelScope.launch {
             if (isTw) {
@@ -1020,15 +1034,20 @@ class StockViewModel {
     fun openStockDetail(symbol: String) {
         val target = symbol.uppercase().trim()
         if (target.isEmpty()) return
-        val isTw = _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
+        val isIndex = isMarketIndexSymbol(target)
+        val isTw = if (isIndex) {
+            isTwMarketIndexSymbol(target)
+        } else {
+            _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
+        }
         _selectedSymbol.value = target
         _selectedDetailTab.value = DetailTab.TRADING
         _selectedStockDetail.value = StockDetail(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedTechnicalData.value = TechnicalData(symbol = target, isTwMarket = isTw, isLoading = true)
-        _selectedFundamentalData.value = FundamentalData(symbol = target, isTwMarket = isTw, isLoading = true)
-        _selectedAfterHoursData.value = if (isTw) AfterHoursData(symbol = target, isLoading = true) else null
+        _selectedFundamentalData.value = FundamentalData(symbol = target, isTwMarket = isTw, isLoading = !isIndex)
+        _selectedAfterHoursData.value = if (isTw && !isIndex) AfterHoursData(symbol = target, isLoading = true) else null
         _selectedNewsData.value = StockNewsData(symbol = target, isLoading = true)
-        _selectedAnalystData.value = AnalystInsightsData(symbol = target, isLoading = true)
+        _selectedAnalystData.value = AnalystInsightsData(symbol = target, isLoading = !isIndex)
         _activeNewsArticle.value = null
         val nowSec = currentEpochSeconds()
         val recentCachedAi = aiDiagnosisCache.entries
@@ -1050,6 +1069,36 @@ class StockViewModel {
         articleJob?.cancel()
         aiDiagnosisJob?.cancel()
 
+        if (isIndex) {
+            TwMarketIndex.fromSymbol(target)?.let { twIdx ->
+                selectTwSectorBoard(
+                    if (twIdx == TwMarketIndex.TPEX) SectorBoard.TW_OTC else SectorBoard.TW_LISTED
+                )
+                if (_twIndexQuotes.value[twIdx] == null) {
+                    viewModelScope.launch {
+                        repository.fetchTwIndexQuote(twIdx)?.let { q ->
+                            _twIndexQuotes.update { prev -> prev + (twIdx to q) }
+                        }
+                    }
+                }
+                if (_twListedSectors.value?.sectors.isNullOrEmpty() || _twOtcSectors.value?.sectors.isNullOrEmpty()) {
+                    refreshHomeMarketSectors(forceRefresh = false, ignoreHidden = true, targetTwMarket = true)
+                }
+            }
+            UsMarketIndex.fromSymbol(target)?.let { usIdx ->
+                if (_usIndexQuotes.value[usIdx] == null) {
+                    viewModelScope.launch {
+                        repository.fetchUsIndexQuote(usIdx)?.let { q ->
+                            _usIndexQuotes.update { prev -> prev + (usIdx to q) }
+                        }
+                    }
+                }
+                if (_usSectors.value?.sectors.isNullOrEmpty()) {
+                    refreshHomeMarketSectors(forceRefresh = false, ignoreHidden = true, targetTwMarket = false)
+                }
+            }
+        }
+
         val refreshChannel = detailRefreshChannel
         detailJob = viewModelScope.launch {
             repository.getStockDetailFlow(
@@ -1063,10 +1112,12 @@ class StockViewModel {
         technicalJob = viewModelScope.launch {
             _selectedTechnicalData.value = repository.fetchTechnicalData(target, isTw)
         }
-        fundamentalJob = viewModelScope.launch {
-            _selectedFundamentalData.value = repository.fetchFundamentalData(target, isTw)
-        }
-        afterHoursJob = if (isTw) {
+        fundamentalJob = if (!isIndex) {
+            viewModelScope.launch {
+                _selectedFundamentalData.value = repository.fetchFundamentalData(target, isTw)
+            }
+        } else null
+        afterHoursJob = if (isTw && !isIndex) {
             viewModelScope.launch {
                 _selectedAfterHoursData.value = repository.fetchAfterHoursData(target)
             }
@@ -1074,15 +1125,22 @@ class StockViewModel {
         newsJob = viewModelScope.launch {
             _selectedNewsData.value = repository.fetchStockNews(target, isTw)
         }
-        analystJob = viewModelScope.launch {
-            _selectedAnalystData.value = repository.fetchAnalystInsights(target)
-        }
+        analystJob = if (!isIndex) {
+            viewModelScope.launch {
+                _selectedAnalystData.value = repository.fetchAnalystInsights(target)
+            }
+        } else null
     }
 
     fun refreshTradingDetail() {
         val target = _selectedSymbol.value ?: return
         if (_isTradingRefreshing.value) return
-        val isTw = _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
+        val isIndex = isMarketIndexSymbol(target)
+        val isTw = if (isIndex) {
+            isTwMarketIndexSymbol(target)
+        } else {
+            _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
+        }
         _isTradingRefreshing.value = true
         tradingRefreshJob?.cancel()
         tradingRefreshJob = viewModelScope.launch {
@@ -1096,26 +1154,40 @@ class StockViewModel {
                     withTimeoutOrNull(15_000L) { ack.await() }
                 }
 
-                // 2. Refresh StockQuote for the PriceSummaryCard header
+                // 2. Refresh StockQuote / Market Index Quote for the PriceSummaryCard header
                 delay(MANUAL_REFRESH_STAGGER_MS)
                 if (_selectedSymbol.value == target) {
-                    val existingValid = (_uiState.value[target]?.currentPrice ?: -1.0) > 0.0
-                    val quote = repository.fetchStockQuoteOnce(
-                        symbol = target,
-                        historyDays = _historyDays.value,
-                        forecastDays = _forecastDays.value,
-                        strategy = _strategy.value,
-                        hasExistingValidQuote = existingValid
-                    )
-                    if (quote != null && target in _symbols.value) {
-                        _uiState.update { currentMap ->
-                            if (target in _symbols.value) currentMap + (target to quote) else currentMap
+                    if (isIndex) {
+                        TwMarketIndex.fromSymbol(target)?.let { twIdx ->
+                            repository.fetchTwIndexQuote(twIdx)?.let { q ->
+                                _twIndexQuotes.update { prev -> prev + (twIdx to q) }
+                            }
+                        }
+                        UsMarketIndex.fromSymbol(target)?.let { usIdx ->
+                            repository.fetchUsIndexQuote(usIdx)?.let { q ->
+                                _usIndexQuotes.update { prev -> prev + (usIdx to q) }
+                            }
+                        }
+                        refreshHomeMarketSectors(forceRefresh = true, ignoreHidden = true, targetTwMarket = isTw)
+                    } else {
+                        val existingValid = (_uiState.value[target]?.currentPrice ?: -1.0) > 0.0
+                        val quote = repository.fetchStockQuoteOnce(
+                            symbol = target,
+                            historyDays = _historyDays.value,
+                            forecastDays = _forecastDays.value,
+                            strategy = _strategy.value,
+                            hasExistingValidQuote = existingValid
+                        )
+                        if (quote != null && target in _symbols.value) {
+                            _uiState.update { currentMap ->
+                                if (target in _symbols.value) currentMap + (target to quote) else currentMap
+                            }
                         }
                     }
                 }
 
-                // 3. Refresh TW After-Hours info without clearing existing UI
-                if (isTw && _selectedSymbol.value == target) {
+                // 3. Refresh TW After-Hours info without clearing existing UI (stocks only)
+                if (isTw && !isIndex && _selectedSymbol.value == target) {
                     delay(MANUAL_REFRESH_STAGGER_MS)
                     val afterHours = repository.fetchAfterHoursData(target)
                     if (afterHours.errorMessage == null || _selectedAfterHoursData.value == null) {
@@ -1136,17 +1208,24 @@ class StockViewModel {
 
     fun refreshStockNews() {
         val target = _selectedSymbol.value ?: return
-        val isTw = _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
+        val isIndex = isMarketIndexSymbol(target)
+        val isTw = if (isIndex) {
+            isTwMarketIndexSymbol(target)
+        } else {
+            _market.value == "TW" || target.endsWith(".TW") || target.endsWith(".TWO")
+        }
         newsJob?.cancel()
         analystJob?.cancel()
         _selectedNewsData.value = StockNewsData(symbol = target, isLoading = true)
-        _selectedAnalystData.value = AnalystInsightsData(symbol = target, isLoading = true)
+        _selectedAnalystData.value = AnalystInsightsData(symbol = target, isLoading = !isIndex)
         newsJob = viewModelScope.launch {
             _selectedNewsData.value = repository.fetchStockNews(target, isTw)
         }
-        analystJob = viewModelScope.launch {
-            _selectedAnalystData.value = repository.fetchAnalystInsights(target)
-        }
+        analystJob = if (!isIndex) {
+            viewModelScope.launch {
+                _selectedAnalystData.value = repository.fetchAnalystInsights(target)
+            }
+        } else null
     }
 
     fun openNewsArticle(item: StockNewsItem) {
@@ -1281,7 +1360,7 @@ class StockViewModel {
                 symbol = target,
                 displayName = displayName,
                 isTwMarket = isTwMarket,
-                quote = _uiState.value[target],
+                quote = resolveQuoteForSymbol(target),
                 signalReport = signalReport,
                 technicalData = _selectedTechnicalData.value,
                 fundamentalData = _selectedFundamentalData.value,

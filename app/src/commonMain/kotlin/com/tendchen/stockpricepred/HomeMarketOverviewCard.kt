@@ -240,8 +240,10 @@ internal fun HomeMarketOverviewCard(
     isExpanded: Boolean,
     isDetailed: Boolean,
     onToggleExpanded: () -> Unit,
-    onSetDetailed: (Boolean) -> Unit,
-    onSelectTwBoard: (SectorBoard) -> Unit,
+    onSetDetailed: (Boolean) -> Unit = {},
+    onSelectTwBoard: (SectorBoard) -> Unit = {},
+    allowDetailToggle: Boolean = true,
+    onOpenDetail: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var sortDescending by remember(selectedBoard) { mutableStateOf(true) }
@@ -345,11 +347,35 @@ internal fun HomeMarketOverviewCard(
                         )
                     }
                 }
-                Icon(
-                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = if (isExpanded) "收合大盤分析與類股" else "展開大盤分析與類股",
-                    tint = Color.Gray
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onOpenDetail != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = onOpenDetail)
+                        ) {
+                            Text(
+                                text = "詳細 ›",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isExpanded) "收合大盤分析與類股" else "展開大盤分析與類股",
+                        tint = Color.Gray
+                    )
+                }
             }
 
             AnimatedVisibility(visible = isExpanded) {
@@ -357,7 +383,7 @@ internal fun HomeMarketOverviewCard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    // Control strip: Board switcher (TW 上市/上櫃) or US meta + 精簡/詳細 toggle
+                    // Control strip: Board switcher (TW 上市/上櫃) or US meta + optional 精簡/詳細 toggle
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -403,32 +429,34 @@ internal fun HomeMarketOverviewCard(
                             )
                         }
 
-                        // 精簡 / 詳細 segmented toggle
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                                .padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            listOf(false to "精簡", true to "詳細").forEach { (detailedOpt, label) ->
-                                val selected = isDetailed == detailedOpt
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                        .clickable { onSetDetailed(detailedOpt) }
-                                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                        if (allowDetailToggle) {
+                            // 精簡 / 詳細 segmented toggle
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                    .padding(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                listOf(false to "精簡", true to "詳細").forEach { (detailedOpt, label) ->
+                                    val selected = isDetailed == detailedOpt
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                            .clickable { onSetDetailed(detailedOpt) }
+                                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -481,6 +509,27 @@ internal fun HomeMarketOverviewCard(
                                 items = losers,
                                 isTwMarket = isTwMarket
                             )
+                            if (onOpenDetail != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                                        .clickable(onClick = onOpenDetail)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "進入大盤詳細頁（全部類股・技術支撐壓力・大盤消息） ›",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     } else {
                         // Detailed mode: Sort toggle + Top 10 / All toggle + 2-column heatmap grid
