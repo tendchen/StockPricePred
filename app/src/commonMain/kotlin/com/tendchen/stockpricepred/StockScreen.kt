@@ -686,25 +686,27 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                     TaiexDisplayMode.HIDDEN -> Unit
                                 }
                             }
-                            val activeTwSectors = if (selectedTwSectorBoard == SectorBoard.TW_OTC) {
-                                twOtcSectors
-                            } else {
-                                twListedSectors
+                            if (taiexDisplayMode != TaiexDisplayMode.HIDDEN) {
+                                val activeTwSectors = if (selectedTwSectorBoard == SectorBoard.TW_OTC) {
+                                    twOtcSectors
+                                } else {
+                                    twListedSectors
+                                }
+                                HomeMarketOverviewCard(
+                                    isTwMarket = true,
+                                    selectedBoard = selectedTwSectorBoard,
+                                    sectorsData = activeTwSectors,
+                                    twQuotes = twIndexQuotes,
+                                    usQuotes = emptyMap(),
+                                    isExpanded = homeMarketOverviewExpanded,
+                                    isDetailed = homeMarketOverviewDetailed,
+                                    onToggleExpanded = {
+                                        viewModel.setHomeMarketOverviewExpanded(!homeMarketOverviewExpanded)
+                                    },
+                                    onSetDetailed = { viewModel.setHomeMarketOverviewDetailed(it) },
+                                    onSelectTwBoard = { viewModel.selectTwSectorBoard(it) }
+                                )
                             }
-                            HomeMarketOverviewCard(
-                                isTwMarket = true,
-                                selectedBoard = selectedTwSectorBoard,
-                                sectorsData = activeTwSectors,
-                                twQuotes = twIndexQuotes,
-                                usQuotes = emptyMap(),
-                                isExpanded = homeMarketOverviewExpanded,
-                                isDetailed = homeMarketOverviewDetailed,
-                                onToggleExpanded = {
-                                    viewModel.setHomeMarketOverviewExpanded(!homeMarketOverviewExpanded)
-                                },
-                                onSetDetailed = { viewModel.setHomeMarketOverviewDetailed(it) },
-                                onSelectTwBoard = { viewModel.selectTwSectorBoard(it) }
-                            )
                         } else {
                             MarketIndicesModeSelectorBar(
                                 title = "美股指數",
@@ -743,20 +745,22 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                     TaiexDisplayMode.HIDDEN -> Unit
                                 }
                             }
-                            HomeMarketOverviewCard(
-                                isTwMarket = false,
-                                selectedBoard = SectorBoard.US_SECTORS,
-                                sectorsData = usSectors,
-                                twQuotes = emptyMap(),
-                                usQuotes = usIndexQuotes,
-                                isExpanded = homeMarketOverviewExpanded,
-                                isDetailed = homeMarketOverviewDetailed,
-                                onToggleExpanded = {
-                                    viewModel.setHomeMarketOverviewExpanded(!homeMarketOverviewExpanded)
-                                },
-                                onSetDetailed = { viewModel.setHomeMarketOverviewDetailed(it) },
-                                onSelectTwBoard = {}
-                            )
+                            if (usIndexDisplayMode != TaiexDisplayMode.HIDDEN) {
+                                HomeMarketOverviewCard(
+                                    isTwMarket = false,
+                                    selectedBoard = SectorBoard.US_SECTORS,
+                                    sectorsData = usSectors,
+                                    twQuotes = emptyMap(),
+                                    usQuotes = usIndexQuotes,
+                                    isExpanded = homeMarketOverviewExpanded,
+                                    isDetailed = homeMarketOverviewDetailed,
+                                    onToggleExpanded = {
+                                        viewModel.setHomeMarketOverviewExpanded(!homeMarketOverviewExpanded)
+                                    },
+                                    onSetDetailed = { viewModel.setHomeMarketOverviewDetailed(it) },
+                                    onSelectTwBoard = {}
+                                )
+                            }
                         }
                     }
                 }

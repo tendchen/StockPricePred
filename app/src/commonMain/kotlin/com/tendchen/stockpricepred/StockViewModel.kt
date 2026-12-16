@@ -509,9 +509,15 @@ class StockViewModel {
 
     fun setTaiexDisplayMode(mode: TaiexDisplayMode) {
         if (_taiexDisplayMode.value != mode) {
+            val wasHidden = _taiexDisplayMode.value == TaiexDisplayMode.HIDDEN
             _taiexDisplayMode.value = mode
             storage.putString("taiex_display_mode", mode.code.toString())
             syncTaiexPolling()
+            if (mode == TaiexDisplayMode.HIDDEN) {
+                if (_market.value == "TW") sectorsJob?.cancel()
+            } else if (wasHidden && _market.value == "TW") {
+                refreshHomeMarketSectors(forceRefresh = false)
+            }
         }
     }
 
@@ -574,6 +580,8 @@ class StockViewModel {
 
     fun refreshHomeMarketSectors(forceRefresh: Boolean = false) {
         val isTw = _market.value == "TW"
+        if (isTw && _taiexDisplayMode.value == TaiexDisplayMode.HIDDEN) return
+        if (!isTw && _usIndexDisplayMode.value == TaiexDisplayMode.HIDDEN) return
         sectorsJob?.cancel()
         sectorsJob = viewModelScope.launch {
             if (isTw) {
@@ -623,9 +631,15 @@ class StockViewModel {
 
     fun setUsIndexDisplayMode(mode: TaiexDisplayMode) {
         if (_usIndexDisplayMode.value != mode) {
+            val wasHidden = _usIndexDisplayMode.value == TaiexDisplayMode.HIDDEN
             _usIndexDisplayMode.value = mode
             storage.putString("us_index_display_mode", mode.code.toString())
             syncUsIndicesPolling()
+            if (mode == TaiexDisplayMode.HIDDEN) {
+                if (_market.value == "US") sectorsJob?.cancel()
+            } else if (wasHidden && _market.value == "US") {
+                refreshHomeMarketSectors(forceRefresh = false)
+            }
         }
     }
 
