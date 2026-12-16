@@ -131,6 +131,9 @@ fun StockDetailScreen(
     val nearestResistanceLevel = remember(tradingSrSummary) {
         tradingSrSummary?.nearestResistanceAcrossHorizons()
     }
+    val monthlyAvgVolume = remember(technicalData?.points) {
+        computeMonthlyAverageVolume(technicalData?.points.orEmpty())
+    }
     val tradeSignalReport = remember(
         symbol,
         effectiveIsTw,
@@ -293,12 +296,13 @@ fun StockDetailScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // 1. Price Summary Card (精簡 / 詳細，詳細模式含最近支撐／壓力價位與短中長標註)
+                        // 1. Price Summary Card (精簡 / 詳細，詳細模式含月平均量、最近支撐／壓力價位與短中長標註)
                         if (quote != null && quote.currentPrice >= 0.0) {
                             PriceSummaryCard(
                                 quote = quote,
                                 detail = detail,
                                 referencePrice = referencePrice,
+                                monthlyAvgVolume = monthlyAvgVolume,
                                 nearestSupport = nearestSupportLevel,
                                 nearestResistance = nearestResistanceLevel,
                                 isTwMarket = effectiveIsTw,
@@ -520,6 +524,7 @@ private fun PriceSummaryCard(
     quote: StockQuote,
     detail: StockDetail?,
     referencePrice: Double?,
+    monthlyAvgVolume: Long?,
     nearestSupport: NearestSrLevel?,
     nearestResistance: NearestSrLevel?,
     isTwMarket: Boolean,
@@ -643,15 +648,6 @@ private fun PriceSummaryCard(
                         isDetailed = isDetailed,
                         onSelectDetailed = onSetDetailed
                     )
-                    if (referencePrice != null && referencePrice > 0.0) {
-                        Text(
-                            text = "昨收: ${formatPriceText(referencePrice)}",
-                            fontSize = 12.sp,
-                            color = Color.Gray,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
                     if (effectiveHigh != null && effectiveLow != null) {
                         Text(
                             text = "高: ${formatPriceText(effectiveHigh)}  低: ${formatPriceText(effectiveLow)}",
@@ -697,8 +693,15 @@ private fun PriceSummaryCard(
                         )
                     }
 
-                    // Row 2: 總量 / 漲停 / 跌停
+                    // Row 2: 總量 / 月均量 (20日)
                     val totalVolLabel = detail?.totalVolume?.let { vol ->
+                        if (isTwMarket) {
+                            "${formatWithCommas(vol)} 張"
+                        } else {
+                            formatCompactShares(vol)
+                        }
+                    } ?: "-"
+                    val monthlyAvgVolLabel = monthlyAvgVolume?.let { vol ->
                         if (isTwMarket) {
                             "${formatWithCommas(vol)} 張"
                         } else {
@@ -716,25 +719,40 @@ private fun PriceSummaryCard(
                             modifier = Modifier.weight(1f)
                         )
                         SummaryMetricCell(
-                            label = "漲停",
-                            value = detail?.limitUpPrice?.let { formatPriceText(it) } ?: "-",
-                            valueColor = if (detail?.limitUpPrice != null) {
-                                trendColor(isPositive = true, isTwMarket = isTwMarket)
-                            } else {
-                                Color.Gray
-                            },
+                            label = "月平均量 (20日)",
+                            value = monthlyAvgVolLabel,
+                            valueColor = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f)
                         )
-                        SummaryMetricCell(
-                            label = "跌停",
-                            value = detail?.limitDownPrice?.let { formatPriceText(it) } ?: "-",
-                            valueColor = if (detail?.limitDownPrice != null) {
-                                trendColor(isPositive = false, isTwMarket = isTwMarket)
-                            } else {
-                                Color.Gray
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+                    }
+
+                    // Row 2.5: 漲停 / 跌停 (台股或有漲跌停資料時顯示)
+                    if (isTwMarket || detail?.limitUpPrice != null || detail?.limitDownPrice != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SummaryMetricCell(
+                                label = "漲停",
+                                value = detail?.limitUpPrice?.let { formatPriceText(it) } ?: "-",
+                                valueColor = if (detail?.limitUpPrice != null) {
+                                    trendColor(isPositive = true, isTwMarket = isTwMarket)
+                                } else {
+                                    Color.Gray
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            SummaryMetricCell(
+                                label = "跌停",
+                                value = detail?.limitDownPrice?.let { formatPriceText(it) } ?: "-",
+                                valueColor = if (detail?.limitDownPrice != null) {
+                                    trendColor(isPositive = false, isTwMarket = isTwMarket)
+                                } else {
+                                    Color.Gray
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
 
                     // Row 3: 最近支撐(短/中/長) / 最近壓力(短/中/長)
@@ -944,6 +962,17 @@ private fun formatCompactShares(shares: Long): String {
         }
         else -> formatWithCommas(shares)
     }
+}
+
+internal fun computeMonthlyAverageVolume(points: List<TechnicalPoint>): Long? {
+    val recentVolumes = points
+        .asSequence()
+        .map { it.volume }
+        .filter { it.isFinite() && it > 0.0 }
+        .toList()
+        .takeLast(20)
+    if (recentVolumes.isEmpty()) return null
+    return recentVolumes.average().roundToLong().takeIf { it > 0L }
 }
 
 @Composable

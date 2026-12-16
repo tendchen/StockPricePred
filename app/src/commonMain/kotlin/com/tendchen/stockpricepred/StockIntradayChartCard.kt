@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
@@ -702,63 +703,82 @@ private fun IntradayPriceVwapChartCardBody(
                             }
                         }
 
-                        // Compact single-line Readout Strip (股價 / 均價 / 漲跌幅 / 成交量)
-                        val activePctText = if (ref != null) {
-                            val pct = ((activePoint.price - ref) / ref) * 100.0
-                            val sign = if (pct > 0.0001) "+" else ""
-                            "$sign${formatIntradayPercent(pct)}"
+                        // Readout Strip (股價 / 漲跌金額 / 漲跌幅 / 均價 / 成交量)
+                        val activeChangeParts = if (ref != null && ref > 0.0) {
+                            formatIntradayChangeParts(activePoint.price, ref)
                         } else {
                             null
                         }
                         val volUnit = if (isTwMarket) "張" else "股"
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "價 ${formatPriceText(activePoint.price)}",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = activePriceColor,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                if (activePctText != null) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                ) {
                                     Text(
-                                        text = activePctText,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        text = "價 ${formatPriceText(activePoint.price)}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
                                         color = activePriceColor,
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                    if (activeChangeParts != null) {
+                                        Text(
+                                            text = activeChangeParts.first,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = activePriceColor,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = activeChangeParts.second,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = activePriceColor.copy(alpha = 0.88f),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
-                            Text(
-                                text = "均 ${formatPriceText(activePoint.vwap)}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = VwapLineColor,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "量 ${formatVolumeText(activePoint.volume, isTwMarket)}$volUnit",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "均 ${formatPriceText(activePoint.vwap)}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = VwapLineColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = "量 ${formatVolumeText(activePoint.volume, isTwMarket)}$volUnit",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
 
                         // Price range calculation (includes price, VWAP, referencePrice, and short-term S1/R1)
@@ -1655,6 +1675,24 @@ private fun findNearestIndexByFraction(fractions: List<Float>, target: Float): I
         }
     }
     return bestIdx
+}
+
+internal fun formatIntradayChangeParts(price: Double, refPrice: Double): Pair<String, String> {
+    val diff = price - refPrice
+    val diffScaled = (diff * 100.0).roundToLong()
+    val diffText = when {
+        diffScaled > 0L -> "+${formatPriceText(diff)}"
+        diffScaled == 0L -> "0.00"
+        else -> formatPriceText(diff)
+    }
+    val pct = if (refPrice > 0.0) (diff / refPrice) * 100.0 else 0.0
+    val pctScaled = (pct * 100.0).roundToLong()
+    val pctText = when {
+        pctScaled > 0L -> "(+${formatIntradayPercent(pct)})"
+        pctScaled == 0L -> "(0.00%)"
+        else -> "(${formatIntradayPercent(pct)})"
+    }
+    return diffText to pctText
 }
 
 private fun formatIntradayPercent(percent: Double): String {

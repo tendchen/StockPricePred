@@ -1886,4 +1886,36 @@ class StockDetailTest {
             )
         )
     }
+
+    @Test
+    fun computeMonthlyAverageVolume_averagesLatest20PositiveDays() {
+        val points = (1..25).map { day ->
+            TechnicalPoint(
+                date = "2026-11-${day.toString().padStart(2, '0')}",
+                close = 100.0,
+                ma5 = null,
+                ma20 = null,
+                volume = if (day <= 5) 99999.0 else 1000.0 * (day - 5), // last 20 days: 1000..20000 -> avg 10500
+                rsi14 = null,
+                isUp = true
+            )
+        } + TechnicalPoint(
+            date = "2026-11-26",
+            close = 100.0,
+            ma5 = null,
+            ma20 = null,
+            volume = 0.0, // ignored zero volume bar
+            rsi14 = null,
+            isUp = true
+        )
+        assertEquals(10500L, computeMonthlyAverageVolume(points))
+        assertNull(computeMonthlyAverageVolume(emptyList()))
+    }
+
+    @Test
+    fun formatIntradayChangeParts_formatsPositiveNegativeAndFlatCorrectly() {
+        assertEquals("+15.00" to "(+1.50%)", formatIntradayChangeParts(1015.0, 1000.0))
+        assertEquals("-12.50" to "(-1.25%)", formatIntradayChangeParts(987.5, 1000.0))
+        assertEquals("0.00" to "(0.00%)", formatIntradayChangeParts(1000.0, 1000.0))
+    }
 }
