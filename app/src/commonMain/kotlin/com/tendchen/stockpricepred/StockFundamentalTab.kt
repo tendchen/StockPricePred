@@ -1022,7 +1022,7 @@ private fun Dividend5YearCard(
                     color = Color.Gray,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.weight(1.25f)
+                    modifier = Modifier.weight(if (isTwMarket) 1.8f else 1.7f)
                 )
                 if (isTwMarket) {
                     Text(
@@ -1033,7 +1033,7 @@ private fun Dividend5YearCard(
                         textAlign = TextAlign.End,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.85f)
                     )
                     Text(
                         text = "股票累計",
@@ -1043,7 +1043,7 @@ private fun Dividend5YearCard(
                         textAlign = TextAlign.End,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.85f)
                     )
                     Text(
                         text = "年度合計",
@@ -1053,7 +1053,7 @@ private fun Dividend5YearCard(
                         textAlign = TextAlign.End,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.85f)
                     )
                 } else {
                     Text(
@@ -1064,7 +1064,7 @@ private fun Dividend5YearCard(
                         textAlign = TextAlign.End,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(0.85f)
                     )
                     Text(
                         text = "年度現金累計",
@@ -1074,7 +1074,7 @@ private fun Dividend5YearCard(
                         textAlign = TextAlign.End,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.weight(1.3f)
+                        modifier = Modifier.weight(1.25f)
                     )
                 }
             }
@@ -1107,7 +1107,7 @@ private fun Dividend5YearCard(
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1.25f)) {
+                        Column(modifier = Modifier.weight(if (isTwMarket) 1.8f else 1.7f)) {
                             val countTag = if (isTwMarket && item.payoutCount > 1) " (${item.payoutCount}次)" else ""
                             val yearColor = if (hasMultiPayouts) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             Row(
@@ -1156,7 +1156,7 @@ private fun Dividend5YearCard(
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(0.85f)
                             )
                             Text(
                                 text = if (isZeroYear) "0" else formatPriceText(item.stockDividend),
@@ -1166,7 +1166,7 @@ private fun Dividend5YearCard(
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(0.85f)
                             )
                             Text(
                                 text = if (isZeroYear) "0" else formatPriceText(item.totalDividend),
@@ -1176,7 +1176,7 @@ private fun Dividend5YearCard(
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(0.85f)
                             )
                         } else {
                             val isZeroYear = item.cashDividend <= 0.0
@@ -1187,7 +1187,7 @@ private fun Dividend5YearCard(
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(0.85f)
                             )
                             Text(
                                 text = if (isZeroYear) "$0" else "$${formatPriceText(item.cashDividend)}",
@@ -1197,7 +1197,7 @@ private fun Dividend5YearCard(
                                 textAlign = TextAlign.End,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.weight(1.3f)
+                                modifier = Modifier.weight(1.25f)
                             )
                         }
                     }
@@ -1207,12 +1207,12 @@ private fun Dividend5YearCard(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 12.dp, end = 6.dp, bottom = 2.dp)
+                                .padding(start = 6.dp, end = 2.dp, bottom = 2.dp)
                                 .background(
                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
                                     RoundedCornerShape(6.dp)
                                 )
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             item.payouts.forEachIndexed { pIdx, payout ->
@@ -1226,7 +1226,7 @@ private fun Dividend5YearCard(
                                         color = Color.Gray,
                                         maxLines = 1,
                                         softWrap = false,
-                                        modifier = Modifier.weight(1.25f)
+                                        modifier = Modifier.weight(if (isTwMarket) 1.9f else 2.05f)
                                     )
                                     if (isTwMarket) {
                                         Text(
@@ -1236,7 +1236,7 @@ private fun Dividend5YearCard(
                                             textAlign = TextAlign.End,
                                             maxLines = 1,
                                             softWrap = false,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(0.8f)
                                         )
                                         Text(
                                             text = formatPriceText(payout.stockDividend),
@@ -1245,7 +1245,7 @@ private fun Dividend5YearCard(
                                             textAlign = TextAlign.End,
                                             maxLines = 1,
                                             softWrap = false,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(0.8f)
                                         )
                                         Text(
                                             text = formatPriceText(payout.cashDividend + payout.stockDividend),
@@ -1255,7 +1255,7 @@ private fun Dividend5YearCard(
                                             textAlign = TextAlign.End,
                                             maxLines = 1,
                                             softWrap = false,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(0.8f)
                                         )
                                     } else {
                                         Text(
@@ -1265,7 +1265,7 @@ private fun Dividend5YearCard(
                                             textAlign = TextAlign.End,
                                             maxLines = 1,
                                             softWrap = false,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(0.55f)
                                         )
                                         Text(
                                             text = "$${formatPriceText(payout.cashDividend)}",
@@ -1275,7 +1275,7 @@ private fun Dividend5YearCard(
                                             textAlign = TextAlign.End,
                                             maxLines = 1,
                                             softWrap = false,
-                                            modifier = Modifier.weight(1.3f)
+                                            modifier = Modifier.weight(1.2f)
                                         )
                                     }
                                 }
