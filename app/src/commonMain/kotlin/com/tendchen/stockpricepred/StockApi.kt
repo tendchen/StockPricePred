@@ -15,6 +15,7 @@ import io.ktor.http.encodeURLQueryComponent
 expect fun createHttpClient(): HttpClient
 expect fun wrapUrl(url: String): String
 expect suspend fun fetchYahooQuoteSummaryDirect(symbol: String, modules: String): String?
+expect suspend fun fetchSecEdgarJson(url: String): String?
 
 class StockApi(private val client: HttpClient = createHttpClient()) {
 
@@ -107,7 +108,7 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
 
     suspend fun getChartWithDividends(symbol: String, range: String = "5y", interval: String = "1d"): String {
         val encodedSymbol = symbol.encodeURLPathPart()
-        val fullUrl = "https://query2.finance.yahoo.com/v8/finance/chart/$encodedSymbol?range=$range&interval=$interval&events=div"
+        val fullUrl = "https://query2.finance.yahoo.com/v8/finance/chart/$encodedSymbol?range=$range&interval=$interval&events=div,split"
         return client.get(wrapUrl(fullUrl)).body()
     }
 

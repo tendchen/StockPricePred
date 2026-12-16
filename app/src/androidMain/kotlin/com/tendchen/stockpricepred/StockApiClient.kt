@@ -134,3 +134,28 @@ actual suspend fun fetchYahooQuoteSummaryDirect(symbol: String, modules: String)
     withContext(Dispatchers.IO) {
         YahooQuoteSummarySession.fetch(symbol, modules)
     }
+
+private val secOkHttp: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+}
+
+actual suspend fun fetchSecEdgarJson(url: String): String? =
+    withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "StockPricePredApp/1.0 (tendchen@github.com)")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            secOkHttp.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }

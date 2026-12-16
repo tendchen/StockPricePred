@@ -3879,6 +3879,399 @@ internal data class TwRealtimeQuote(
         )
     }
 
+    internal data class StockSplitEvent(
+        val date: String,
+        val ratio: Double // e.g., 10.0 for 10-for-1 split
+    )
+
+    private var secTickerCikCache: Map<String, String>? = null
+
+    internal fun parseYahooSplits(
+        jsonStr: String,
+        defaultTzOffsetSec: Long = -18000L
+    ): List<StockSplitEvent> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val result = root["chart"]?.jsonObject?.get("result")?.jsonArray?.firstOrNull()?.jsonObject
+            ?: return emptyList()
+        val tzOffset = result["meta"]?.jsonObject?.get("gmtoffset")?.jsonPrimitive?.longOrNull
+            ?: defaultTzOffsetSec
+        val splitsObj = result["events"]?.jsonObject?.get("splits")?.jsonObject ?: return emptyList()
+        return splitsObj.values.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val epochSec = obj["date"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            val num = obj["numerator"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+            val den = obj["denominator"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+            if (!num.isFinite() || !den.isFinite() || num <= 0.0 || den <= 0.0) return@mapNotNull null
+            val ratio = num / den
+            if (!ratio.isFinite() || abs(ratio - 1.0) < 1e-6) return@mapNotNull null
+            StockSplitEvent(date = formatEpochSecToDate(epochSec, tzOffset), ratio = ratio)
+        }.sortedBy { it.date }
+    }
+
+    internal fun parseSecTickerCikMap(jsonStr: String): Map<String, String> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyMap()
+        val map = HashMap<String, String>(root.size)
+        for (elem in root.values) {
+            val obj = elem as? JsonObject ?: continue
+            val ticker = obj["ticker"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase()
+                ?.takeIf { it.isNotBlank() } ?: continue
+            val cikRaw = obj["cik_str"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.filter { it.isDigit() }
+                ?.takeIf { it.isNotBlank() } ?: continue
+            map[ticker] = cikRaw.padStart(10, '0')
+        }
+        return map
+    }
+
+    private fun parseSecIsoToEpochDay(dateStr: String): Long? {
+        val clean = dateStr.trim().take(10)
+        val parts = clean.split("-")
+        if (parts.size < 3) return null
+        val y = parts[0].toIntOrNull() ?: return null
+        val m = parts[1].toIntOrNull() ?: return null
+        val d = parts[2].toIntOrNull() ?: return null
+        if (y !in 1990..2100 || m !in 1..12 || d !in 1..31) return null
+        val yy = if (m <= 2) y - 1L else y.toLong()
+        val era = if (yy >= 0L) yy / 400L else (yy - 399L) / 400L
+        val yoe = yy - era * 400L
+        val mp = m + if (m > 2) -3 else 9
+        val doy = (153L * mp + 2L) / 5L + d - 1L
+        val doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+        return era * 146097L + doe - 719468L
+    }
+
+    private fun formatSecQuarterLabel(endDate: String): String {
+        val parts = endDate.split("-")
+        if (parts.size == 3) {
+            val month = parts[1].toIntOrNull()
+            val day = parts[2].toIntOrNull()
+            // 52/53-week fiscal quarters occasionally spill 1..5 days into the start of next calendar quarter
+            if (month != null && day != null && day in 1..5 && month in listOf(1, 4, 7, 10)) {
+                val epochDay = parseSecIsoToEpochDay(endDate)
+                if (epochDay != null) {
+                    val shiftedDate = formatEpochSecToDate((epochDay - 5L) * 86400L, tzOffsetSec = 0L)
+                    return formatQuarterLabel(shiftedDate)
+                }
+            }
+        }
+        return formatQuarterLabel(endDate)
+    }
+
+    internal fun parseSecCompanyFacts(
+        jsonStr: String,
+        splits: List<StockSplitEvent> = emptyList()
+    ): ParsedFinancialMetrics {
+        val root = safeParseJson(jsonStr)?.jsonObject
+            ?: return ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "USD")
+        val factsObj = root["facts"]?.jsonObject ?: return ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "USD")
+        val gaap = factsObj["us-gaap"]?.jsonObject ?: factsObj["ifrs-full"]?.jsonObject
+            ?: return ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "USD")
+
+        val validForms = setOf("10-Q", "10-K", "10-Q/A", "10-K/A", "20-F", "6-K")
+
+        data class SecFactEntry(
+            val startDay: Long,
+            val endDay: Long,
+            val endDate: String,
+            val value: Double,
+            val filed: String,
+            val tagPriority: Int
+        )
+
+        fun adjustForSplits(rawVal: Double, filedDate: String, isPerShare: Boolean): Double {
+            if (!isPerShare || splits.isEmpty() || filedDate.length < 10) return rawVal
+            var adjusted = rawVal
+            for (split in splits) {
+                // Filings submitted before a stock split report pre-split EPS; later comparative filings are restated
+                if (filedDate < split.date && split.ratio > 0.0) {
+                    adjusted /= split.ratio
+                }
+            }
+            return adjusted
+        }
+
+        fun extractSeries(
+            tagNames: List<String>,
+            unitKey: String,
+            isPerShare: Boolean
+        ): Pair<LinkedHashMap<String, Double>, LinkedHashMap<String, Double>> {
+            val rawQuarterly = mutableListOf<SecFactEntry>()
+            val rawYtd9m = mutableListOf<SecFactEntry>()
+            val rawAnnual = mutableListOf<SecFactEntry>()
+
+            tagNames.forEachIndexed { priority, tag ->
+                val unitsObj = gaap[tag]?.jsonObject?.get("units")?.jsonObject ?: return@forEachIndexed
+                val arr = unitsObj[unitKey]?.jsonArray ?: return@forEachIndexed
+                for (el in arr) {
+                    val item = el as? JsonObject ?: continue
+                    val form = item["form"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase().orEmpty()
+                    if (form !in validForms) continue
+                    val startStr = item["start"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+                    val endStr = item["end"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+                    val filedStr = item["filed"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val rawVal = item["val"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
+                    val startDay = parseSecIsoToEpochDay(startStr) ?: continue
+                    val endDay = parseSecIsoToEpochDay(endStr) ?: continue
+                    val duration = endDay - startDay
+                    val value = adjustForSplits(rawVal, filedStr, isPerShare)
+                    val entry = SecFactEntry(startDay, endDay, endStr, value, filedStr, priority)
+                    when (duration) {
+                        in 70L..115L -> rawQuarterly.add(entry)
+                        in 250L..295L -> rawYtd9m.add(entry)
+                        in 340L..385L -> rawAnnual.add(entry)
+                    }
+                }
+            }
+
+            // Deduplicate entries representing the same period (within 10 days): prefer latest filed date, then higher tag priority
+            fun dedupeByPeriod(entries: List<SecFactEntry>): List<SecFactEntry> {
+                val sorted = entries.sortedWith(
+                    compareBy<SecFactEntry> { it.endDay }
+                        .thenByDescending { it.filed }
+                        .thenBy { it.tagPriority }
+                )
+                val kept = mutableListOf<SecFactEntry>()
+                for (e in sorted) {
+                    val existingIdx = kept.indexOfLast { abs(it.endDay - e.endDay) <= 12L && abs(it.startDay - e.startDay) <= 15L }
+                    if (existingIdx < 0) {
+                        kept.add(e)
+                    } else {
+                        val cur = kept[existingIdx]
+                        // Prefer newer filing (captures split restatements & amendments), tie-break by primary tag priority
+                        val replace = when {
+                            e.filed > cur.filed -> true
+                            e.filed == cur.filed && e.tagPriority < cur.tagPriority -> true
+                            else -> false
+                        }
+                        if (replace) kept[existingIdx] = e
+                    }
+                }
+                return kept.sortedBy { it.endDay }
+            }
+
+            val qEntries = dedupeByPeriod(rawQuarterly).toMutableList()
+            val ytd9mEntries = dedupeByPeriod(rawYtd9m)
+            val annualEntries = dedupeByPeriod(rawAnnual)
+
+            // Reconstruct Q4 for each annual 10-K period missing a standalone Q4 entry
+            for (ann in annualEntries) {
+                val hasQ4 = qEntries.any { abs(it.endDay - ann.endDay) <= 12L }
+                if (hasQ4) continue
+
+                val matchingYtd = ytd9mEntries.firstOrNull { ytd ->
+                    abs(ytd.startDay - ann.startDay) <= 15L && (ann.endDay - ytd.endDay) in 65L..120L
+                }
+                val q4Val = if (matchingYtd != null) {
+                    ann.value - matchingYtd.value
+                } else {
+                    val inYearQs = qEntries.filter { q ->
+                        q.startDay >= ann.startDay - 12L && q.endDay <= ann.endDay - 45L
+                    }
+                    if (inYearQs.size == 3) {
+                        ann.value - inYearQs.sumOf { it.value }
+                    } else null
+                }
+                if (q4Val != null && q4Val.isFinite()) {
+                    qEntries.add(
+                        SecFactEntry(
+                            startDay = matchingYtd?.endDay ?: (ann.endDay - 91L),
+                            endDay = ann.endDay,
+                            endDate = ann.endDate,
+                            value = q4Val,
+                            filed = ann.filed,
+                            tagPriority = ann.tagPriority
+                        )
+                    )
+                }
+            }
+
+            val qMap = LinkedHashMap<String, Double>()
+            qEntries.sortedBy { it.endDay }.forEach { qMap[it.endDate] = it.value }
+            val aMap = LinkedHashMap<String, Double>()
+            annualEntries.sortedBy { it.endDay }.forEach { aMap[it.endDate] = it.value }
+            return qMap to aMap
+        }
+
+        val revTags = listOf(
+            "Revenues",
+            "RevenueFromContractWithCustomerExcludingAssessedTax",
+            "SalesRevenueNet",
+            "RevenueFromContractWithCustomerIncludingAssessedTax",
+            "SalesRevenueGoodsNet"
+        )
+        val gpTags = listOf("GrossProfit")
+        val costTags = listOf(
+            "CostOfGoodsAndServicesSold",
+            "CostOfRevenue",
+            "CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization"
+        )
+        val epsTags = listOf("EarningsPerShareDiluted")
+
+        val (qRev, _) = extractSeries(revTags, "USD", isPerShare = false)
+        val (qGpDirect, _) = extractSeries(gpTags, "USD", isPerShare = false)
+        val (qCost, _) = if (qGpDirect.size < qRev.size) {
+            extractSeries(costTags, "USD", isPerShare = false)
+        } else {
+            LinkedHashMap<String, Double>() to LinkedHashMap<String, Double>()
+        }
+        val (qEpsMap, aEpsMap) = extractSeries(epsTags, "USD/shares", isPerShare = true)
+
+        // Match GrossProfit (or Revenue - CostOfRevenue) to Revenue dates (allowing +-5 day end-date variance across tags)
+        val qRevDays = qRev.entries.mapNotNull { (d, v) -> parseSecIsoToEpochDay(d)?.let { Triple(it, d, v) } }
+        val qGpDays = qGpDirect.entries.mapNotNull { (d, v) -> parseSecIsoToEpochDay(d)?.let { Triple(it, d, v) } }
+        val qCostDays = qCost.entries.mapNotNull { (d, v) -> parseSecIsoToEpochDay(d)?.let { Triple(it, d, v) } }
+
+        val quarterlyRevenues = qRevDays
+            .filter { it.third > 0.0 }
+            .sortedBy { it.first }
+            .takeLast(20)
+            .map { (_, date, value) ->
+                FundamentalMetricPoint(
+                    label = formatSecQuarterLabel(date),
+                    periodDate = date,
+                    value = value
+                )
+            }
+
+        val grossMargins = qRevDays
+            .filter { it.third > 0.0 }
+            .sortedBy { it.first }
+            .mapNotNull { (revDay, revDate, revVal) ->
+                val gpVal = qGpDays.firstOrNull { abs(it.first - revDay) <= 7L }?.third
+                    ?: qCostDays.firstOrNull { abs(it.first - revDay) <= 7L }?.third?.let { revVal - it }
+                    ?: return@mapNotNull null
+                val marginPct = (gpVal / revVal) * 100.0
+                if (!marginPct.isFinite() || marginPct !in -200.0..100.5) return@mapNotNull null
+                FundamentalMetricPoint(
+                    label = formatSecQuarterLabel(revDate),
+                    periodDate = revDate,
+                    value = marginPct
+                )
+            }
+            .takeLast(20)
+
+        val qEpsSeries = qEpsMap.entries
+            .sortedBy { it.key }
+            .takeLast(20)
+            .map { (date, value) ->
+                FundamentalMetricPoint(
+                    label = formatSecQuarterLabel(date),
+                    periodDate = date,
+                    value = value
+                )
+            }
+
+        val aEpsList = aEpsMap.entries
+            .sortedBy { it.key }
+            .takeLast(5)
+            .map { (date, value) ->
+                FundamentalMetricPoint(label = date.take(4), periodDate = date, value = value)
+            }
+
+        val fiscalEndMonth = aEpsList.lastOrNull()?.periodDate
+            ?.split("-")?.getOrNull(1)?.toIntOrNull()
+        val isNonCalendarFy = fiscalEndMonth != null && fiscalEndMonth != 12
+
+        val baseAnnualSummaries = aEpsList.mapNotNull { pt ->
+            val yr = pt.periodDate.take(4).toIntOrNull() ?: return@mapNotNull null
+            AnnualEpsSummary(
+                year = yr,
+                totalEps = pt.value,
+                quarterCount = 4,
+                periodEndDate = pt.periodDate,
+                isFiscalYear = isNonCalendarFy
+            )
+        }
+        val latestAnnual = baseAnnualSummaries.lastOrNull()
+        val inProgressAnnual = if (latestAnnual != null && latestAnnual.periodEndDate.isNotBlank()) {
+            val latestAnnDay = parseSecIsoToEpochDay(latestAnnual.periodEndDate)
+            val newerQuarters = qEpsSeries.filter { q ->
+                val qDay = parseSecIsoToEpochDay(q.periodDate)
+                if (qDay != null && latestAnnDay != null) qDay > latestAnnDay + 15L else q.periodDate > latestAnnual.periodEndDate
+            }
+            if (newerQuarters.isNotEmpty() && newerQuarters.size <= 4) {
+                val inferredYear = if (isNonCalendarFy) {
+                    latestAnnual.year + 1
+                } else {
+                    newerQuarters.last().periodDate.take(4).toIntOrNull() ?: (latestAnnual.year + 1)
+                }
+                AnnualEpsSummary(
+                    year = inferredYear,
+                    totalEps = newerQuarters.sumOf { it.value },
+                    quarterCount = newerQuarters.size,
+                    periodEndDate = newerQuarters.last().periodDate,
+                    isFiscalYear = isNonCalendarFy
+                )
+            } else null
+        } else null
+
+        val annualSummaries = (if (inProgressAnnual != null) {
+            baseAnnualSummaries + inProgressAnnual
+        } else {
+            baseAnnualSummaries
+        }).takeLast(5)
+
+        return ParsedFinancialMetrics(
+            quarterlyRevenues = quarterlyRevenues,
+            grossMargins = grossMargins,
+            epsSeries = qEpsSeries,
+            annualEpsSummaries = annualSummaries,
+            currency = "USD"
+        )
+    }
+
+    internal fun mergeUsFundamentals(
+        yahoo: ParsedFinancialMetrics,
+        sec: ParsedFinancialMetrics?
+    ): ParsedFinancialMetrics {
+        if (sec == null) return yahoo
+
+        fun mergeSeries(
+            secList: List<FundamentalMetricPoint>,
+            yahooList: List<FundamentalMetricPoint>
+        ): List<FundamentalMetricPoint> {
+            if (secList.size < 6) return if (yahooList.size >= secList.size) yahooList else secList
+            val latestSecDay = parseSecIsoToEpochDay(secList.last().periodDate) ?: Long.MIN_VALUE
+            val strictlyNewerYahoo = yahooList.filter { pt ->
+                val yDay = parseSecIsoToEpochDay(pt.periodDate) ?: return@filter false
+                yDay > latestSecDay + 30L
+            }
+            return (secList + strictlyNewerYahoo).takeLast(20)
+        }
+
+        val mergedRevs = mergeSeries(sec.quarterlyRevenues, yahoo.quarterlyRevenues)
+        val mergedMargins = mergeSeries(sec.grossMargins, yahoo.grossMargins)
+        val mergedEps = mergeSeries(sec.epsSeries, yahoo.epsSeries)
+        val mergedAnnual = when {
+            sec.annualEpsSummaries.size >= yahoo.annualEpsSummaries.size && sec.annualEpsSummaries.isNotEmpty() ->
+                sec.annualEpsSummaries
+            yahoo.annualEpsSummaries.isNotEmpty() -> yahoo.annualEpsSummaries
+            else -> sec.annualEpsSummaries
+        }
+        return ParsedFinancialMetrics(
+            quarterlyRevenues = mergedRevs,
+            grossMargins = mergedMargins,
+            epsSeries = mergedEps,
+            annualEpsSummaries = mergedAnnual,
+            currency = yahoo.currency.ifBlank { sec.currency }
+        )
+    }
+
+    private suspend fun fetchSecCompanyFactsJson(symbol: String): String? {
+        val cleanTicker = symbol.trim().uppercase()
+        if (cleanTicker.isBlank() || cleanTicker.contains(".") || cleanTicker.startsWith("^")) {
+            return null
+        }
+        val tickerMap = secTickerCikCache ?: run {
+            val raw = fetchSecEdgarJson("https://www.sec.gov/files/company_tickers.json") ?: return null
+            val parsed = parseSecTickerCikMap(raw)
+            if (parsed.isNotEmpty()) secTickerCikCache = parsed
+            parsed
+        }
+        val cik10 = tickerMap[cleanTicker] ?: tickerMap[cleanTicker.replace("-", ".")] ?: return null
+        return fetchSecEdgarJson("https://data.sec.gov/api/xbrl/companyfacts/CIK$cik10.json")
+    }
+
     internal fun fillContinuousFiveYearDividends(
         summaries: List<AnnualDividendSummary>,
         referenceEndYear: Int? = null
@@ -4111,27 +4504,59 @@ internal data class TwRealtimeQuote(
                 )
             } else {
                 val sixYearsAgo = nowSec - (6L * 365L * 86400L)
-                val metrics = try {
-                    val yStr = api.getYahooFundamentals(symbol, yahooTypes, sixYearsAgo, nowSec)
-                    parseYahooFundamentals(yStr, isTwMarket = false)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "USD")
+                val (divStr, yahooMetrics, secFactsJson) = coroutineScope {
+                    val divDeferred = async {
+                        try {
+                            api.getChartWithDividends(symbol, range = "10y", interval = "1d")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                    }
+                    val yahooDeferred = async {
+                        try {
+                            val yStr = api.getYahooFundamentals(symbol, yahooTypes, sixYearsAgo, nowSec)
+                            parseYahooFundamentals(yStr, isTwMarket = false)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "USD")
+                        }
+                    }
+                    val secDeferred = async {
+                        try {
+                            fetchSecCompanyFactsJson(symbol)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    Triple(divDeferred.await(), yahooDeferred.await(), secDeferred.await())
                 }
 
-                val dividends = try {
-                    val divStr = api.getChartWithDividends(symbol, range = "10y", interval = "1d")
+                val dividends = if (divStr.isNotBlank()) {
                     parseYahooDividends(
                         divStr,
                         defaultTzOffsetSec = -18000L,
                         referenceEndYear = dividendEndYear
                     )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    emptyList()
-                }
+                } else emptyList()
+
+                val splits = if (divStr.isNotBlank()) {
+                    parseYahooSplits(divStr, defaultTzOffsetSec = -18000L)
+                } else emptyList()
+
+                // Parse full 5-year (20 quarters) official US SEC EDGAR filings with split adjustment and merge with Yahoo
+                val secMetrics = if (!secFactsJson.isNullOrBlank()) {
+                    try {
+                        parseSecCompanyFacts(secFactsJson, splits)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                } else null
+                val metrics = mergeUsFundamentals(yahooMetrics, secMetrics)
 
                 val hasAny = metrics.quarterlyRevenues.isNotEmpty() ||
                     metrics.grossMargins.isNotEmpty() ||

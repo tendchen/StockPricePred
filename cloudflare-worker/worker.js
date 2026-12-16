@@ -287,9 +287,12 @@ export default {
       });
     }
 
+    const isSecEdgar = /^https:\/\/(www\.|data\.)?sec\.gov\//i.test(targetUrl);
     const resp = await fetch(targetUrl, {
       headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "User-Agent": isSecEdgar
+          ? "StockPricePredApp/1.0 (tendchen@github.com)"
+          : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
       },
     });
 

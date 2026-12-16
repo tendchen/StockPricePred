@@ -2120,4 +2120,106 @@ class StockDetailTest {
         assertTrue(overlayNoEst.totalXSpan > 2.0)
         assertEquals(1.0f, overlayNoEst.points.last().xFrac, 0.001f)
     }
+
+    @Test
+    fun parseYahooSplitsAndSecCompanyFacts_derivesQ4AndSplitAdjustsEps() {
+        val chartJson = """
+            {
+              "chart": {
+                "result": [
+                  {
+                    "meta": { "gmtoffset": -14400 },
+                    "events": {
+                      "splits": {
+                        "1718026200": { "date": 1718026200, "numerator": 10.0, "denominator": 1.0 }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val splits = repository.parseYahooSplits(chartJson)
+        assertEquals(1, splits.size)
+        assertEquals("2024-06-10", splits[0].date)
+        assertEquals(10.0, splits[0].ratio, 0.001)
+
+        val tickersJson = """{"0":{"cik_str":1045810,"ticker":"NVDA","title":"NVIDIA CORP"}}"""
+        val cikMap = repository.parseSecTickerCikMap(tickersJson)
+        assertEquals("0001045810", cikMap["NVDA"])
+
+        val secFacts = """
+            {
+              "facts": {
+                "us-gaap": {
+                  "Revenues": {
+                    "units": {
+                      "USD": [
+                        {"start":"2023-01-30","end":"2023-04-30","val":7192000000,"form":"10-Q","filed":"2023-05-26"},
+                        {"start":"2023-05-01","end":"2023-07-30","val":13507000000,"form":"10-Q","filed":"2023-08-28"},
+                        {"start":"2023-07-31","end":"2023-10-29","val":18120000000,"form":"10-Q","filed":"2023-11-21"},
+                        {"start":"2023-01-30","end":"2023-10-29","val":38819000000,"form":"10-Q","filed":"2023-11-21"},
+                        {"start":"2023-01-30","end":"2024-01-28","val":60922000000,"form":"10-K","filed":"2024-02-21"}
+                      ]
+                    }
+                  },
+                  "GrossProfit": {
+                    "units": {
+                      "USD": [
+                        {"start":"2023-01-30","end":"2023-04-30","val":4648000000,"form":"10-Q","filed":"2023-05-26"},
+                        {"start":"2023-05-01","end":"2023-07-30","val":9462000000,"form":"10-Q","filed":"2023-08-28"},
+                        {"start":"2023-07-31","end":"2023-10-29","val":13400000000,"form":"10-Q","filed":"2023-11-21"},
+                        {"start":"2023-01-30","end":"2023-10-29","val":27510000000,"form":"10-Q","filed":"2023-11-21"},
+                        {"start":"2023-01-30","end":"2024-01-28","val":44301000000,"form":"10-K","filed":"2024-02-21"}
+                      ]
+                    }
+                  },
+                  "EarningsPerShareDiluted": {
+                    "units": {
+                      "USD/shares": [
+                        {"start":"2023-01-30","end":"2023-04-30","val":0.82,"form":"10-Q","filed":"2024-05-29"},
+                        {"start":"2023-05-01","end":"2023-07-30","val":0.25,"form":"10-Q","filed":"2024-08-28"},
+                        {"start":"2023-07-31","end":"2023-10-29","val":0.37,"form":"10-Q","filed":"2024-11-20"},
+                        {"start":"2023-01-30","end":"2023-10-29","val":0.70,"form":"10-Q","filed":"2024-11-20"},
+                        {"start":"2023-01-30","end":"2024-01-28","val":1.19,"form":"10-K","filed":"2025-02-26"}
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseSecCompanyFacts(secFacts, splits)
+        // Q1, Q2, Q3 + derived Q4 (Annual - 9M YTD)
+        assertEquals(4, parsed.quarterlyRevenues.size)
+        assertEquals(22_103_000_000.0, parsed.quarterlyRevenues[3].value, 1.0)
+        assertEquals(4, parsed.grossMargins.size)
+        // Q4 gross margin: (44301 - 27510) / (60922 - 38819) = 16791 / 22103 = 75.967%
+        assertEquals(75.967, parsed.grossMargins[3].value, 0.05)
+
+        // Split-adjusted EPS: Q1 filed before 2024-06-10 -> 0.82 / 10 = 0.082; Q2 filed after -> 0.25; Q4 = 1.19 - 0.70 = 0.49
+        assertEquals(4, parsed.epsSeries.size)
+        assertEquals(0.082, parsed.epsSeries[0].value, 0.001)
+        assertEquals(0.25, parsed.epsSeries[1].value, 0.001)
+        assertEquals(0.37, parsed.epsSeries[2].value, 0.001)
+        assertEquals(0.49, parsed.epsSeries[3].value, 0.001)
+    }
+
+    @Test
+    fun selectChartXTickIndices_keepsAllFivePointsAndEvenlySpacedTicks() {
+        // 5 points must keep ALL 5 ticks (never skipping middle point 26Q1!)
+        assertEquals(listOf(0, 1, 2, 3, 4), selectChartXTickIndices(5, maxTicks = 5))
+        assertEquals(listOf(0, 1, 2, 3, 4), selectChartXTickIndices(5, maxTicks = 6))
+        // 7 points -> uniform step 2
+        assertEquals(listOf(0, 2, 4, 6), selectChartXTickIndices(7, maxTicks = 6))
+        // 20 points (5 years) -> clean yearly spacing + latest
+        assertEquals(listOf(0, 4, 8, 12, 16, 19), selectChartXTickIndices(20, maxTicks = 6))
+        assertEquals(listOf(0, 5, 10, 15, 19), selectChartXTickIndices(20, maxTicks = 5))
+
+        val fiveQ = (1..5).map { FundamentalMetricPoint("25Q$it", "2025-03-31", 70.0) }
+        val twentyQ = (1..20).map { FundamentalMetricPoint("22Q1", "2022-03-31", 70.0) }
+        assertEquals("近5季毛利率走勢圖", formatMetricRangeTitle(fiveQ, "毛利率"))
+        assertEquals("近五年毛利率走勢圖", formatMetricRangeTitle(twentyQ, "毛利率"))
+    }
 }

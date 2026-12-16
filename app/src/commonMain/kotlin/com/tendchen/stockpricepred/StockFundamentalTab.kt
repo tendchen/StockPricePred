@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -201,7 +202,7 @@ fun FundamentalTabContent(
             )
         } else if (mergedQuarterlyRevenues.isNotEmpty()) {
             MetricTrendCard(
-                title = if (effectiveIsTw) "近五年季營收走勢圖" else "營收走勢圖（季報）",
+                title = formatMetricRangeTitle(mergedQuarterlyRevenues, "季營收"),
                 subtitle = if (!effectiveIsTw) "美股採季報制" else null,
                 points = mergedQuarterlyRevenues,
                 lineColor = YearPaletteLatest,
@@ -221,7 +222,7 @@ fun FundamentalTabContent(
         // 2. Gross Margin Chart (%)
         if (fundamentalData.grossMargins.isNotEmpty()) {
             MetricTrendCard(
-                title = "近五年毛利率走勢圖 (%)",
+                title = "${formatMetricRangeTitle(fundamentalData.grossMargins, "毛利率")} (%)",
                 subtitle = "逐季毛利率",
                 points = fundamentalData.grossMargins,
                 lineColor = GrossMarginColor,
@@ -269,9 +270,13 @@ fun FundamentalTabContent(
         }
 
         val estimateNote = if (hasEstimates) "；下季預估來自 Yahoo Finance 法人共識（毛利率無免費預估）" else ""
+        val hasSecHistory = !effectiveIsTw &&
+            (fundamentalData.grossMargins.size >= 8 || fundamentalData.quarterlyRevenues.size >= 8)
         Text(
             text = if (effectiveIsTw) {
                 "資料來源：FinMind 公開財報／月營收／股利資料$estimateNote（點擊或長按圖表可檢視各期數值與股價對照）"
+            } else if (hasSecHistory) {
+                "資料來源：SEC EDGAR 官方五年財報、Yahoo Finance 股利資料$estimateNote（點擊或長按圖表可檢視各期數值與股價對照）"
             } else {
                 "資料來源：Yahoo Finance 公開財報與股利資料$estimateNote（點擊或長按圖表可檢視各期數值與股價對照）"
             },
@@ -1205,57 +1210,124 @@ private fun MetricTrendCard(
                     }
                 }
 
-                // Period Labels (plus 現價 indicator if price extends beyond last bar)
+                // Period Labels — positioned at exact Canvas xOf(idx) coordinates so every tick aligns with its bar/dot
                 val priceExtendedPastBars = priceOverlay.totalXSpan > (points.size - 1).toDouble() + 0.05
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    if (points.size <= 6 && !priceExtendedPastBars) {
-                        points.forEachIndexed { idx, pt ->
+                val totalSpanF = totalXSpanState.value.toFloat().coerceAtLeast(1f)
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val tickIndices = remember(points.size, priceExtendedPastBars) {
+                    selectChartXTickIndices(
+                        count = points.size,
+                        maxTicks = if (priceExtendedPastBars) 5 else 6
+                    )
+                }
+                val xTicks = remember(points, tickIndices, safeIdx, totalSpanF, priceExtendedPastBars, primaryColor) {
+                    buildList {
+                        tickIndices.forEach { idx ->
+                            val pt = points[idx]
+                            val xFrac = if (points.size <= 1) 0.5f else (idx.toFloat() / totalSpanF).coerceIn(0f, 1f)
                             val labelColor = when {
                                 idx == safeIdx && pt.isEstimate -> EstimateAccentColor
-                                idx == safeIdx -> MaterialTheme.colorScheme.primary
+                                idx == safeIdx -> primaryColor
                                 pt.isEstimate -> EstimateAccentColor
                                 else -> Color.Gray
                             }
-                            Text(
-                                text = pt.label,
-                                fontSize = 10.sp,
-                                fontWeight = if (idx == safeIdx || pt.isEstimate) FontWeight.Bold else FontWeight.Normal,
-                                color = labelColor,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    } else {
-                        val indices = listOf(0, points.size / 3, (points.size * 2) / 3, points.lastIndex).distinct()
-                        indices.forEach { idx ->
-                            val pt = points[idx]
-                            Text(
-                                text = pt.label,
-                                fontSize = 10.sp,
-                                fontWeight = if (pt.isEstimate) FontWeight.Bold else FontWeight.Normal,
-                                color = if (pt.isEstimate) EstimateAccentColor else Color.Gray,
-                                maxLines = 1,
-                                softWrap = false
+                            add(
+                                ChartXTick(
+                                    xFrac = xFrac,
+                                    label = pt.label,
+                                    color = labelColor,
+                                    bold = idx == safeIdx || pt.isEstimate
+                                )
                             )
                         }
                         if (priceExtendedPastBars) {
-                            Text(
-                                text = "現價",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = PriceOverlayColor,
-                                maxLines = 1,
-                                softWrap = false
+                            add(
+                                ChartXTick(
+                                    xFrac = 1.0f,
+                                    label = "現價",
+                                    color = PriceOverlayColor,
+                                    bold = true
+                                )
                             )
                         }
                     }
+                }
+                AlignedChartXAxisLabels(
+                    ticks = xTicks,
+                    padXFraction = 0.05f,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+private data class ChartXTick(
+    val xFrac: Float,
+    val label: String,
+    val color: Color,
+    val bold: Boolean
+)
+
+@Composable
+private fun AlignedChartXAxisLabels(
+    ticks: List<ChartXTick>,
+    padXFraction: Float = 0.05f,
+    modifier: Modifier = Modifier
+) {
+    if (ticks.isEmpty()) return
+    Layout(
+        content = {
+            ticks.forEach { tick ->
+                Text(
+                    text = tick.label,
+                    fontSize = 10.sp,
+                    fontWeight = if (tick.bold) FontWeight.Bold else FontWeight.Normal,
+                    color = tick.color,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        },
+        modifier = modifier.fillMaxWidth()
+    ) { measurables, constraints ->
+        val width = constraints.maxWidth
+        val padX = width * padXFraction
+        val usableW = (width - 2f * padX).coerceAtLeast(1f)
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val height = placeables.maxOfOrNull { it.height } ?: 0
+        val minGapPx = 4.dp.roundToPx()
+
+        layout(width, height) {
+            // Compute desired x position for each label centered at exact Canvas xOf(tick)
+            val positions = placeables.mapIndexed { idx, p ->
+                val centerX = (padX + ticks[idx].xFrac.coerceIn(0f, 1f) * usableW).roundToInt()
+                (centerX - p.width / 2).coerceIn(0, (width - p.width).coerceAtLeast(0))
+            }
+            val placed = BooleanArray(placeables.size)
+            var lastRight = Int.MIN_VALUE
+            for (i in placeables.indices) {
+                val x = positions[i]
+                if (x >= lastRight + minGapPx) {
+                    placed[i] = true
+                    lastRight = x + placeables[i].width
+                } else if (i == placeables.lastIndex && i > 0) {
+                    // Always keep the rightmost label (e.g. latest quarter / 現價) if it only collided with the one before it
+                    val prevIdx = (i - 1 downTo 0).firstOrNull { placed[it] }
+                    val prevPrevRight = if (prevIdx != null) {
+                        (prevIdx - 1 downTo 0).firstOrNull { placed[it] }
+                            ?.let { positions[it] + placeables[it].width } ?: Int.MIN_VALUE
+                    } else Int.MIN_VALUE
+                    if (prevIdx != null && x >= prevPrevRight + minGapPx) {
+                        placed[prevIdx] = false
+                        placed[i] = true
+                    }
+                }
+            }
+            for (i in placeables.indices) {
+                if (placed[i]) {
+                    placeables[i].placeRelative(x = positions[i], y = 0)
                 }
             }
         }
@@ -1273,7 +1345,7 @@ private fun EpsTrendCard(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (epsSeries.isNotEmpty()) {
             MetricTrendCard(
-                title = "近五年 EPS 走勢圖",
+                title = formatMetricRangeTitle(epsSeries, " EPS "),
                 subtitle = "單位：$currency / 股",
                 points = epsSeries,
                 lineColor = EpsPositiveColor,
@@ -1739,6 +1811,56 @@ internal fun formatAnnualEpsLabel(summary: AnnualEpsSummary): String {
     }
     val sub = if (summary.quarterCount < 4) "(${summary.quarterCount}季)" else "(全年)"
     return "${summary.year} $sub"
+}
+
+internal fun formatMetricRangeTitle(
+    points: List<FundamentalMetricPoint>,
+    metricName: String
+): String {
+    val actuals = points.filter { !it.isEstimate }
+    val isQuarterly = actuals.any { it.label.contains("Q", ignoreCase = true) }
+    val prefix = when {
+        !isQuarterly -> "近五年"
+        actuals.size >= 16 -> "近五年"
+        actuals.size >= 12 -> "近三年"
+        actuals.size >= 8 -> "近兩年"
+        actuals.isNotEmpty() -> "近${actuals.size}季"
+        else -> "近五年"
+    }
+    return "${prefix}${metricName}走勢圖"
+}
+
+internal fun selectChartXTickIndices(
+    count: Int,
+    maxTicks: Int = 6
+): List<Int> {
+    if (count <= 0) return emptyList()
+    val limit = maxTicks.coerceAtLeast(2)
+    if (count <= limit) return (0 until count).toList()
+
+    val lastIdx = count - 1
+    var step = 2
+    while (((lastIdx + step - 1) / step) + 1 > limit) {
+        step++
+    }
+    val ticks = mutableListOf<Int>()
+    var idx = 0
+    while (idx <= lastIdx) {
+        ticks.add(idx)
+        idx += step
+    }
+    val lastTick = ticks.last()
+    if (lastTick != lastIdx) {
+        val gap = lastIdx - lastTick
+        if (gap >= (step + 1) / 2 && ticks.size < limit) {
+            ticks.add(lastIdx)
+        } else if (ticks.size >= 2) {
+            ticks[ticks.lastIndex] = lastIdx
+        } else {
+            ticks.add(lastIdx)
+        }
+    }
+    return ticks
 }
 
 private fun epochDayToIsoDate(epochDay: Long): String {
