@@ -104,15 +104,15 @@ internal fun analyzeMarketOverview(
             val diff = tPct - oPct
             when {
                 tPct > 0.15 && oPct > 0.15 && diff >= 0.45 ->
-                    "大型權值領漲加權(${formatSignedPct(tPct)})，漲勢明顯強於中小型櫃買(${formatSignedPct(oPct)})。"
+                    "大型權值領漲加權(${formatSignedPct(tPct)})，漲勢明顯強於上櫃中小型(${formatSignedPct(oPct)})。"
                 tPct > 0.15 && oPct > 0.15 && diff <= -0.45 ->
-                    "櫃買中小型(${formatSignedPct(oPct)})表現強於加權(${formatSignedPct(tPct)})，內資題材股活絡。"
+                    "櫃買(${formatSignedPct(oPct)})表現強於加權(${formatSignedPct(tPct)})，上櫃中小型股相對更加強勢。"
                 tPct > 0.15 && oPct < -0.15 ->
-                    "呈現權值撐盤(${formatSignedPct(tPct)})、中小型櫃買承壓(${formatSignedPct(oPct)})的分歧格局。"
+                    "加權(${formatSignedPct(tPct)})走揚、櫃買(${formatSignedPct(oPct)})偏弱，上市大型股與上櫃中小型股呈現分歧。"
                 tPct < -0.15 && oPct > 0.15 ->
-                    "權值股拉回(${formatSignedPct(tPct)})，資金轉向櫃買中小型(${formatSignedPct(oPct)})抗跌輪動。"
+                    "加權(${formatSignedPct(tPct)})拉回，櫃買(${formatSignedPct(oPct)})逆勢走揚，上櫃中小型股相對抗跌。"
                 tPct > 0.15 && oPct > 0.15 ->
-                    "加權(${formatSignedPct(tPct)})與櫃買(${formatSignedPct(oPct)})同步走揚，大小型股動能均衡。"
+                    "加權(${formatSignedPct(tPct)})與櫃買(${formatSignedPct(oPct)})同步走揚，上市與上櫃動能均衡。"
                 tPct < -0.15 && oPct < -0.15 ->
                     "加權(${formatSignedPct(tPct)})與櫃買(${formatSignedPct(oPct)})同步回檔，盤面賣壓偏重宜控管風險。"
                 else ->
