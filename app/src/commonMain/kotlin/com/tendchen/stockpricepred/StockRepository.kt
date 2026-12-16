@@ -10,7 +10,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import kotlin.math.abs
@@ -4221,6 +4223,73 @@ internal data class TwRealtimeQuote(
         }
     }
 
+    private var cachedGeminiModelsKey: String = ""
+    private var cachedGeminiModelsAtSec: Long = 0L
+    private var cachedGeminiModelsList: List<String> = emptyList()
+
+    private suspend fun getCachedOrDiscoverGeminiModels(cleanKey: String): List<String> {
+        val nowSec = currentEpochSeconds()
+        if (cleanKey == cachedGeminiModelsKey &&
+            cachedGeminiModelsList.isNotEmpty() &&
+            (nowSec - cachedGeminiModelsAtSec) <= 1800L
+        ) {
+            return cachedGeminiModelsList
+        }
+        val listRaw = try {
+            withTimeout(12_000L) {
+                api.listGeminiModels(cleanKey)
+            }
+        } catch (e: TimeoutCancellationException) {
+            ""
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            ""
+        }
+        val ranked = rankAvailableGeminiModels(parseAvailableGeminiTextModels(listRaw))
+        if (ranked.isNotEmpty()) {
+            cachedGeminiModelsKey = cleanKey
+            cachedGeminiModelsAtSec = nowSec
+            cachedGeminiModelsList = ranked
+        }
+        return ranked
+    }
+
+    private suspend fun callGeminiDirectWithSafeThinking(
+        cleanKey: String,
+        modelId: String,
+        prompt: String,
+        timeoutMs: Long
+    ): String {
+        val primaryBody = buildGeminiGenerateContentBody(
+            prompt = prompt,
+            modelId = modelId,
+            includeThinkingConfig = true
+        )
+        val raw = withTimeout(timeoutMs) {
+            api.postGeminiDirect(
+                apiKey = cleanKey,
+                modelId = modelId,
+                requestJsonBody = primaryBody
+            )
+        }
+        if (isGeminiThinkingConfigError(raw)) {
+            val fallbackBody = buildGeminiGenerateContentBody(
+                prompt = prompt,
+                modelId = modelId,
+                includeThinkingConfig = false
+            )
+            return withTimeout(timeoutMs) {
+                api.postGeminiDirect(
+                    apiKey = cleanKey,
+                    modelId = modelId,
+                    requestJsonBody = fallbackBody
+                )
+            }
+        }
+        return raw
+    }
+
     suspend fun fetchAiDiagnosis(
         symbol: String,
         displayName: String,
@@ -4257,29 +4326,22 @@ internal data class TwRealtimeQuote(
 
         return try {
             if (cleanKey.isNotEmpty()) {
-                val body = buildGeminiGenerateContentBody(prompt)
-                var cachedModels: List<String>? = null
-                suspend fun discoverModels(): List<String> {
-                    cachedModels?.let { return it }
-                    val listRaw = try {
-                        api.listGeminiModels(cleanKey)
-                    } catch (_: Throwable) {
-                        ""
-                    }
-                    return rankAvailableGeminiModels(parseAvailableGeminiTextModels(listRaw))
-                        .also { cachedModels = it }
-                }
-
                 val fallbackDefaults = listOf(
                     GeminiModelOption.HYDROGEN_4.modelId,
                     GeminiModelOption.FLASH_38.modelId,
                     GeminiModelOption.FLASH_LITE_35.modelId,
-                    "gemini-3-flash-preview"
+                    "gemini-3-flash-preview",
+                    "gemini-2.5-flash-lite"
                 )
 
                 val candidateQueue: List<String> = if (isAuto) {
-                    onProgress("auto", "正在偵測你的 API Key 可用模型…")
-                    val discovered = discoverModels()
+                    val hasWarmCache = cleanKey == cachedGeminiModelsKey &&
+                        cachedGeminiModelsList.isNotEmpty() &&
+                        (currentEpochSeconds() - cachedGeminiModelsAtSec) <= 1800L
+                    if (!hasWarmCache) {
+                        onProgress("auto", "正在偵測你的 API Key 可用模型…")
+                    }
+                    val discovered = getCachedOrDiscoverGeminiModels(cleanKey)
                     (discovered.ifEmpty { fallbackDefaults }).distinct().take(5)
                 } else {
                     listOf(normalizedModel)
@@ -4288,23 +4350,46 @@ internal data class TwRealtimeQuote(
                 val attempts = mutableListOf<String>()
                 var lastModel = candidateQueue.first()
                 var lastRaw = ""
+                var lastNetworkError: String? = null
 
                 if (isAuto) {
                     for ((idx, candidate) in candidateQueue.withIndex()) {
                         lastModel = candidate
                         val msg = if (idx == 0) {
-                            "已選用 $candidate，正在整合新聞與財報分析中…"
+                            "已選用 $candidate，正在整合最新新聞與數據分析中…"
                         } else {
-                            "前一個模型暫時無法使用，自動切換至 $candidate 分析中…"
+                            "前一個模型逾時或忙碌，自動切換至 $candidate 分析中…"
                         }
                         onProgress(candidate, msg)
 
-                        val raw = api.postGeminiDirect(
-                            apiKey = cleanKey,
-                            modelId = candidate,
-                            requestJsonBody = body
-                        )
+                        val attemptTimeoutMs = if (idx < candidateQueue.lastIndex) 35_000L else 50_000L
+                        val raw = try {
+                            callGeminiDirectWithSafeThinking(
+                                cleanKey = cleanKey,
+                                modelId = candidate,
+                                prompt = prompt,
+                                timeoutMs = attemptTimeoutMs
+                            )
+                        } catch (e: TimeoutCancellationException) {
+                            attempts += "$candidate(逾時)"
+                            lastNetworkError = "模型 $candidate 回應逾時（超過 ${attemptTimeoutMs / 1000} 秒）"
+                            continue
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            val errText = e.message.orEmpty()
+                            val isTimeout = errText.contains("timeout", ignoreCase = true) ||
+                                errText.contains("timed out", ignoreCase = true)
+                            attempts += "$candidate(${if (isTimeout) "逾時" else "連線失敗"})"
+                            lastNetworkError = errText.ifBlank { "網路連線異常" }
+                            if (idx < candidateQueue.lastIndex) {
+                                delay(400L)
+                            }
+                            continue
+                        }
+
                         lastRaw = raw
+                        lastNetworkError = null
                         val errCode = extractGeminiErrorCode(raw)
                         if (errCode == null) {
                             return parseGeminiDiagnosisResponse(
@@ -4322,39 +4407,77 @@ internal data class TwRealtimeQuote(
                         }
                         // Retry next available candidate on 404 / 429 / 500 / 503
                         if (idx < candidateQueue.lastIndex) {
-                            delay(600L)
+                            delay(500L)
                         }
                     }
                 } else {
-                    onProgress(lastModel, "正在使用 $lastModel 整合新聞與財報分析中…")
-                    lastRaw = api.postGeminiDirect(
-                        apiKey = cleanKey,
-                        modelId = lastModel,
-                        requestJsonBody = body
-                    )
-                    val firstErrCode = extractGeminiErrorCode(lastRaw)
-                    if (firstErrCode == 503) {
-                        // Brief retry once for transient 503 overload
-                        onProgress(lastModel, "$lastModel 暫時過載忙碌(503)，自動重試中…")
-                        delay(1500L)
-                        lastRaw = api.postGeminiDirect(
-                            apiKey = cleanKey,
+                    onProgress(lastModel, "正在使用 $lastModel 整合最新新聞與數據分析中…")
+                    val manualTimeoutMs = if ("pro" in lastModel.lowercase()) 75_000L else 50_000L
+                    try {
+                        lastRaw = callGeminiDirectWithSafeThinking(
+                            cleanKey = cleanKey,
                             modelId = lastModel,
-                            requestJsonBody = body
+                            prompt = prompt,
+                            timeoutMs = manualTimeoutMs
                         )
-                    } else if (isGeminiModelNotFoundError(lastRaw)) {
-                        attempts += "$lastModel(404)"
-                        val fallback = pickBestAvailableGeminiModel(discoverModels(), excludeModel = lastModel)
-                        if (fallback != null) {
-                            lastModel = fallback
-                            onProgress(lastModel, "找不到原模型，自動切換至 $lastModel 分析中…")
-                            lastRaw = api.postGeminiDirect(
-                                apiKey = cleanKey,
-                                modelId = lastModel,
-                                requestJsonBody = body
+                    } catch (e: TimeoutCancellationException) {
+                        lastNetworkError = "模型 $lastModel 回應逾時（超過 ${manualTimeoutMs / 1000} 秒），建議在設定中改選「自動選擇」或 Flash-Lite 模型。"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        lastNetworkError = e.message?.ifBlank { null } ?: "請檢查網路狀態或稍後再試"
+                    }
+
+                    if (lastNetworkError == null) {
+                        val firstErrCode = extractGeminiErrorCode(lastRaw)
+                        if (firstErrCode == 503) {
+                            onProgress(lastModel, "$lastModel 暫時過載忙碌(503)，自動重試中…")
+                            delay(1200L)
+                            try {
+                                lastRaw = callGeminiDirectWithSafeThinking(
+                                    cleanKey = cleanKey,
+                                    modelId = lastModel,
+                                    prompt = prompt,
+                                    timeoutMs = manualTimeoutMs
+                                )
+                            } catch (e: TimeoutCancellationException) {
+                                lastNetworkError = "模型 $lastModel 重試仍逾時，請稍後再試或改選「自動選擇」。"
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                lastNetworkError = e.message?.ifBlank { null } ?: "重試連線失敗"
+                            }
+                        } else if (isGeminiModelNotFoundError(lastRaw)) {
+                            attempts += "$lastModel(404)"
+                            val fallback = pickBestAvailableGeminiModel(
+                                getCachedOrDiscoverGeminiModels(cleanKey),
+                                excludeModel = lastModel
                             )
+                            if (fallback != null) {
+                                lastModel = fallback
+                                onProgress(lastModel, "找不到原模型，自動切換至 $lastModel 分析中…")
+                                lastRaw = callGeminiDirectWithSafeThinking(
+                                    cleanKey = cleanKey,
+                                    modelId = lastModel,
+                                    prompt = prompt,
+                                    timeoutMs = 50_000L
+                                )
+                            }
                         }
                     }
+                }
+
+                if (lastRaw.isBlank() && lastNetworkError != null) {
+                    val detailTrail = if (attempts.size > 1) {
+                        "\n已自動嘗試：${attempts.joinToString(" → ")}"
+                    } else ""
+                    return AiDiagnosisResult(
+                        symbol = symbol,
+                        modelUsed = lastModel,
+                        generatedAt = generatedAt,
+                        sourceMode = "個人 API Key",
+                        errorMessage = "連線 Gemini AI 失敗：$lastNetworkError$detailTrail"
+                    )
                 }
 
                 val parsed = parseGeminiDiagnosisResponse(
@@ -4379,7 +4502,9 @@ internal data class TwRealtimeQuote(
                 }
                 onProgress(workerModel, "正在透過 Cloudflare Worker 使用 $workerModel 分析中…")
                 val body = buildWorkerAiProxyBody(prompt = prompt, modelId = workerModel)
-                val raw = api.postWorkerAiDiagnose(requestJsonBody = body)
+                val raw = withTimeout(55_000L) {
+                    api.postWorkerAiDiagnose(requestJsonBody = body)
+                }
                 if (raw.contains("Missing url parameter", ignoreCase = true)) {
                     AiDiagnosisResult(
                         symbol = symbol,
@@ -4399,6 +4524,14 @@ internal data class TwRealtimeQuote(
                     )
                 }
             }
+        } catch (e: TimeoutCancellationException) {
+            AiDiagnosisResult(
+                symbol = symbol,
+                modelUsed = normalizedModel,
+                generatedAt = generatedAt,
+                sourceMode = if (cleanKey.isNotEmpty()) "個人 API Key" else "Cloudflare Worker",
+                errorMessage = "Gemini AI 回應逾時，請稍後再試或在設定中改選較快的 Flash-Lite 模型。"
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {

@@ -233,23 +233,45 @@ export default {
       }
 
       const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-      const geminiResp = await fetch(geminiUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.35,
-            maxOutputTokens: 8192,
-            responseMimeType: "application/json",
-          },
-        }),
-      });
+      const buildGenerationConfig = (withThinking) => {
+        const cfg = {
+          temperature: 0.35,
+          maxOutputTokens: withThinking ? 3072 : 4096,
+          responseMimeType: "application/json",
+        };
+        if (withThinking) {
+          const lower = model.toLowerCase();
+          if (lower.startsWith("gemini-3") || lower.startsWith("gemini-4")) {
+            cfg.thinkingConfig = { thinkingLevel: "low", includeThoughts: false };
+          } else if (lower.startsWith("gemini-2.5")) {
+            cfg.thinkingConfig = {
+              thinkingBudget: lower.includes("pro") ? 512 : 0,
+              includeThoughts: false,
+            };
+          }
+        }
+        return cfg;
+      };
 
-      const respText = await geminiResp.text();
+      const callGemini = async (withThinking) =>
+        fetch(geminiUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: buildGenerationConfig(withThinking),
+          }),
+        });
+
+      let geminiResp = await callGemini(true);
+      let respText = await geminiResp.text();
+      if (geminiResp.status === 400 && /thinking/i.test(respText)) {
+        geminiResp = await callGemini(false);
+        respText = await geminiResp.text();
+      }
       return new Response(respText, {
         status: geminiResp.status,
         headers: jsonHeaders,

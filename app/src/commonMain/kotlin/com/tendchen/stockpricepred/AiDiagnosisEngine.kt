@@ -15,7 +15,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlin.math.roundToInt
 
-internal const val AI_DIAGNOSIS_MAX_NEWS_COUNT = 5
+internal const val AI_DIAGNOSIS_MAX_NEWS_COUNT = 3
+internal const val AI_DIAGNOSIS_MAX_ANALYST_ARTICLES = 2
 internal const val GEMINI_API_KEY_SIGNUP_URL = "https://aistudio.google.com/apikey"
 
 internal fun extractGeminiApiKeyFromClipboard(raw: String): String? {
@@ -272,7 +273,7 @@ internal fun buildAiDiagnosisPrompt(
             }
             if (parts.isNotEmpty()) sb.appendLine("- 目標價與評等：${parts.joinToString(" / ")}")
         }
-        val recentRatings = analystData.recentRatings.take(5)
+        val recentRatings = analystData.recentRatings.take(3)
         if (recentRatings.isNotEmpty()) {
             sb.appendLine("- 近期評等動態：")
             recentRatings.forEach { r ->
@@ -282,13 +283,13 @@ internal fun buildAiDiagnosisPrompt(
         }
     }
 
-    val analystArticles = newsData?.analystArticles.orEmpty().take(4)
+    val analystArticles = newsData?.analystArticles.orEmpty().take(AI_DIAGNOSIS_MAX_ANALYST_ARTICLES)
     if (analystArticles.isNotEmpty()) {
         sb.appendLine()
         sb.appendLine("【大盤分析師／研究觀點（最新 ${analystArticles.size} 則）】")
         analystArticles.forEachIndexed { idx, item ->
             val meta = listOf(item.publishedAt, item.source).filter { it.isNotBlank() }.joinToString(" / ")
-            val shortSummary = item.summary.trim().take(120)
+            val shortSummary = item.summary.trim().take(80)
             sb.appendLine("${idx + 1}. [$meta] ${item.title}")
             if (shortSummary.isNotBlank() && shortSummary != item.title) {
                 sb.appendLine("   摘要：$shortSummary")
@@ -304,7 +305,7 @@ internal fun buildAiDiagnosisPrompt(
     } else {
         newsItems.forEachIndexed { idx, item ->
             val meta = listOf(item.publishedAt, item.source).filter { it.isNotBlank() }.joinToString(" / ")
-            val shortSummary = item.summary.trim().take(120)
+            val shortSummary = item.summary.trim().take(80)
             sb.appendLine("${idx + 1}. [$meta] ${item.title}")
             if (shortSummary.isNotBlank() && shortSummary != item.title) {
                 sb.appendLine("   摘要：$shortSummary")
@@ -346,7 +347,12 @@ internal fun buildAiDiagnosisPrompt(
     return sb.toString()
 }
 
-internal fun buildGeminiGenerateContentBody(prompt: String): String {
+internal fun buildGeminiGenerateContentBody(
+    prompt: String,
+    modelId: String = "",
+    includeThinkingConfig: Boolean = true
+): String {
+    val cleanModel = modelId.trim().removePrefix("models/").lowercase()
     val payload = buildJsonObject {
         put("contents", buildJsonArray {
             add(buildJsonObject {
@@ -360,13 +366,47 @@ internal fun buildGeminiGenerateContentBody(prompt: String): String {
         })
         put("generationConfig", buildJsonObject {
             put("temperature", 0.35)
-            // Gemini 3/4 thinking models count internal reasoning tokens against maxOutputTokens;
-            // 8192 is universally supported (2.0/2.5/3.x/4.x) and prevents mid-JSON truncation.
-            put("maxOutputTokens", 8192)
+            // Constrain thinking budget/level so Flash/Hydrogen models don't spend 40-90s reasoning
+            // internally before returning a short structured JSON diagnosis.
+            put("maxOutputTokens", if (includeThinkingConfig) 3072 else 4096)
             put("responseMimeType", "application/json")
+            if (includeThinkingConfig && cleanModel.isNotEmpty()) {
+                when {
+                    cleanModel.startsWith("gemini-3") || cleanModel.startsWith("gemini-4") -> {
+                        put("thinkingConfig", buildJsonObject {
+                            put("thinkingLevel", "low")
+                            put("includeThoughts", false)
+                        })
+                    }
+                    cleanModel.startsWith("gemini-2.5") -> {
+                        val budget = if ("pro" in cleanModel) 512 else 0
+                        put("thinkingConfig", buildJsonObject {
+                            put("thinkingBudget", budget)
+                            put("includeThoughts", false)
+                        })
+                    }
+                }
+            }
         })
     }
     return payload.toString()
+}
+
+internal fun isGeminiThinkingConfigError(rawResponse: String): Boolean {
+    val root = try {
+        aiDiagnosisJson.parseToJsonElement(rawResponse.trim()).jsonObject
+    } catch (_: Throwable) {
+        return false
+    }
+    val err = root["error"] as? JsonObject ?: return false
+    val code = err["code"]?.jsonPrimitive?.intOrNull
+    val msg = err["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    return code == 400 && (
+        msg.contains("thinkingConfig", ignoreCase = true) ||
+            msg.contains("thinkingLevel", ignoreCase = true) ||
+            msg.contains("thinkingBudget", ignoreCase = true) ||
+            msg.contains("thinking", ignoreCase = true)
+        )
 }
 
 internal fun buildWorkerAiProxyBody(prompt: String, modelId: String): String {
@@ -456,11 +496,11 @@ internal fun rankAvailableGeminiModels(
         "gemini-3-flash-preview",
         "gemini-3.1-flash-lite",
         "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
         "gemini-2.0-flash",
         "gemini-2.0-flash-lite",
         "gemini-flash-latest",
-        "gemini-3.1-pro-preview",
-        "gemini-2.5-flash"
+        "gemini-3.1-pro-preview"
     )
     val ranked = mutableListOf<String>()
     val remaining = candidates.toMutableList()

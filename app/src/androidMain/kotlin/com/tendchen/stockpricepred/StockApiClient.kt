@@ -12,7 +12,7 @@ actual fun createHttpClient(): HttpClient {
         engine {
             config {
                 connectTimeout(20, TimeUnit.SECONDS)
-                readTimeout(60, TimeUnit.SECONDS)
+                readTimeout(90, TimeUnit.SECONDS)
                 writeTimeout(30, TimeUnit.SECONDS)
             }
         }

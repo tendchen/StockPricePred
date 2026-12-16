@@ -91,12 +91,21 @@ class AiDiagnosisEngineTest {
         assertTrue(prompt.contains("920.00"))
         assertTrue(prompt.contains("42.5%"))
 
-        val body = buildGeminiGenerateContentBody(prompt)
+        val body = buildGeminiGenerateContentBody(prompt, modelId = "gemini-3-flash-preview")
         val parsed = Json.parseToJsonElement(body).jsonObject
         val genCfg = parsed["generationConfig"]!!.jsonObject
         assertEquals("application/json", genCfg["responseMimeType"]!!.jsonPrimitive.content)
-        assertEquals("8192", genCfg["maxOutputTokens"]!!.jsonPrimitive.content)
+        assertEquals("3072", genCfg["maxOutputTokens"]!!.jsonPrimitive.content)
+        val thinkingCfg = genCfg["thinkingConfig"]!!.jsonObject
+        assertEquals("low", thinkingCfg["thinkingLevel"]!!.jsonPrimitive.content)
         assertTrue(parsed["contents"]!!.jsonArray.isNotEmpty())
+
+        val body25 = buildGeminiGenerateContentBody(prompt, modelId = "gemini-2.5-flash")
+        val thinking25 = Json.parseToJsonElement(body25).jsonObject["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject
+        assertEquals("0", thinking25["thinkingBudget"]!!.jsonPrimitive.content)
+
+        val body20 = buildGeminiGenerateContentBody(prompt, modelId = "gemini-2.0-flash")
+        assertNull(Json.parseToJsonElement(body20).jsonObject["generationConfig"]!!.jsonObject["thinkingConfig"])
     }
 
     @Test
@@ -141,7 +150,7 @@ class AiDiagnosisEngineTest {
     }
 
     @Test
-    fun buildAiDiagnosisPrompt_limitsNewsToLatestFiveItems() {
+    fun buildAiDiagnosisPrompt_limitsNewsToLatestThreeItems() {
         val news = StockNewsData(
             symbol = "NVDA",
             items = (1..8).map { idx ->
@@ -170,10 +179,10 @@ class AiDiagnosisEngineTest {
             holdingPosition = null
         )
 
-        assertTrue(prompt.contains("【近期相關新聞（最新 5 則）】"))
+        assertTrue(prompt.contains("【近期相關新聞（最新 3 則）】"))
         assertTrue(prompt.contains("新聞標題 #1"))
-        assertTrue(prompt.contains("新聞標題 #5"))
-        assertFalse(prompt.contains("新聞標題 #6"))
+        assertTrue(prompt.contains("新聞標題 #3"))
+        assertFalse(prompt.contains("新聞標題 #4"))
         assertFalse(prompt.contains("新聞標題 #8"))
     }
 
