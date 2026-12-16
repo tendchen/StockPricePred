@@ -124,6 +124,16 @@ data class DayTradeCostAndRrPlan(
     val verdict: String
 )
 
+data class TwChipDayTradeContext(
+    val latestDate: String,
+    val latestRatioPercent: Double?,
+    val avg5DayRatioPercent: Double?,
+    val latestDayTradeLots: Long?,
+    val shortSellSuspended: Boolean,
+    val ratioLabel: String,
+    val flipperSummary: OvernightFlipperSummary?
+)
+
 data class DayTradeReport(
     val symbol: String,
     val isTwMarket: Boolean,
@@ -140,6 +150,7 @@ data class DayTradeReport(
     val keyLevels: IntradayKeyLevels,
     val orderFlow: OrderFlowSignal?,
     val rrPlan: DayTradeCostAndRrPlan?,
+    val twChipContext: TwChipDayTradeContext? = null,
     val highlights: List<String>,
     val warnings: List<String>
 )
@@ -346,7 +357,8 @@ fun computeDayTradeReport(
     quote: StockQuote?,
     detail: StockDetail?,
     technicalPoints: List<TechnicalPoint>,
-    monthlyAvgVolume: Long? = computeMonthlyAverageVolume(technicalPoints)
+    monthlyAvgVolume: Long? = computeMonthlyAverageVolume(technicalPoints),
+    afterHoursData: AfterHoursData? = null
 ): DayTradeReport? {
     val currentPrice = quote?.currentPrice?.takeIf { it.isFinite() && it > 0.0 }
         ?: detail?.intradayPoints?.lastOrNull { it.price > 0.0 }?.price
@@ -697,6 +709,53 @@ fun computeDayTradeReport(
     val nearLimitDown = detail?.limitDownPrice?.let { it > 0.0 && (currentPrice - it) / currentPrice <= 0.008 } == true
     if (nearLimitUp || nearLimitDown) suitScore -= 18
 
+    // 9.5 TW Phase-2 After-Hours Chip Context (Official Day-Trade Ratio + Statistical Next-Day-Flipper Brokers)
+    val twChipContext: TwChipDayTradeContext? = if (isTwMarket && afterHoursData != null && !afterHoursData.isLoading) {
+        val techVolByDate = technicalPoints.associate { it.date to it.volume.roundToLong() }
+        val resolvedDayTrade = afterHoursData.dayTradeDays.map { rec ->
+            if (rec.dayTradeRatioPercent != null) {
+                rec
+            } else {
+                val fallbackTotal = techVolByDate[rec.date]?.takeIf { it > 0L }
+                val ratio = fallbackTotal?.let {
+                    ((rec.dayTradeLots.toDouble() / it.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+                }
+                rec.copy(totalVolumeLots = fallbackTotal, dayTradeRatioPercent = ratio)
+            }
+        }
+        val latestDt = resolvedDayTrade.firstOrNull()
+        val ratios5 = resolvedDayTrade.take(5).mapNotNull { it.dayTradeRatioPercent }
+        val avg5Ratio = ratios5.takeIf { it.isNotEmpty() }?.average()
+        val latestRatio = latestDt?.dayTradeRatioPercent
+        val flipper = afterHoursData.overnightFlipperSummary
+        if (latestDt != null || flipper != null) {
+            val ratioLabel = when {
+                latestRatio == null -> "當沖比待更新"
+                latestRatio >= 50.0 -> "當沖過熱 (≥50%)"
+                latestRatio >= 35.0 -> "當沖活躍"
+                latestRatio >= 20.0 -> "當沖溫和"
+                else -> "當沖偏低"
+            }
+            TwChipDayTradeContext(
+                latestDate = latestDt?.displayDate ?: flipper?.latestDate.orEmpty(),
+                latestRatioPercent = latestRatio,
+                avg5DayRatioPercent = avg5Ratio,
+                latestDayTradeLots = latestDt?.dayTradeLots,
+                shortSellSuspended = latestDt?.shortSellSuspended == true,
+                ratioLabel = ratioLabel,
+                flipperSummary = flipper
+            )
+        } else null
+    } else null
+
+    // Factor extreme day-trade overheat & high overnight flipper dump risk into suitability score
+    if (twChipContext?.latestRatioPercent != null && twChipContext.latestRatioPercent >= 60.0) {
+        suitScore -= 6
+    }
+    if (twChipContext?.flipperSummary?.riskLevel == FlipperRiskLevel.HIGH && provisionalLong) {
+        suitScore -= 6
+    }
+
     val finalSuitScore = suitScore.coerceIn(5, 98)
     val suitability = when {
         finalSuitScore >= 70 -> DayTradeSuitability.HIGH
@@ -713,6 +772,17 @@ fun computeDayTradeReport(
 
     // 10. Warnings & Highlights
     val warnings = mutableListOf<String>()
+    if (twChipContext?.shortSellSuspended == true) {
+        warnings += "官方公告暫停先賣後買當日沖銷，無法先空後補。"
+    }
+    if (twChipContext?.flipperSummary?.riskLevel == FlipperRiskLevel.HIGH) {
+        val f = twChipContext.flipperSummary
+        warnings += "前日高頻隔日沖分點淨買超 ${f.totalFlipperBuyLots} 張（佔總量 ${dtFmtDec2(f.totalFlipperVolumeSharePct)}%），留意開盤獲利了結賣壓。"
+    }
+    if (twChipContext?.latestRatioPercent != null && twChipContext.latestRatioPercent >= 50.0) {
+        val avgNote = twChipContext.avg5DayRatioPercent?.let { "（近5日均 ${dtFmtDec2(it)}%）" }.orEmpty()
+        warnings += "前日官方當沖比達 ${dtFmtDec2(twChipContext.latestRatioPercent)}%$avgNote，短線籌碼浮動大易急拉急殺。"
+    }
     if (rvolVal != null && rvolVal < 0.75) {
         warnings += "預估量比僅 ${dtFmtDec2(rvolVal)}x，量能偏低容易洗盤或產生滑價。"
     }
@@ -738,6 +808,15 @@ fun computeDayTradeReport(
     vwapSignal?.let { highlights += "均價(VWAP)：${it.note}。" }
     orb15?.let { highlights += "開盤 15 分區間：${it.note}。" }
     volumeSignal?.let { highlights += "量能節奏：${it.note}。" }
+    twChipContext?.let { chip ->
+        if (chip.latestRatioPercent != null) {
+            val avgPart = chip.avg5DayRatioPercent?.let { "，近5日均 ${dtFmtDec2(it)}%" }.orEmpty()
+            highlights += "官方當沖比(${chip.latestDate})：${dtFmtDec2(chip.latestRatioPercent)}%$avgPart（${chip.ratioLabel}）。"
+        }
+        chip.flipperSummary?.takeIf { it.flipperBuyers.isNotEmpty() }?.let { f ->
+            highlights += f.summary
+        }
+    }
     keyLevels.pocPrice?.let { pocP ->
         val rel = if (currentPrice >= pocP) "上方（轉為短線支撐）" else "下方（留意上檔套牢壓力）"
         highlights += "當日最大量價(POC)在 ${dtFmtPrice(pocP, isTwMarket)}，現價位於其$rel。"
@@ -760,7 +839,9 @@ fun computeDayTradeReport(
         if (rvolVal != null) {
             append(" · 量比 ${dtFmtDec2(rvolVal)}x")
         }
-        if (atrSignal != null) {
+        if (twChipContext?.latestRatioPercent != null) {
+            append(" · 當沖比 ${twChipContext.latestRatioPercent.roundToInt()}%")
+        } else if (atrSignal != null) {
             append(" · ATR 已走 ${atrSignal.exhaustionPct.roundToInt()}%")
         }
     }
@@ -781,7 +862,8 @@ fun computeDayTradeReport(
         keyLevels = keyLevels,
         orderFlow = orderFlowSignal,
         rrPlan = rrPlan,
-        highlights = highlights.take(4),
+        twChipContext = twChipContext,
+        highlights = highlights.take(5),
         warnings = warnings
     )
 }

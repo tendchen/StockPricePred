@@ -168,7 +168,8 @@ fun StockDetailScreen(
         quote,
         detail,
         technicalData?.points,
-        monthlyAvgVolume
+        monthlyAvgVolume,
+        afterHoursData
     ) {
         computeDayTradeReport(
             symbol = symbol,
@@ -176,7 +177,8 @@ fun StockDetailScreen(
             quote = quote,
             detail = detail,
             technicalPoints = technicalData?.points.orEmpty(),
-            monthlyAvgVolume = monthlyAvgVolume
+            monthlyAvgVolume = monthlyAvgVolume,
+            afterHoursData = afterHoursData
         )
     }
 

@@ -144,7 +144,8 @@ fun StockAfterHoursDetailScreen(
                             BrokersTop20Content(
                                 brokerDate = afterHoursData.brokerDate,
                                 totalVolumeLots = afterHoursData.brokerTotalVolumeLots,
-                                brokers = afterHoursData.topBrokers
+                                brokers = afterHoursData.topBrokers,
+                                overnightFlipperSummary = afterHoursData.overnightFlipperSummary
                             )
                         }
                         AfterHoursDetailType.CALENDAR -> {
@@ -725,7 +726,8 @@ private fun MainForceDetailContent(
 private fun BrokersTop20Content(
     brokerDate: String,
     totalVolumeLots: Long,
-    brokers: List<BrokerTradeRecord>
+    brokers: List<BrokerTradeRecord>,
+    overnightFlipperSummary: OvernightFlipperSummary? = null
 ) {
     if (brokers.isEmpty()) {
         Text(
@@ -775,6 +777,51 @@ private fun BrokersTop20Content(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
+            }
+        }
+    }
+
+    if (overnightFlipperSummary != null) {
+        val riskTint = when (overnightFlipperSummary.riskLevel) {
+            FlipperRiskLevel.HIGH -> Color(0xFFC62828)
+            FlipperRiskLevel.MODERATE -> Color(0xFFEF6C00)
+            FlipperRiskLevel.LOW -> Color(0xFF00796B)
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = riskTint.copy(alpha = 0.08f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "隔日沖分點統計（純數據近 ${overnightFlipperSummary.analyzedDays} 日）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = overnightFlipperSummary.riskLevel.label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = riskTint
+                    )
+                }
+                Text(
+                    text = overnightFlipperSummary.summary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -843,13 +890,25 @@ private fun BrokersTop20Content(
                                     )
                                     .padding(vertical = 1.dp)
                             )
-                            Text(
-                                text = broker.brokerName,
-                                fontSize = 12.sp,
-                                fontWeight = if (broker.rank <= 5) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = broker.brokerName,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (broker.rank <= 5) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (broker.isDetectedShortFlipper) {
+                                    Text(
+                                        text = "短沖 ${broker.nextDayFlipCount}/${broker.buyAppearances}",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFEF6C00),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                         Text(
                             text = formatWithCommas(broker.buyLots),

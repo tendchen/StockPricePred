@@ -4423,7 +4423,8 @@ internal data class TwRealtimeQuote(
         val mainForce20DaySum: Long,
         val latestBrokerDate: String,
         val latestTotalVolumeLots: Long,
-        val topBrokers: List<BrokerTradeRecord>
+        val topBrokers: List<BrokerTradeRecord>,
+        val overnightFlipperSummary: OvernightFlipperSummary? = null
     )
 
     internal fun parseTwBrokerTrades(
@@ -4482,25 +4483,58 @@ internal data class TwRealtimeQuote(
             )
         }
 
-        // Merge buyerRankList + sellerRankList deduplicated by broker name
         data class RawBroker(val name: String, val buyLots: Long, val sellLots: Long)
-        val mergedBrokers = LinkedHashMap<String, RawBroker>()
-        fun absorbList(arrayKey: String) {
-            val arr = latestObj[arrayKey]?.jsonArray ?: return
-            for (item in arr) {
-                val bObj = item as? JsonObject ?: continue
-                val name = bObj["name"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
-                if (name.isEmpty()) continue
-                val buy = jsonLongOrZero(bObj, "buyVolK").coerceAtLeast(0L)
-                val sell = jsonLongOrZero(bObj, "sellVolK").coerceAtLeast(0L)
-                val existing = mergedBrokers[name]
-                if (existing == null || (buy + sell) > (existing.buyLots + existing.sellLots)) {
-                    mergedBrokers[name] = RawBroker(name, buy, sell)
+        fun extractDayBrokers(dayObj: JsonObject): LinkedHashMap<String, RawBroker> {
+            val map = LinkedHashMap<String, RawBroker>()
+            fun absorb(arrayKey: String) {
+                val arr = dayObj[arrayKey]?.jsonArray ?: return
+                for (item in arr) {
+                    val bObj = item as? JsonObject ?: continue
+                    val name = bObj["name"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+                    if (name.isEmpty()) continue
+                    val buy = jsonLongOrZero(bObj, "buyVolK").coerceAtLeast(0L)
+                    val sell = jsonLongOrZero(bObj, "sellVolK").coerceAtLeast(0L)
+                    val existing = map[name]
+                    if (existing == null || (buy + sell) > (existing.buyLots + existing.sellLots)) {
+                        map[name] = RawBroker(name, buy, sell)
+                    }
+                }
+            }
+            absorb("buyerRankList")
+            absorb("sellerRankList")
+            return map
+        }
+
+        // Pure data-driven next-day-flipper detection across all consecutive trading days in the window
+        val chronologicalDates = sortedDates.reversed()
+        val buyAppearances = HashMap<String, Int>()
+        val nextDayFlips = HashMap<String, Int>()
+        if (chronologicalDates.size >= 2) {
+            val dayBrokersList = chronologicalDates.map { d -> extractDayBrokers(entriesByDate[d]!!) }
+            for (i in 0 until dayBrokersList.lastIndex) {
+                val prevBrokers = dayBrokersList[i]
+                val nextBrokers = dayBrokersList[i + 1]
+                for ((name, rawPrev) in prevBrokers) {
+                    val prevNet = rawPrev.buyLots - rawPrev.sellLots
+                    if (prevNet > 0L) {
+                        buyAppearances[name] = (buyAppearances[name] ?: 0) + 1
+                        val rawNext = nextBrokers[name]
+                        if (rawNext != null) {
+                            val nextNet = rawNext.buyLots - rawNext.sellLots
+                            if (nextNet < 0L) {
+                                val flippedLots = minOf(-nextNet, prevNet)
+                                val flipRatio = flippedLots.toDouble() / prevNet.toDouble()
+                                if (flipRatio >= 0.50) {
+                                    nextDayFlips[name] = (nextDayFlips[name] ?: 0) + 1
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        absorbList("buyerRankList")
-        absorbList("sellerRankList")
+
+        val mergedBrokers = extractDayBrokers(latestObj)
 
         val instVol = institutionalByDate[latestDate]?.volumeLots?.takeIf { it > 0L }
         val diffAbs = abs(jsonLongOrZero(latestObj, "totalDifferenceVolK"))
@@ -4513,20 +4547,23 @@ internal data class TwRealtimeQuote(
             ?: estimatedVolFromRate
             ?: (brokerSideSum / 2L).coerceAtLeast(1L)
 
-        val sortedBrokers = mergedBrokers.values
-            .map { raw ->
-                val sharePct = if (totalVolumeLots > 0L) {
-                    ((raw.buyLots + raw.sellLots).toDouble() / (2.0 * totalVolumeLots.toDouble())) * 100.0
-                } else 0.0
-                BrokerTradeRecord(
-                    rank = 0,
-                    brokerName = raw.name,
-                    buyLots = raw.buyLots,
-                    sellLots = raw.sellLots,
-                    netLots = raw.buyLots - raw.sellLots,
-                    volumeSharePercent = sharePct
-                )
-            }
+        val allLatestBrokers = mergedBrokers.values.map { raw ->
+            val sharePct = if (totalVolumeLots > 0L) {
+                ((raw.buyLots + raw.sellLots).toDouble() / (2.0 * totalVolumeLots.toDouble())) * 100.0
+            } else 0.0
+            BrokerTradeRecord(
+                rank = 0,
+                brokerName = raw.name,
+                buyLots = raw.buyLots,
+                sellLots = raw.sellLots,
+                netLots = raw.buyLots - raw.sellLots,
+                volumeSharePercent = sharePct,
+                nextDayFlipCount = nextDayFlips[raw.name] ?: 0,
+                buyAppearances = buyAppearances[raw.name] ?: 0
+            )
+        }
+
+        val sortedBrokers = allLatestBrokers
             .sortedWith(
                 compareByDescending<BrokerTradeRecord> { it.volumeSharePercent }
                     .thenByDescending { it.buyLots + it.sellLots }
@@ -4535,13 +4572,95 @@ internal data class TwRealtimeQuote(
             .take(20)
             .mapIndexed { idx, record -> record.copy(rank = idx + 1) }
 
+        val overnightFlipperSummary = if (chronologicalDates.size >= 4 && totalVolumeLots > 0L) {
+            val flipperBuyers = allLatestBrokers
+                .filter { it.netLots > 0L && it.isDetectedShortFlipper }
+                .sortedByDescending { it.netLots }
+                .map { rec ->
+                    BrokerFlipperMatch(
+                        brokerName = rec.brokerName,
+                        latestNetBuyLots = rec.netLots,
+                        volumeSharePercent = (rec.netLots.toDouble() / totalVolumeLots.toDouble()) * 100.0,
+                        nextDayFlipCount = rec.nextDayFlipCount,
+                        buyAppearances = rec.buyAppearances
+                    )
+                }
+            val totalFlipLots = flipperBuyers.sumOf { it.latestNetBuyLots }
+            val totalFlipSharePct = (totalFlipLots.toDouble() / totalVolumeLots.toDouble()) * 100.0
+            val riskLevel = when {
+                totalFlipSharePct >= 4.0 || (flipperBuyers.size >= 2 && totalFlipSharePct >= 2.5) ->
+                    FlipperRiskLevel.HIGH
+                totalFlipSharePct >= 1.5 || flipperBuyers.isNotEmpty() ->
+                    FlipperRiskLevel.MODERATE
+                else -> FlipperRiskLevel.LOW
+            }
+            val displayDate = latestDate.replace("-", "/")
+            val summaryText = if (flipperBuyers.isNotEmpty()) {
+                val topList = flipperBuyers.take(3).joinToString("、") {
+                    "${it.brokerName}(+${it.latestNetBuyLots}張，近期${it.nextDayFlipCount}/${it.buyAppearances}次隔日賣)"
+                }
+                val shareScaled = (totalFlipSharePct * 10.0).roundToLong()
+                val shareStr = "${shareScaled / 10L}.${abs(shareScaled % 10L)}%"
+                "統計近 ${chronologicalDates.size} 日分點進出，$displayDate 有 ${flipperBuyers.size} 家高頻隔日沖分點合計淨買超 $totalFlipLots 張（佔當日量 $shareStr）：$topList，次交易日開盤留意獲利了結賣壓。"
+            } else {
+                "統計近 ${chronologicalDates.size} 日分點進出，$displayDate 買超前 15 大分點未見高頻隔日沖集中買超。"
+            }
+            OvernightFlipperSummary(
+                latestDate = displayDate,
+                analyzedDays = chronologicalDates.size,
+                flipperBuyers = flipperBuyers,
+                totalFlipperBuyLots = totalFlipLots,
+                totalFlipperVolumeSharePct = totalFlipSharePct,
+                riskLevel = riskLevel,
+                summary = summaryText
+            )
+        } else {
+            null
+        }
+
         return ParsedBrokerTrades(
             mainForceDays = mainForceDays,
             mainForce20DaySum = sum20,
             latestBrokerDate = latestDate.replace("-", "/"),
             latestTotalVolumeLots = totalVolumeLots,
-            topBrokers = sortedBrokers
+            topBrokers = sortedBrokers,
+            overnightFlipperSummary = overnightFlipperSummary
         )
+    }
+
+    internal fun parseTwDayTradingFinMind(
+        jsonStr: String,
+        institutionalByDate: Map<String, InstitutionalDayRecord> = emptyMap()
+    ): List<DayTradeRatioRecord> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val data = root["data"]?.jsonArray ?: return emptyList()
+        val byDate = LinkedHashMap<String, DayTradeRatioRecord>()
+        for (el in data) {
+            val obj = el as? JsonObject ?: continue
+            val isoDate = extractIsoDatePrefix(obj["date"]?.jsonPrimitive?.contentOrNull) ?: continue
+            val volShares = jsonDoubleOrNull(obj, "Volume") ?: continue
+            if (volShares <= 0.0) continue
+            val dayTradeLots = round(volShares / 1000.0).toLong().coerceAtLeast(1L)
+            val totalVolLots = institutionalByDate[isoDate]?.volumeLots?.takeIf { it > 0L }
+            val ratioPct = totalVolLots?.let {
+                ((dayTradeLots.toDouble() / it.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+            }
+            val buyAmt = jsonDoubleOrNull(obj, "BuyAmount") ?: 0.0
+            val sellAmt = jsonDoubleOrNull(obj, "SellAmount") ?: 0.0
+            val buyAfterSale = obj["BuyAfterSale"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val shortSellSuspended = buyAfterSale.equals("Y", ignoreCase = true)
+            byDate[isoDate] = DayTradeRatioRecord(
+                date = isoDate,
+                displayDate = isoDate.replace("-", "/"),
+                dayTradeLots = dayTradeLots,
+                totalVolumeLots = totalVolLots,
+                dayTradeRatioPercent = ratioPct,
+                buyAmount = buyAmt,
+                sellAmount = sellAmt,
+                shortSellSuspended = shortSellSuspended
+            )
+        }
+        return byDate.values.sortedByDescending { it.date }.take(25)
     }
 
     internal fun parseTwCalendarEvents(
@@ -4782,6 +4901,10 @@ internal data class TwRealtimeQuote(
         val today = getTodayTaipeiDate()
         val currentYear = today.substring(0, 4).toIntOrNull() ?: 2026
         val divStartDate = "${(currentYear - 5).coerceAtLeast(2018)}-01-01"
+        val dayTradeStartDate = formatEpochSecToDate(
+            (currentEpochSeconds() - 45L * 86400L).coerceAtLeast(0L),
+            tzOffsetSec = 28800L
+        )
 
         val instDeferred = async {
             try {
@@ -4821,21 +4944,35 @@ internal data class TwRealtimeQuote(
                 null
             }
         }
+        val finMindDayTradeDeferred = async {
+            try {
+                if (stockId.isNotBlank()) {
+                    api.getFinMindData("TaiwanStockDayTrading", stockId, dayTradeStartDate)
+                } else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
 
         val instJson = instDeferred.await()
         val brokerJson = brokerDeferred.await()
         val calendarJson = calendarDeferred.await()
         val finMindDivJson = finMindDivDeferred.await()
+        val finMindDayTradeJson = finMindDayTradeDeferred.await()
 
         val institutionalDays = instJson?.let { parseTwInstitutionalTrades(it) } ?: emptyList()
         val instByDate = institutionalDays.associateBy { it.date }
         val brokerParsed = brokerJson?.let { parseTwBrokerTrades(it, instByDate) }
-            ?: ParsedBrokerTrades(emptyList(), 0L, "", 0L, emptyList())
+            ?: ParsedBrokerTrades(emptyList(), 0L, "", 0L, emptyList(), null)
+        val dayTradeDays = finMindDayTradeJson?.let { parseTwDayTradingFinMind(it, instByDate) } ?: emptyList()
         val calendarEvents = parseTwCalendarEvents(calendarJson, finMindDivJson)
 
         val hasAny = institutionalDays.isNotEmpty() ||
             brokerParsed.mainForceDays.isNotEmpty() ||
             brokerParsed.topBrokers.isNotEmpty() ||
+            dayTradeDays.isNotEmpty() ||
             calendarEvents.isNotEmpty()
 
         AfterHoursData(
@@ -4846,6 +4983,8 @@ internal data class TwRealtimeQuote(
             brokerDate = brokerParsed.latestBrokerDate,
             brokerTotalVolumeLots = brokerParsed.latestTotalVolumeLots,
             topBrokers = brokerParsed.topBrokers,
+            dayTradeDays = dayTradeDays,
+            overnightFlipperSummary = brokerParsed.overnightFlipperSummary,
             calendarEvents = calendarEvents,
             isLoading = false,
             errorMessage = if (!hasAny) "目前查無此標的之盤後資訊" else null

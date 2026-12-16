@@ -213,4 +213,198 @@ class DayTradeEngineTest {
         assertEquals(390, report.volume!!.sessionTotalMinutes)
         assertNotNull(report.keyLevels.pivotR1)
     }
+
+    @Test
+    fun parseTwDayTradingFinMind_parsesOfficialDayTradeRatioAndSkipsZeroVolume() {
+        val repo = StockRepository()
+        val json = """
+            {
+              "status": 200,
+              "msg": "success",
+              "data": [
+                {"stock_id":"8069","date":"2026-12-14","BuyAfterSale":"","Volume":3000000,"BuyAmount":400000000,"SellAmount":401000000},
+                {"stock_id":"8069","date":"2026-12-15","BuyAfterSale":"Y","Volume":4500000,"BuyAmount":598000000,"SellAmount":599000000},
+                {"stock_id":"8069","date":"2026-12-16","BuyAfterSale":"","Volume":0,"BuyAmount":0,"SellAmount":0}
+              ]
+            }
+        """.trimIndent()
+        val instByDate = mapOf(
+            "2026-12-15" to InstitutionalDayRecord(
+                date = "2026-12-15",
+                displayDate = "2026/12/15",
+                foreignBuyLots = 0, foreignSellLots = 0, foreignNetLots = 0,
+                trustBuyLots = 0, trustSellLots = 0, trustNetLots = 0,
+                dealerBuyLots = 0, dealerSellLots = 0, dealerNetLots = 0,
+                totalBuyLots = 0, totalSellLots = 0, totalNetLots = 0,
+                volumeLots = 10_000L
+            ),
+            "2026-12-14" to InstitutionalDayRecord(
+                date = "2026-12-14",
+                displayDate = "2026/12/14",
+                foreignBuyLots = 0, foreignSellLots = 0, foreignNetLots = 0,
+                trustBuyLots = 0, trustSellLots = 0, trustNetLots = 0,
+                dealerBuyLots = 0, dealerSellLots = 0, dealerNetLots = 0,
+                totalBuyLots = 0, totalSellLots = 0, totalNetLots = 0,
+                volumeLots = 10_000L
+            )
+        )
+
+        val records = repo.parseTwDayTradingFinMind(json, instByDate)
+        assertEquals(2, records.size)
+        assertEquals("2026-12-15", records[0].date)
+        assertEquals(4500L, records[0].dayTradeLots)
+        assertEquals(45.0, records[0].dayTradeRatioPercent!!, 0.01)
+        assertTrue(records[0].shortSellSuspended)
+        assertEquals(30.0, records[1].dayTradeRatioPercent!!, 0.01)
+        assertFalse(records[1].shortSellSuspended)
+    }
+
+    @Test
+    fun parseTwBrokerTrades_detectsDataDrivenNextDayFlippersAndBuildsSummary() {
+        val repo = StockRepository()
+        // 5 trading days: "快沖分點" buys D1->sells D2, buys D3->sells D4, and buys big on D5 (latest)
+        // "長線投信" buys steadily every day and never flips
+        val json = """
+            {
+              "list": [
+                {
+                  "date": "2026-12-15T00:00:00+08:00",
+                  "totalDifferenceVolK": 800,
+                  "buyerRankList": [
+                    {"name": "快沖分點", "buyVolK": 600, "sellVolK": 50},
+                    {"name": "長線分點", "buyVolK": 500, "sellVolK": 10}
+                  ],
+                  "sellerRankList": [
+                    {"name": "一般賣方", "buyVolK": 10, "sellVolK": 300}
+                  ]
+                },
+                {
+                  "date": "2026-12-14T00:00:00+08:00",
+                  "totalDifferenceVolK": -200,
+                  "buyerRankList": [{"name": "長線分點", "buyVolK": 400, "sellVolK": 0}],
+                  "sellerRankList": [{"name": "快沖分點", "buyVolK": 20, "sellVolK": 520}]
+                },
+                {
+                  "date": "2026-12-11T00:00:00+08:00",
+                  "totalDifferenceVolK": 500,
+                  "buyerRankList": [
+                    {"name": "快沖分點", "buyVolK": 550, "sellVolK": 30},
+                    {"name": "長線分點", "buyVolK": 300, "sellVolK": 0}
+                  ],
+                  "sellerRankList": []
+                },
+                {
+                  "date": "2026-12-10T00:00:00+08:00",
+                  "totalDifferenceVolK": -100,
+                  "buyerRankList": [{"name": "長線分點", "buyVolK": 250, "sellVolK": 0}],
+                  "sellerRankList": [{"name": "快沖分點", "buyVolK": 10, "sellVolK": 480}]
+                },
+                {
+                  "date": "2026-12-09T00:00:00+08:00",
+                  "totalDifferenceVolK": 400,
+                  "buyerRankList": [
+                    {"name": "快沖分點", "buyVolK": 500, "sellVolK": 20},
+                    {"name": "長線分點", "buyVolK": 200, "sellVolK": 0}
+                  ],
+                  "sellerRankList": []
+                }
+              ]
+            }
+        """.trimIndent()
+        val instByDate = mapOf(
+            "2026-12-15" to InstitutionalDayRecord(
+                date = "2026-12-15",
+                displayDate = "2026/12/15",
+                foreignBuyLots = 0, foreignSellLots = 0, foreignNetLots = 0,
+                trustBuyLots = 0, trustSellLots = 0, trustNetLots = 0,
+                dealerBuyLots = 0, dealerSellLots = 0, dealerNetLots = 0,
+                totalBuyLots = 0, totalSellLots = 0, totalNetLots = 0,
+                volumeLots = 10_000L
+            )
+        )
+
+        val parsed = repo.parseTwBrokerTrades(json, instByDate)
+        val flipperBroker = parsed.topBrokers.first { it.brokerName == "快沖分點" }
+        val steadyBroker = parsed.topBrokers.first { it.brokerName == "長線分點" }
+
+        assertTrue(flipperBroker.isDetectedShortFlipper)
+        assertEquals(2, flipperBroker.nextDayFlipCount)
+        assertEquals(2, flipperBroker.buyAppearances)
+        assertFalse(steadyBroker.isDetectedShortFlipper)
+        assertEquals(0, steadyBroker.nextDayFlipCount)
+
+        val summary = parsed.overnightFlipperSummary
+        assertNotNull(summary)
+        assertEquals(FlipperRiskLevel.HIGH, summary!!.riskLevel)
+        assertEquals(1, summary.flipperBuyers.size)
+        assertEquals(550L, summary.totalFlipperBuyLots)
+        assertEquals(5.5, summary.totalFlipperVolumeSharePct, 0.01)
+    }
+
+    @Test
+    fun computeDayTradeReport_integratesOfficialDayTradeRatioAndFlipperWarnings() {
+        val dailyBars = sampleDailyBars(base = 100.0, vol = 10_000.0)
+        val lastBarDate = dailyBars.last().date
+        val afterHours = AfterHoursData(
+            symbol = "2330.TW",
+            dayTradeDays = listOf(
+                // Null ratio triggers technicalPoints volume fallback: 5500 / 10000 = 55%
+                DayTradeRatioRecord(
+                    date = lastBarDate,
+                    displayDate = lastBarDate.replace("-", "/"),
+                    dayTradeLots = 5500L,
+                    totalVolumeLots = null,
+                    dayTradeRatioPercent = null,
+                    shortSellSuspended = true
+                )
+            ),
+            overnightFlipperSummary = OvernightFlipperSummary(
+                latestDate = lastBarDate.replace("-", "/"),
+                analyzedDays = 20,
+                flipperBuyers = listOf(
+                    BrokerFlipperMatch("快沖分點", 600L, 6.0, 3, 4)
+                ),
+                totalFlipperBuyLots = 600L,
+                totalFlipperVolumeSharePct = 6.0,
+                riskLevel = FlipperRiskLevel.HIGH,
+                summary = "統計近 20 日分點進出，有 1 家高頻隔日沖分點淨買超 600 張。"
+            ),
+            isLoading = false
+        )
+
+        val report = computeDayTradeReport(
+            symbol = "2330.TW",
+            isTwMarket = true,
+            quote = quote(price = 101.0, prevClose = 100.0, high = 101.5, low = 99.8),
+            detail = StockDetail(symbol = "2330.TW", isTwMarket = true, avgPrice = 100.5, isLoading = false),
+            technicalPoints = dailyBars,
+            afterHoursData = afterHours
+        )
+
+        assertNotNull(report)
+        val chip = report!!.twChipContext
+        assertNotNull(chip)
+        assertEquals(55.0, chip!!.latestRatioPercent!!, 0.1)
+        assertTrue(chip.shortSellSuspended)
+        assertTrue(report.warnings.any { it.contains("暫停先賣後買") })
+        assertTrue(report.warnings.any { it.contains("官方當沖比達 55.00%") })
+        assertTrue(report.warnings.any { it.contains("高頻隔日沖分點") })
+
+        val aiPrompt = buildAiDiagnosisPrompt(
+            symbol = "2330.TW",
+            displayName = "台積電",
+            isTwMarket = true,
+            quote = quote(price = 101.0, prevClose = 100.0, high = 101.5, low = 99.8),
+            signalReport = null,
+            technicalData = TechnicalData("2330.TW", true, dailyBars, isLoading = false),
+            fundamentalData = null,
+            afterHoursData = afterHours,
+            analystData = null,
+            newsData = null,
+            holdingPosition = null
+        )
+        assertTrue(aiPrompt.contains("官方當沖比"))
+        assertTrue(aiPrompt.contains("暫停先賣後買"))
+        assertTrue(aiPrompt.contains("隔日沖分點統計"))
+    }
 }

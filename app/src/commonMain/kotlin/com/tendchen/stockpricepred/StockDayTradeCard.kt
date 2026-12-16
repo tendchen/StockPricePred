@@ -295,6 +295,60 @@ internal fun DetailDayTradeCard(
                             )
                         }
 
+                        // TW Phase 2 Compact Row: Official Day-Trade Ratio + Data-Driven Next-Day-Flipper Summary
+                        val twChip = report.twChipContext
+                        if (isTwMarket && twChip != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val dtRatio = twChip.latestRatioPercent
+                                val dtColor = when {
+                                    twChip.shortSellSuspended -> dangerColor
+                                    dtRatio == null -> neutralColor
+                                    dtRatio >= 50.0 -> dangerColor
+                                    dtRatio >= 35.0 -> warnColor
+                                    else -> goodColor
+                                }
+                                DayTradeMetricTile(
+                                    title = "官方當沖比",
+                                    value = dtRatio?.let { "${dtFmtDec2(it)}%" }
+                                        ?: twChip.latestDayTradeLots?.let { "${dtFormatLots(it)} 張" }
+                                        ?: "-",
+                                    badge = twChip.avg5DayRatioPercent?.let { "5日均 ${dtFmtDec2(it)}%" }
+                                        ?: twChip.latestDate.ifBlank { "-" },
+                                    subtitle = if (twChip.shortSellSuspended) "⚠ 暫停先賣後買" else twChip.ratioLabel,
+                                    accentColor = dtColor,
+                                    progressFraction = dtRatio?.let { (it / 100.0).coerceIn(0.0, 1.0).toFloat() },
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                val flipper = twChip.flipperSummary
+                                val flipColor = when (flipper?.riskLevel) {
+                                    FlipperRiskLevel.HIGH -> dangerColor
+                                    FlipperRiskLevel.MODERATE -> warnColor
+                                    FlipperRiskLevel.LOW -> goodColor
+                                    null -> neutralColor
+                                }
+                                DayTradeMetricTile(
+                                    title = "隔日沖分點統計",
+                                    value = flipper?.riskLevel?.label ?: "統計中",
+                                    badge = if (flipper != null && flipper.flipperBuyers.isNotEmpty()) {
+                                        "${flipper.flipperBuyers.size}家 · 佔${dtFmtDec2(flipper.totalFlipperVolumeSharePct)}%"
+                                    } else {
+                                        flipper?.let { "近${it.analyzedDays}日" } ?: "-"
+                                    },
+                                    subtitle = if (flipper != null && flipper.flipperBuyers.isNotEmpty()) {
+                                        "前日淨買 ${dtFormatLots(flipper.totalFlipperBuyLots)} 張"
+                                    } else {
+                                        "未見高頻短沖集中"
+                                    },
+                                    accentColor = flipColor,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
                         // Intraday RR & Breakeven Cost Plan
                         report.rrPlan?.let { plan ->
                             DayTradeRrPlanBox(
@@ -308,6 +362,16 @@ internal fun DetailDayTradeCard(
 
                         // Detailed Sections
                         if (isDetailed) {
+                            // TW Phase 2 Detailed Chip Box (Official Day-Trade Ratio + Detected Flipper Brokers)
+                            if (isTwMarket && twChip != null) {
+                                DayTradeTwChipSection(
+                                    chip = twChip,
+                                    goodColor = goodColor,
+                                    warnColor = warnColor,
+                                    dangerColor = dangerColor
+                                )
+                            }
+
                             // Intraday Key Levels (POC, ORB30, Prev H/L, Pivot S2..R2)
                             DayTradeKeyLevelsSection(
                                 keyLevels = report.keyLevels,
@@ -353,7 +417,7 @@ internal fun DetailDayTradeCard(
 
                             Text(
                                 text = if (isTwMarket) {
-                                    "註：台股當沖成本以證交稅減半 0.15%＋雙邊電子手續費 6 折（共約 0.321%）估算；所有價位與風報比僅供日內紀律參考，非投資建議。"
+                                    "註：台股當沖成本以證交稅減半 0.15%＋電子手續費 6 折（約 0.321%）估算；官方當沖比來自 TWSE／TPEx 盤後統計，隔日沖分點為近 25 日分點「買進隔日回吐 ≥50%」純數據統計，僅供操作紀律參考。"
                                 } else {
                                     "註：美股以零證交稅＋微幅滑價費用（約 0.02%）估算；所有價位與風報比僅供日內紀律參考，非投資建議。"
                                 },
@@ -826,4 +890,118 @@ private fun dtFormatShares(shares: Long): String = when {
         "${scaled / 10}.${abs(scaled % 10)}K"
     }
     else -> dtFormatLots(shares)
+}
+
+@Composable
+private fun DayTradeTwChipSection(
+    chip: TwChipDayTradeContext,
+    goodColor: Color,
+    warnColor: Color,
+    dangerColor: Color
+) {
+    val flipper = chip.flipperSummary
+    val riskColor = when (flipper?.riskLevel) {
+        FlipperRiskLevel.HIGH -> dangerColor
+        FlipperRiskLevel.MODERATE -> warnColor
+        FlipperRiskLevel.LOW -> goodColor
+        null -> Color.Gray
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "盤後短沖籌碼（當沖比＋統計隔日沖）",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (chip.latestDate.isNotBlank()) {
+                    Text(
+                        text = chip.latestDate,
+                        fontSize = 10.5.sp,
+                        color = Color.Gray
+                    )
+                }
+            }
+
+            if (chip.latestRatioPercent != null || chip.latestDayTradeLots != null) {
+                val ratioStr = chip.latestRatioPercent?.let { "${dtFmtDec2(it)}%" } ?: "-"
+                val avgStr = chip.avg5DayRatioPercent?.let { " · 近5日均 ${dtFmtDec2(it)}%" }.orEmpty()
+                val lotsStr = chip.latestDayTradeLots?.let { "（當沖 ${dtFormatLots(it)} 張）" }.orEmpty()
+                Text(
+                    text = "官方當沖比：$ratioStr$lotsStr$avgStr",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (chip.shortSellSuspended) {
+                Text(
+                    text = "⚠ 證交所／櫃買公告暫停先賣後買當日沖銷",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = dangerColor
+                )
+            }
+
+            if (flipper != null) {
+                Text(
+                    text = flipper.summary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = if (flipper.flipperBuyers.isNotEmpty()) riskColor else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (flipper.flipperBuyers.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        flipper.flipperBuyers.take(5).forEach { m ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(riskColor.copy(alpha = 0.08f))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${m.brokerName}（近期 ${m.nextDayFlipCount}/${m.buyAppearances} 次隔日賣）",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "+${dtFormatLots(m.latestNetBuyLots)}張 (${dtFmtDec2(m.volumeSharePercent)}%)",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = riskColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -225,6 +225,27 @@ internal fun buildAiDiagnosisPrompt(
         if (afterHoursData.mainForceDays.isNotEmpty()) {
             chipLines += "近20日主力累計：${formatSignedLots(afterHoursData.mainForce20DaySum)}張"
         }
+        val latestDayTrade = afterHoursData.dayTradeDays.firstOrNull()
+        if (latestDayTrade != null) {
+            val techVolByDate = technicalData?.points.orEmpty().associate { it.date to it.volume }
+            val resolvedRatio = latestDayTrade.dayTradeRatioPercent ?: techVolByDate[latestDayTrade.date]
+                ?.takeIf { it > 0.0 }
+                ?.let { ((latestDayTrade.dayTradeLots.toDouble() / it) * 100.0).coerceIn(0.0, 100.0) }
+            val ratios5 = afterHoursData.dayTradeDays.take(5).mapNotNull { rec ->
+                rec.dayTradeRatioPercent ?: techVolByDate[rec.date]
+                    ?.takeIf { it > 0.0 }
+                    ?.let { ((rec.dayTradeLots.toDouble() / it) * 100.0).coerceIn(0.0, 100.0) }
+            }
+            val ratioPart = resolvedRatio?.let { "${formatOneDecimal(it)}%" } ?: "${latestDayTrade.dayTradeLots}張"
+            val avg5Part = ratios5.takeIf { it.isNotEmpty() }?.let { "（近${it.size}日均 ${formatOneDecimal(it.average())}%）" }.orEmpty()
+            val suspPart = if (latestDayTrade.shortSellSuspended) "；官方暫停先賣後買當沖" else ""
+            chipLines += "官方當沖比(${latestDayTrade.displayDate})：$ratioPart$avg5Part$suspPart"
+        }
+        afterHoursData.overnightFlipperSummary?.let { flipper ->
+            if (flipper.flipperBuyers.isNotEmpty()) {
+                chipLines += "隔日沖分點統計(${flipper.riskLevel.label})：${flipper.summary}"
+            }
+        }
         val events = afterHoursData.calendarEvents.take(3)
         if (events.isNotEmpty()) {
             chipLines += "近期重要事件：" + events.joinToString("；") { "${it.date} ${it.category.label} ${it.title}".trim() }

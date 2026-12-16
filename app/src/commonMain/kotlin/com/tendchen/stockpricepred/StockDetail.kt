@@ -227,7 +227,49 @@ data class BrokerTradeRecord(
     val buyLots: Long,
     val sellLots: Long,
     val netLots: Long,
-    val volumeSharePercent: Double
+    val volumeSharePercent: Double,
+    val nextDayFlipCount: Int = 0,
+    val buyAppearances: Int = 0
+) {
+    val isDetectedShortFlipper: Boolean
+        get() = nextDayFlipCount >= 2 &&
+            buyAppearances >= 2 &&
+            (nextDayFlipCount.toDouble() / buyAppearances.toDouble()) >= 0.5
+}
+
+data class DayTradeRatioRecord(
+    val date: String,
+    val displayDate: String,
+    val dayTradeLots: Long,
+    val totalVolumeLots: Long? = null,
+    val dayTradeRatioPercent: Double? = null,
+    val buyAmount: Double = 0.0,
+    val sellAmount: Double = 0.0,
+    val shortSellSuspended: Boolean = false
+)
+
+enum class FlipperRiskLevel(val label: String) {
+    LOW("偏低"),
+    MODERATE("留意賣壓"),
+    HIGH("賣壓警示")
+}
+
+data class BrokerFlipperMatch(
+    val brokerName: String,
+    val latestNetBuyLots: Long,
+    val volumeSharePercent: Double,
+    val nextDayFlipCount: Int,
+    val buyAppearances: Int
+)
+
+data class OvernightFlipperSummary(
+    val latestDate: String,
+    val analyzedDays: Int,
+    val flipperBuyers: List<BrokerFlipperMatch>,
+    val totalFlipperBuyLots: Long,
+    val totalFlipperVolumeSharePct: Double,
+    val riskLevel: FlipperRiskLevel,
+    val summary: String
 )
 
 enum class CalendarEventCategory(val label: String) {
@@ -255,6 +297,8 @@ data class AfterHoursData(
     val brokerDate: String = "",
     val brokerTotalVolumeLots: Long = 0L,
     val topBrokers: List<BrokerTradeRecord> = emptyList(),
+    val dayTradeDays: List<DayTradeRatioRecord> = emptyList(),
+    val overnightFlipperSummary: OvernightFlipperSummary? = null,
     val calendarEvents: List<StockCalendarEvent> = emptyList(),
     val isLoading: Boolean = true,
     val errorMessage: String? = null
