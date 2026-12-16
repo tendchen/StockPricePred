@@ -38,6 +38,8 @@ private val VwapLineColor = Color(0xFFFB8C00)
 private val NeutralPriceLineColor = Color(0xFF1976D2)
 private val IntradaySupportLineColor = Color(0xFF00897B)
 private val IntradayResistanceLineColor = Color(0xFFD84315)
+private val IntradayOrbBandColor = Color(0xFF0288D1)
+private val IntradayPocLineColor = Color(0xFF8E24AA)
 private val OvernightLineColor = Color(0xFF7E57C2)
 private val PreMarketShadeColor = Color(0xFF5C6BC0).copy(alpha = 0.07f)
 private val PostMarketShadeColor = Color(0xFF5C6BC0).copy(alpha = 0.07f)
@@ -145,6 +147,11 @@ internal fun IntradayPriceVwapChartCard(
     overnightTrackHigh: Double? = null,
     overnightTrackLow: Double? = null,
     overnightTrackCount: Int = 0,
+    dayTradeOrbHigh: Double? = null,
+    dayTradeOrbLow: Double? = null,
+    dayTradePocPrice: Double? = null,
+    showDayTradeOverlay: Boolean = false,
+    onToggleDayTradeOverlay: (Boolean) -> Unit = {},
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
@@ -227,6 +234,11 @@ internal fun IntradayPriceVwapChartCard(
         overnightTrackHigh = overnightTrackHigh,
         overnightTrackLow = overnightTrackLow,
         overnightTrackCount = overnightTrackCount,
+        dayTradeOrbHigh = dayTradeOrbHigh,
+        dayTradeOrbLow = dayTradeOrbLow,
+        dayTradePocPrice = dayTradePocPrice,
+        showDayTradeOverlay = showDayTradeOverlay,
+        onToggleDayTradeOverlay = onToggleDayTradeOverlay,
         isTwMarket = isTwMarket,
         isLoading = isLoading,
         isExpanded = isExpanded,
@@ -256,6 +268,11 @@ private fun IntradayPriceVwapChartCardBody(
     overnightTrackHigh: Double?,
     overnightTrackLow: Double?,
     overnightTrackCount: Int,
+    dayTradeOrbHigh: Double?,
+    dayTradeOrbLow: Double?,
+    dayTradePocPrice: Double?,
+    showDayTradeOverlay: Boolean,
+    onToggleDayTradeOverlay: (Boolean) -> Unit,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
@@ -586,6 +603,55 @@ private fun IntradayPriceVwapChartCardBody(
                             }
                         }
 
+                        val hasDayTradeLines = (dayTradeOrbHigh != null && dayTradeOrbLow != null) || dayTradePocPrice != null
+                        if (hasDayTradeLines) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "當沖線 (ORB15 / POC)",
+                                    fontSize = 11.5.sp,
+                                    color = Color.Gray,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                        .padding(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    listOf(false to "關", true to "開").forEach { (enabledOption, label) ->
+                                        val selected = showDayTradeOverlay == enabledOption
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(
+                                                    if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                                )
+                                                .clickable { onToggleDayTradeOverlay(enabledOption) }
+                                                .padding(horizontal = 9.dp, vertical = 2.5.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         val upColor = if (isTwMarket) Color(0xFFE53935) else Color(0xFF4CAF50)
                         val downColor = if (isTwMarket) Color(0xFF2E7D32) else Color(0xFFF44336)
                         val priceLineColor = when {
@@ -804,6 +870,16 @@ private fun IntradayPriceVwapChartCardBody(
                             minVal = min(minVal, overnightLinePrice)
                             maxVal = max(maxVal, overnightLinePrice)
                         }
+                        if (showDayTradeOverlay) {
+                            if (dayTradeOrbHigh != null && dayTradeOrbLow != null) {
+                                minVal = min(minVal, dayTradeOrbLow)
+                                maxVal = max(maxVal, dayTradeOrbHigh)
+                            }
+                            if (dayTradePocPrice != null) {
+                                minVal = min(minVal, dayTradePocPrice)
+                                maxVal = max(maxVal, dayTradePocPrice)
+                            }
+                        }
                         val rawSpan = maxVal - minVal
                         val pad = if (rawSpan > 0.0001) rawSpan * 0.08 else max(maxVal * 0.005, 0.5)
                         val yMin = minVal - pad
@@ -969,6 +1045,44 @@ private fun IntradayPriceVwapChartCardBody(
                                             strokeWidth = 1.2.dp.toPx(),
                                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                                         )
+                                    }
+
+                                    // Day-Trade Overlay: ORB 15m shaded band + Intraday POC dotted line
+                                    if (showDayTradeOverlay) {
+                                        if (dayTradeOrbHigh != null && dayTradeOrbLow != null && dayTradeOrbHigh >= dayTradeOrbLow) {
+                                            val orbTopY = mapY(dayTradeOrbHigh)
+                                            val orbBotY = mapY(dayTradeOrbLow)
+                                            drawRect(
+                                                color = IntradayOrbBandColor.copy(alpha = 0.08f),
+                                                topLeft = Offset(0f, orbTopY),
+                                                size = Size(w, (orbBotY - orbTopY).coerceAtLeast(1f))
+                                            )
+                                            val orbDash = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
+                                            drawLine(
+                                                color = IntradayOrbBandColor.copy(alpha = 0.65f),
+                                                start = Offset(0f, orbTopY),
+                                                end = Offset(w, orbTopY),
+                                                strokeWidth = 1.dp.toPx(),
+                                                pathEffect = orbDash
+                                            )
+                                            drawLine(
+                                                color = IntradayOrbBandColor.copy(alpha = 0.65f),
+                                                start = Offset(0f, orbBotY),
+                                                end = Offset(w, orbBotY),
+                                                strokeWidth = 1.dp.toPx(),
+                                                pathEffect = orbDash
+                                            )
+                                        }
+                                        if (dayTradePocPrice != null) {
+                                            val pocY = mapY(dayTradePocPrice)
+                                            drawLine(
+                                                color = IntradayPocLineColor.copy(alpha = 0.82f),
+                                                start = Offset(0f, pocY),
+                                                end = Offset(w, pocY),
+                                                strokeWidth = 1.2.dp.toPx(),
+                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f)
+                                            )
+                                        }
                                     }
 
                                     // Build Price line, Area fill, and VWAP line
@@ -1202,6 +1316,15 @@ private fun IntradayPriceVwapChartCardBody(
                                                 text = "支(${nearSupportLevel.shortTag}) ${formatPriceText(shortSupport)}",
                                                 color = IntradaySupportLineColor,
                                                 topDp = labelTopDpFor(shortSupport)
+                                            )
+                                        )
+                                    }
+                                    if (showDayTradeOverlay && dayTradePocPrice != null) {
+                                        add(
+                                            RightEdgeTag(
+                                                text = "POC ${formatPriceText(dayTradePocPrice)}",
+                                                color = IntradayPocLineColor,
+                                                topDp = labelTopDpFor(dayTradePocPrice)
                                             )
                                         )
                                     }

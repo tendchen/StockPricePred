@@ -103,6 +103,15 @@ fun StockDetailScreen(
     var aiDiagnosisExpanded by remember {
         mutableStateOf(settingsStorage.getString("trading_ai_diagnosis_expanded", "true") != "false")
     }
+    var dayTradeExpanded by remember {
+        mutableStateOf(settingsStorage.getString("trading_day_trade_expanded", "true") != "false")
+    }
+    var dayTradeDetailed by remember {
+        mutableStateOf(settingsStorage.getString("trading_day_trade_detailed", "false") == "true")
+    }
+    var showIntradayDayTradeOverlay by remember {
+        mutableStateOf(settingsStorage.getString("trading_intraday_day_trade_overlay", "false") == "true")
+    }
     var intradayChartExpanded by remember { mutableStateOf(true) }
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
@@ -151,6 +160,23 @@ fun StockDetailScreen(
             analystData = analystData,
             holdingPosition = holdingPosition,
             horizon = signalHorizon
+        )
+    }
+    val dayTradeReport = remember(
+        symbol,
+        effectiveIsTw,
+        quote,
+        detail,
+        technicalData?.points,
+        monthlyAvgVolume
+    ) {
+        computeDayTradeReport(
+            symbol = symbol,
+            isTwMarket = effectiveIsTw,
+            quote = quote,
+            detail = detail,
+            technicalPoints = technicalData?.points.orEmpty(),
+            monthlyAvgVolume = monthlyAvgVolume
         )
     }
 
@@ -394,10 +420,36 @@ fun StockDetailScreen(
                             overnightTrackHigh = detail?.overnightTrackHigh,
                             overnightTrackLow = detail?.overnightTrackLow,
                             overnightTrackCount = detail?.overnightTrackCount ?: 0,
+                            dayTradeOrbHigh = dayTradeReport?.orb15?.high,
+                            dayTradeOrbLow = dayTradeReport?.orb15?.low,
+                            dayTradePocPrice = dayTradeReport?.keyLevels?.pocPrice,
+                            showDayTradeOverlay = showIntradayDayTradeOverlay,
+                            onToggleDayTradeOverlay = { enabled ->
+                                showIntradayDayTradeOverlay = enabled
+                                settingsStorage.putString("trading_intraday_day_trade_overlay", enabled.toString())
+                            },
                             isTwMarket = effectiveIsTw,
                             isLoading = detail?.isLoading == true,
                             isExpanded = intradayChartExpanded,
                             onToggleExpanded = { intradayChartExpanded = !intradayChartExpanded }
+                        )
+
+                        // 2.5 Day-Trading / Short-Term Intraday Radar (當沖／短線雷達：VWAP/ORB/RVOL/ATR/POC/Pivot/損益兩平與日內RR)
+                        DetailDayTradeCard(
+                            report = dayTradeReport,
+                            isLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
+                            isTwMarket = effectiveIsTw,
+                            isExpanded = dayTradeExpanded,
+                            isDetailed = dayTradeDetailed,
+                            onToggleExpanded = {
+                                val next = !dayTradeExpanded
+                                dayTradeExpanded = next
+                                settingsStorage.putString("trading_day_trade_expanded", next.toString())
+                            },
+                            onSetDetailed = { detailed ->
+                                dayTradeDetailed = detailed
+                                settingsStorage.putString("trading_day_trade_detailed", detailed.toString())
+                            }
                         )
 
                         // 3. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
