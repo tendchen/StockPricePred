@@ -14,6 +14,7 @@ import io.ktor.http.encodeURLQueryComponent
 
 expect fun createHttpClient(): HttpClient
 expect fun wrapUrl(url: String): String
+expect suspend fun fetchYahooQuoteSummaryDirect(symbol: String, modules: String): String?
 
 class StockApi(private val client: HttpClient = createHttpClient()) {
 

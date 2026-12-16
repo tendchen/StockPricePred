@@ -600,7 +600,9 @@ fun StockDetailScreen(
                             FundamentalTabContent(
                                 fundamentalData = fundamentalData,
                                 isTwMarket = effectiveIsTw,
-                                pricePoints = technicalData?.points.orEmpty()
+                                pricePoints = technicalData?.points.orEmpty(),
+                                analystData = analystData,
+                                currentPrice = quote?.currentPrice?.takeIf { it > 0.0 }
                             )
                         }
 

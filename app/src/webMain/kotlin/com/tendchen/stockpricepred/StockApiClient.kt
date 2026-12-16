@@ -23,3 +23,5 @@ actual fun wrapUrl(url: String): String {
         "https://stock-proxy.tend-chen.workers.dev/?url=" + url.encodeURLParameter()
     }
 }
+
+actual suspend fun fetchYahooQuoteSummaryDirect(symbol: String, modules: String): String? = null

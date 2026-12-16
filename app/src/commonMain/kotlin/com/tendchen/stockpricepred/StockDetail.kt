@@ -125,15 +125,23 @@ data class MonthlyRevenuePoint(
 )
 
 data class FundamentalMetricPoint(
-    val label: String,       // e.g. "24Q1", "2024"
+    val label: String,       // e.g. "24Q1", "2024", "27Q1估"
     val periodDate: String,  // e.g. "2024-03-31"
-    val value: Double
+    val value: Double,
+    val isEstimate: Boolean = false,
+    val estimateLow: Double? = null,
+    val estimateHigh: Double? = null,
+    val analystCount: Int? = null,
+    val yoyGrowthPct: Double? = null
 )
 
 data class AnnualEpsSummary(
     val year: Int,
     val totalEps: Double,
-    val quarterCount: Int
+    val quarterCount: Int,
+    val periodEndDate: String = "",
+    val isFiscalYear: Boolean = false,
+    val isEstimate: Boolean = false
 )
 
 data class DividendPayout(
@@ -363,18 +371,39 @@ data class AnalystTargetSummary(
     val recommendationKey: String = ""
 )
 
+data class QuarterlyConsensusEstimate(
+    val period: String,                  // "0q" (當季待公布), "+1q" (下一季)
+    val endDate: String,                 // e.g. "2027-01-31"
+    val label: String,                   // e.g. "27Q1估"
+    val epsAvg: Double? = null,
+    val epsLow: Double? = null,
+    val epsHigh: Double? = null,
+    val epsAnalysts: Int? = null,
+    val epsGrowthPct: Double? = null,
+    val revenueAvg: Double? = null,
+    val revenueLow: Double? = null,
+    val revenueHigh: Double? = null,
+    val revenueAnalysts: Int? = null,
+    val revenueGrowthPct: Double? = null
+) {
+    val hasEps: Boolean get() = epsAvg != null && epsAvg.isFinite()
+    val hasRevenue: Boolean get() = revenueAvg != null && revenueAvg.isFinite() && revenueAvg > 0.0
+}
+
 data class AnalystInsightsData(
     val symbol: String,
     val trendPeriods: List<AnalystTrendPeriod> = emptyList(),
     val targetSummary: AnalystTargetSummary? = null,
     val recentRatings: List<AnalystRatingEvent> = emptyList(),
+    val quarterlyEstimates: List<QuarterlyConsensusEstimate> = emptyList(),
     val isLoading: Boolean = true,
     val errorMessage: String? = null
 ) {
     val hasAnyData: Boolean
         get() = trendPeriods.any { it.total > 0 } ||
             (targetSummary != null && (targetSummary.targetMean != null || targetSummary.targetHigh != null || targetSummary.targetLow != null)) ||
-            recentRatings.isNotEmpty()
+            recentRatings.isNotEmpty() ||
+            quarterlyEstimates.any { it.hasEps || it.hasRevenue }
 }
 
 enum class SectorBoard(

@@ -294,9 +294,12 @@ class StockDetailTest {
         assertEquals("26Q2", parsed.quarterlyRevenues[0].label)
         assertEquals(75.0, parsed.grossMargins[0].value, 0.001)
         assertEquals(2.0, parsed.epsSeries[0].value, 0.001)
-        assertEquals(2, parsed.annualEpsSummaries.size)
+        assertEquals(3, parsed.annualEpsSummaries.size)
         assertEquals(3.0, parsed.annualEpsSummaries[0].totalEps, 0.001)
         assertEquals(5.0, parsed.annualEpsSummaries[1].totalEps, 0.001)
+        assertEquals(2027, parsed.annualEpsSummaries[2].year)
+        assertEquals(1, parsed.annualEpsSummaries[2].quarterCount)
+        assertEquals(2.0, parsed.annualEpsSummaries[2].totalEps, 0.001)
     }
 
     @Test
@@ -1917,5 +1920,204 @@ class StockDetailTest {
         assertEquals("+15.00" to "(+1.50%)", formatIntradayChangeParts(1015.0, 1000.0))
         assertEquals("-12.50" to "(-1.25%)", formatIntradayChangeParts(987.5, 1000.0))
         assertEquals("0.00" to "(0.00%)", formatIntradayChangeParts(1000.0, 1000.0))
+    }
+
+    @Test
+    fun parseYahooFundamentals_marksNonCalendarFiscalYearAndAppendsInProgressYtd() {
+        val json = """
+            {
+              "timeseries": {
+                "result": [
+                  {
+                    "meta": { "type": ["annualDilutedNIAvailtoComStockholders"] },
+                    "annualDilutedNIAvailtoComStockholders": [
+                      { "asOfDate": "2025-01-31", "currencyCode": "USD", "reportedValue": { "raw": 72880000000 } },
+                      { "asOfDate": "2026-01-31", "currencyCode": "USD", "reportedValue": { "raw": 120070000000 } }
+                    ]
+                  },
+                  {
+                    "meta": { "type": ["annualOrdinarySharesNumber"] },
+                    "annualOrdinarySharesNumber": [
+                      { "asOfDate": "2025-01-31", "reportedValue": { "raw": 24480000000 } },
+                      { "asOfDate": "2026-01-31", "reportedValue": { "raw": 24300000000 } }
+                    ]
+                  },
+                  {
+                    "meta": { "type": ["quarterlyDilutedNIAvailtoComStockholders"] },
+                    "quarterlyDilutedNIAvailtoComStockholders": [
+                      { "asOfDate": "2026-01-31", "reportedValue": { "raw": 32000000000 } },
+                      { "asOfDate": "2026-04-30", "reportedValue": { "raw": 35000000000 } },
+                      { "asOfDate": "2026-07-31", "reportedValue": { "raw": 38000000000 } }
+                    ]
+                  },
+                  {
+                    "meta": { "type": ["quarterlyOrdinarySharesNumber"] },
+                    "quarterlyOrdinarySharesNumber": [
+                      { "asOfDate": "2026-01-31", "reportedValue": { "raw": 24300000000 } },
+                      { "asOfDate": "2026-04-30", "reportedValue": { "raw": 24300000000 } },
+                      { "asOfDate": "2026-07-31", "reportedValue": { "raw": 24300000000 } }
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseYahooFundamentals(json, isTwMarket = false)
+        assertEquals(3, parsed.annualEpsSummaries.size)
+        val fy2025 = parsed.annualEpsSummaries[0]
+        val fy2026 = parsed.annualEpsSummaries[1]
+        val fy2027Ytd = parsed.annualEpsSummaries[2]
+
+        assertTrue(fy2025.isFiscalYear)
+        assertEquals("FY2025 (25/01止)", formatAnnualEpsLabel(fy2025))
+
+        assertTrue(fy2026.isFiscalYear)
+        assertEquals("2026-01-31", fy2026.periodEndDate)
+        assertEquals("FY2026 (26/01止)", formatAnnualEpsLabel(fy2026))
+        assertEquals(120070000000.0 / 24300000000.0, fy2026.totalEps, 0.001)
+
+        assertTrue(fy2027Ytd.isFiscalYear)
+        assertEquals(2027, fy2027Ytd.year)
+        assertEquals(2, fy2027Ytd.quarterCount)
+        assertEquals("FY2027 (2季)", formatAnnualEpsLabel(fy2027Ytd))
+        assertEquals((35000000000.0 + 38000000000.0) / 24300000000.0, fy2027Ytd.totalEps, 0.001)
+    }
+
+    @Test
+    fun parseYahooAnalysisHtml_extractsQuarterlyConsensusEstimatesFor0qAndNext1q() {
+        val rawQuoteSummary = """
+            {
+              "quoteSummary": {
+                "result": [
+                  {
+                    "earningsTrend": {
+                      "trend": [
+                        {
+                          "period": "0q",
+                          "endDate": "2026-12-31",
+                          "earningsEstimate": {
+                            "avg": { "raw": 33.14 },
+                            "low": { "raw": 31.20 },
+                            "high": { "raw": 35.80 },
+                            "numberOfAnalysts": { "raw": 21 },
+                            "growth": { "raw": 0.42 }
+                          },
+                          "revenueEstimate": {
+                            "avg": { "raw": 1710000000000 },
+                            "low": { "raw": 1650000000000 },
+                            "high": { "raw": 1780000000000 },
+                            "numberOfAnalysts": { "raw": 26 },
+                            "growth": { "raw": 0.636 }
+                          }
+                        },
+                        {
+                          "period": "+1q",
+                          "endDate": "2027-03-31",
+                          "earningsEstimate": {
+                            "avg": { "raw": 33.80 },
+                            "numberOfAnalysts": { "raw": 19 }
+                          },
+                          "revenueEstimate": {
+                            "avg": { "raw": 1740000000000 },
+                            "numberOfAnalysts": { "raw": 24 }
+                          }
+                        },
+                        {
+                          "period": "0y",
+                          "endDate": "2026-12-31",
+                          "earningsEstimate": { "avg": { "raw": 120.0 } }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseYahooAnalysisHtml(rawQuoteSummary, "2330.TW")
+        assertTrue(parsed.hasAnyData)
+        assertEquals(2, parsed.quarterlyEstimates.size)
+
+        val q0 = parsed.quarterlyEstimates[0]
+        assertEquals("0q", q0.period)
+        assertEquals("26Q4估", q0.label)
+        assertEquals(33.14, q0.epsAvg!!, 0.001)
+        assertEquals(31.20, q0.epsLow!!, 0.001)
+        assertEquals(35.80, q0.epsHigh!!, 0.001)
+        assertEquals(21, q0.epsAnalysts)
+        assertEquals(42.0, q0.epsGrowthPct!!, 0.01)
+        assertEquals(1_710_000_000_000.0, q0.revenueAvg!!, 1.0)
+        assertEquals("1.71兆", formatRevenueValue(q0.revenueAvg, "TWD"))
+        assertEquals(63.6, q0.revenueGrowthPct!!, 0.01)
+
+        val q1 = parsed.quarterlyEstimates[1]
+        assertEquals("+1q", q1.period)
+        assertEquals("27Q1估", q1.label)
+        assertEquals(33.80, q1.epsAvg!!, 0.001)
+    }
+
+    @Test
+    fun mergeEstimatesAndBuildMetricPriceOverlay_scalesProportionallyAndExtendsToLivePrice() {
+        val actuals = listOf(
+            FundamentalMetricPoint(label = "25Q4", periodDate = "2025-12-31", value = 10.0),
+            FundamentalMetricPoint(label = "26Q1", periodDate = "2026-03-31", value = 12.0),
+            FundamentalMetricPoint(label = "26Q2", periodDate = "2026-06-30", value = 15.0)
+        )
+        val estimates = listOf(
+            QuarterlyConsensusEstimate(
+                period = "0q",
+                endDate = "2026-09-30",
+                label = "26Q3估",
+                epsAvg = 18.0,
+                epsLow = 16.5,
+                epsHigh = 19.5,
+                epsAnalysts = 22,
+                epsGrowthPct = 35.0
+            ),
+            QuarterlyConsensusEstimate(
+                period = "+1q",
+                endDate = "2026-12-31",
+                label = "26Q4估",
+                epsAvg = 20.0,
+                epsAnalysts = 20
+            )
+        )
+        val merged = mergeEpsEstimates(actuals, estimates)
+        assertEquals(5, merged.size)
+        assertTrue(merged[3].isEstimate)
+        assertEquals("26Q3估", merged[3].label)
+        assertEquals(18.0, merged[3].value, 0.001)
+
+        fun tp(date: String, close: Double) = TechnicalPoint(
+            date = date, close = close, ma5 = null, ma20 = null, volume = 100.0, rsi14 = null, isUp = true
+        )
+        val histPrices = listOf(
+            tp("2025-12-31", 100.0),
+            tp("2026-03-31", 125.0),
+            tp("2026-06-30", 145.0)
+        )
+        val withLive = appendLivePricePoint(histPrices, currentPrice = 160.0, todayDate = "2026-08-15")
+        assertEquals(4, withLive.size)
+        assertEquals("2026-08-15", withLive.last().date)
+        assertEquals(160.0, withLive.last().close, 0.001)
+
+        // With estimates covering 2026-09-30 & 2026-12-31, today's price lands between 26Q2 (idx 2) and 26Q3估 (idx 3)
+        val overlayWithEst = buildMetricPriceOverlay(merged, withLive, useIndexedScale = true)
+        assertTrue(overlayWithEst.isProportional)
+        assertEquals(4.0, overlayWithEst.totalXSpan, 0.001)
+        assertEquals(10.0, overlayWithEst.baseMetricValue!!, 0.001)
+        assertEquals(100.0, overlayWithEst.basePrice!!, 0.001)
+        assertEquals(160.0, overlayWithEst.latestPrice!!, 0.001)
+        assertEquals(60.0, overlayWithEst.priceChangePct!!, 0.01)
+        assertEquals(16.0, overlayWithEst.maxEquivValue!!, 0.01) // 10 * (160/100) = 16
+        assertTrue(overlayWithEst.points.last().xFrac in 0.55f..0.70f)
+
+        // Without estimates (e.g., Gross Margin), price extends past last actual bar to xFrac = 1.0
+        val overlayNoEst = buildMetricPriceOverlay(actuals, withLive, useIndexedScale = false)
+        assertFalse(overlayNoEst.isProportional)
+        assertTrue(overlayNoEst.totalXSpan > 2.0)
+        assertEquals(1.0f, overlayNoEst.points.last().xFrac, 0.001f)
     }
 }

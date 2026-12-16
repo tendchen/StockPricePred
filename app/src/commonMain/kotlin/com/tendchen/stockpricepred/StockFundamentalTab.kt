@@ -48,13 +48,16 @@ private val YearPaletteLatest = Color(0xFF1E88E5)
 private val GrossMarginColor = Color(0xFF00897B)
 private val EpsPositiveColor = Color(0xFF1E88E5)
 private val EpsNegativeColor = Color(0xFFE53935)
-private val PriceOverlayColor = Color(0xFF78909C)
+private val PriceOverlayColor = Color(0xFF7E57C2)
+private val EstimateAccentColor = Color(0xFFFF8F00)
 
 @Composable
 fun FundamentalTabContent(
     fundamentalData: FundamentalData?,
     isTwMarket: Boolean,
-    pricePoints: List<TechnicalPoint> = emptyList()
+    pricePoints: List<TechnicalPoint> = emptyList(),
+    analystData: AnalystInsightsData? = null,
+    currentPrice: Double? = null
 ) {
     val effectiveIsTw = fundamentalData?.isTwMarket ?: isTwMarket
     val settingsStorage = remember { SettingsStorage() }
@@ -102,11 +105,25 @@ fun FundamentalTabContent(
         return
     }
 
-    val activePricePoints = if (showPriceBg) pricePoints else emptyList()
+    val todayDate = remember(effectiveIsTw) {
+        epochSecToIsoDate(currentEpochSeconds(), if (effectiveIsTw) 28800L else -18000L)
+    }
+    val livePricePoints = remember(pricePoints, currentPrice, todayDate) {
+        appendLivePricePoint(pricePoints, currentPrice, todayDate)
+    }
+    val activePricePoints = if (showPriceBg) livePricePoints else emptyList()
+    val quarterlyEstimates = analystData?.quarterlyEstimates.orEmpty()
+    val mergedQuarterlyRevenues = remember(fundamentalData.quarterlyRevenues, quarterlyEstimates) {
+        mergeRevenueEstimates(fundamentalData.quarterlyRevenues, quarterlyEstimates)
+    }
+    val mergedEpsSeries = remember(fundamentalData.epsSeries, quarterlyEstimates) {
+        mergeEpsEstimates(fundamentalData.epsSeries, quarterlyEstimates)
+    }
+    val hasEstimates = quarterlyEstimates.any { it.hasEps || it.hasRevenue }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // Price Background Overlay Toggle Bar
-        if (pricePoints.isNotEmpty()) {
+        // Price Overlay Toggle Bar
+        if (livePricePoints.isNotEmpty()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -114,7 +131,8 @@ fun FundamentalTabContent(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
@@ -123,7 +141,7 @@ fun FundamentalTabContent(
                             .background(PriceOverlayColor)
                     )
                     Text(
-                        text = "圖表背景對照股價走勢",
+                        text = "等比對照股價走勢（延伸至現價）",
                         fontSize = 12.sp,
                         color = Color.Gray,
                         maxLines = 1,
@@ -140,7 +158,7 @@ fun FundamentalTabContent(
                         },
                     shape = RoundedCornerShape(8.dp),
                     color = if (showPriceBg) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        PriceOverlayColor.copy(alpha = 0.14f)
                     } else {
                         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                     }
@@ -150,9 +168,9 @@ fun FundamentalTabContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        val tint = if (showPriceBg) MaterialTheme.colorScheme.primary else Color.Gray
+                        val tint = if (showPriceBg) PriceOverlayColor else Color.Gray
                         Text(
-                            text = if (showPriceBg) "股價背景 開" else "股價背景 關",
+                            text = if (showPriceBg) "股價對照 開" else "股價對照 關",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = tint,
@@ -172,23 +190,25 @@ fun FundamentalTabContent(
             }
         }
 
-        // 1. Revenue Chart: 5-Year Monthly (1~12月) for TW, or Quarterly Revenue for US
+        // 1. Revenue Chart: 5-Year Monthly (1~12月) for TW, or Quarterly Revenue (+ estimates) for US
         if (fundamentalData.monthlyRevenues.isNotEmpty()) {
             MonthlyRevenue5YearCard(
                 revenues = fundamentalData.monthlyRevenues,
                 currency = fundamentalData.currency,
                 pricePoints = activePricePoints,
-                isTwMarket = effectiveIsTw
+                isTwMarket = effectiveIsTw,
+                quarterlyEstimates = quarterlyEstimates
             )
-        } else if (fundamentalData.quarterlyRevenues.isNotEmpty()) {
+        } else if (mergedQuarterlyRevenues.isNotEmpty()) {
             MetricTrendCard(
                 title = if (effectiveIsTw) "近五年季營收走勢圖" else "營收走勢圖（季報）",
                 subtitle = if (!effectiveIsTw) "美股採季報制" else null,
-                points = fundamentalData.quarterlyRevenues,
+                points = mergedQuarterlyRevenues,
                 lineColor = YearPaletteLatest,
                 isBarChart = true,
                 pricePoints = activePricePoints,
                 isTwMarket = effectiveIsTw,
+                useIndexedPriceScale = true,
                 valueFormatter = { formatRevenueValue(it, fundamentalData.currency) }
             )
         } else {
@@ -208,6 +228,7 @@ fun FundamentalTabContent(
                 isBarChart = false,
                 pricePoints = activePricePoints,
                 isTwMarket = effectiveIsTw,
+                useIndexedPriceScale = false,
                 valueFormatter = { "${formatOneDecimal(it)}%" }
             )
         } else {
@@ -217,10 +238,10 @@ fun FundamentalTabContent(
             )
         }
 
-        // 3. EPS Chart + 5-Year Annual Summary
-        if (fundamentalData.epsSeries.isNotEmpty() || fundamentalData.annualEpsSummaries.isNotEmpty()) {
+        // 3. EPS Chart (+ estimates) + 5-Year Annual Summary
+        if (mergedEpsSeries.isNotEmpty() || fundamentalData.annualEpsSummaries.isNotEmpty()) {
             EpsTrendCard(
-                epsSeries = fundamentalData.epsSeries,
+                epsSeries = mergedEpsSeries,
                 annualSummaries = fundamentalData.annualEpsSummaries,
                 currency = fundamentalData.currency,
                 pricePoints = activePricePoints,
@@ -247,11 +268,12 @@ fun FundamentalTabContent(
             )
         }
 
+        val estimateNote = if (hasEstimates) "；下季預估來自 Yahoo Finance 法人共識（毛利率無免費預估）" else ""
         Text(
             text = if (effectiveIsTw) {
-                "資料來源：FinMind 公開財報／月營收／股利資料（點擊或長按圖表可檢視各期數值與對應股價）"
+                "資料來源：FinMind 公開財報／月營收／股利資料$estimateNote（點擊或長按圖表可檢視各期數值與股價對照）"
             } else {
-                "資料來源：Yahoo Finance 公開財報與股利資料（點擊或長按圖表可檢視各期數值與對應股價）"
+                "資料來源：Yahoo Finance 公開財報與股利資料$estimateNote（點擊或長按圖表可檢視各期數值與股價對照）"
             },
             fontSize = 11.sp,
             color = Color.Gray
@@ -264,7 +286,8 @@ private fun MonthlyRevenue5YearCard(
     revenues: List<MonthlyRevenuePoint>,
     currency: String,
     pricePoints: List<TechnicalPoint> = emptyList(),
-    isTwMarket: Boolean = true
+    isTwMarket: Boolean = true,
+    quarterlyEstimates: List<QuarterlyConsensusEstimate> = emptyList()
 ) {
     val years = remember(revenues) { revenues.map { it.year }.distinct().sorted().takeLast(5) }
     val yearColors = remember(years) {
@@ -593,6 +616,120 @@ private fun MonthlyRevenue5YearCard(
                     }
                 }
             }
+
+            // Consensus Quarterly Revenue Estimates Strip (for TW stocks with Yahoo analyst coverage)
+            val revEstimates = remember(quarterlyEstimates) { quarterlyEstimates.filter { it.hasRevenue } }
+            if (revEstimates.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = EstimateAccentColor.copy(alpha = 0.08f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(EstimateAccentColor)
+                                )
+                                Text(
+                                    text = "法人預估季營收（市場共識）",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EstimateAccentColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            Text(
+                                text = "單季合計",
+                                fontSize = 10.sp,
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            revEstimates.take(2).forEach { est ->
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .background(
+                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = est.label,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        if (est.revenueAnalysts != null) {
+                                            Text(
+                                                text = "${est.revenueAnalysts}位",
+                                                fontSize = 10.sp,
+                                                color = Color.Gray,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = formatRevenueValue(est.revenueAvg!!, currency),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EstimateAccentColor,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    val yoyStr = est.revenueGrowthPct?.let { pct ->
+                                        val s = if (pct >= 0.0) "+" else ""
+                                        "YoY $s${formatOneDecimal(pct)}%"
+                                    }
+                                    val rangeStr = if (est.revenueLow != null && est.revenueHigh != null) {
+                                        "${formatRevenueValue(est.revenueLow, currency)}~${formatRevenueValue(est.revenueHigh, currency)}"
+                                    } else null
+                                    val detailLine = listOfNotNull(yoyStr, rangeStr).joinToString(" · ")
+                                    if (detailLine.isNotBlank()) {
+                                        Text(
+                                            text = detailLine,
+                                            fontSize = 10.sp,
+                                            color = Color.Gray,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -606,35 +743,61 @@ private fun MetricTrendCard(
     isBarChart: Boolean,
     pricePoints: List<TechnicalPoint> = emptyList(),
     isTwMarket: Boolean = true,
+    useIndexedPriceScale: Boolean = false,
     valueFormatter: (Double) -> String
 ) {
-    var selectedIdx by remember(points) { mutableStateOf(points.lastIndex.coerceAtLeast(0)) }
+    val defaultIdx = remember(points) {
+        points.indexOfFirst { it.isEstimate }.takeIf { it >= 0 } ?: points.lastIndex.coerceAtLeast(0)
+    }
+    var selectedIdx by remember(points) { mutableStateOf(defaultIdx) }
     var chartWidthPx by remember { mutableStateOf(1f) }
     val countState = rememberUpdatedState(points.size)
 
-    val priceOverlay = remember(points, pricePoints) {
-        mapPricesToMetricAxis(points, pricePoints)
+    val priceOverlay = remember(points, pricePoints, useIndexedPriceScale) {
+        buildMetricPriceOverlay(
+            metricPoints = points,
+            pricePoints = pricePoints,
+            useIndexedScale = useIndexedPriceScale,
+            extendToLatestPrice = true
+        )
     }
+    val totalXSpanState = rememberUpdatedState(
+        priceOverlay.totalXSpan.coerceAtLeast((points.size - 1).coerceAtLeast(1).toDouble())
+    )
     val pricePrefix = if (isTwMarket) "" else "$"
+    val hasEstimates = remember(points) { points.any { it.isEstimate } }
+    val lastActualIdx = remember(points) { points.indexOfLast { !it.isEstimate } }
 
-    fun mapXToIdx(x: Float, widthPx: Float, count: Int): Int {
+    fun mapXToIdx(x: Float, widthPx: Float, count: Int, span: Double): Int {
         if (count <= 1 || widthPx <= 0f) return 0
         val pad = widthPx * 0.05f
         val usable = (widthPx - 2f * pad).coerceAtLeast(1f)
         val ratio = ((x - pad) / usable).coerceIn(0f, 1f)
-        return (ratio * (count - 1)).roundToInt().coerceIn(0, count - 1)
+        return (ratio * span).roundToInt().coerceIn(0, count - 1)
     }
 
     val safeIdx = selectedIdx.coerceIn(0, (points.size - 1).coerceAtLeast(0))
     val activePoint = points[safeIdx]
-    val activePeriodPrice = remember(activePoint.periodDate, pricePoints) {
-        findNearestPriceOnOrBefore(activePoint.periodDate, pricePoints)
+    val activePeriodPrice = remember(activePoint.periodDate, activePoint.isEstimate, pricePoints) {
+        if (activePoint.isEstimate) null else findNearestPriceOnOrBefore(activePoint.periodDate, pricePoints)
     }
-    val minVal = points.minOfOrNull { it.value } ?: 0.0
-    val maxVal = points.maxOfOrNull { it.value } ?: 1.0
-    val padVal = ((maxVal - minVal) * 0.15).coerceAtLeast(0.5)
-    val yMin = if (isBarChart) minOf(0.0, minVal - padVal) else minVal - padVal
-    val yMax = if (isBarChart) maxOf(0.0, maxVal + padVal) else maxVal + padVal
+
+    val minActualOrEst = points.minOfOrNull { it.value } ?: 0.0
+    val maxActualOrEst = points.maxOfOrNull { it.value } ?: 1.0
+    val whiskerMin = points.mapNotNull { it.estimateLow }.minOrNull()
+        ?.coerceAtLeast(minActualOrEst - abs(maxActualOrEst - minActualOrEst).coerceAtLeast(1.0) * 0.4)
+    val whiskerMax = points.mapNotNull { it.estimateHigh }.maxOrNull()
+        ?.coerceAtMost(maxActualOrEst + abs(maxActualOrEst - minActualOrEst).coerceAtLeast(1.0) * 0.45)
+
+    var rawMinVal = minOf(minActualOrEst, whiskerMin ?: minActualOrEst)
+    var rawMaxVal = maxOf(maxActualOrEst, whiskerMax ?: maxActualOrEst)
+    if (priceOverlay.isProportional) {
+        priceOverlay.minEquivValue?.let { rawMinVal = minOf(rawMinVal, it) }
+        priceOverlay.maxEquivValue?.let { rawMaxVal = maxOf(rawMaxVal, it) }
+    }
+    val padVal = ((rawMaxVal - rawMinVal) * 0.14).coerceAtLeast(if (isBarChart) 0.2 else 0.5)
+    val yMin = if (isBarChart) minOf(0.0, rawMinVal - padVal) else rawMinVal - padVal
+    val yMax = if (isBarChart) maxOf(0.0, rawMaxVal + padVal) else rawMaxVal + padVal
     val yRange = (yMax - yMin).coerceAtLeast(0.01)
 
     Card(
@@ -659,24 +822,76 @@ private fun MetricTrendCard(
                 }
             }
 
-            // Active point readout (+ corresponding stock price)
+            // Active point readout (+ estimate details or corresponding stock price)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .background(
+                        if (activePoint.isEstimate) {
+                            EstimateAccentColor.copy(alpha = 0.10f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        RoundedCornerShape(8.dp)
+                    )
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "${activePoint.label} (${activePoint.periodDate})",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (activePeriodPrice != null) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${activePoint.label} (${activePoint.periodDate})",
+                            fontSize = 12.sp,
+                            fontWeight = if (activePoint.isEstimate) FontWeight.SemiBold else FontWeight.Normal,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (activePoint.isEstimate) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = EstimateAccentColor.copy(alpha = 0.18f)
+                            ) {
+                                Text(
+                                    text = "法人預估",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EstimateAccentColor,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                    if (activePoint.isEstimate) {
+                        val parts = buildList {
+                            if (activePoint.estimateLow != null && activePoint.estimateHigh != null) {
+                                add("區間 ${valueFormatter(activePoint.estimateLow)}~${valueFormatter(activePoint.estimateHigh)}")
+                            }
+                            activePoint.yoyGrowthPct?.let { pct ->
+                                val s = if (pct >= 0.0) "+" else ""
+                                add("YoY $s${formatOneDecimal(pct)}%")
+                            }
+                            activePoint.analystCount?.let { add("${it}位分析師") }
+                        }
+                        if (parts.isNotEmpty()) {
+                            Text(
+                                text = parts.joinToString(" · "),
+                                fontSize = 11.sp,
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    } else if (activePeriodPrice != null) {
                         Text(
                             text = "同期股價 $pricePrefix${formatPriceText(activePeriodPrice)}",
                             fontSize = 11.sp,
@@ -687,11 +902,12 @@ private fun MetricTrendCard(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = valueFormatter(activePoint.value),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = lineColor,
+                    color = if (activePoint.isEstimate) EstimateAccentColor else lineColor,
                     maxLines = 1,
                     softWrap = false
                 )
@@ -703,94 +919,144 @@ private fun MetricTrendCard(
                     .onSizeChanged { if (it.width > 0) chartWidthPx = it.width.toFloat() }
                     .pointerInput(points) {
                         detectTapGestures { offset ->
-                            selectedIdx = mapXToIdx(offset.x, chartWidthPx, countState.value)
+                            selectedIdx = mapXToIdx(offset.x, chartWidthPx, countState.value, totalXSpanState.value)
                         }
                     }
                     .pointerInput(points) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { offset ->
-                                selectedIdx = mapXToIdx(offset.x, chartWidthPx, countState.value)
+                                selectedIdx = mapXToIdx(offset.x, chartWidthPx, countState.value, totalXSpanState.value)
                             },
                             onDrag = { change, _ ->
                                 change.consume()
-                                selectedIdx = mapXToIdx(change.position.x, chartWidthPx, countState.value)
+                                selectedIdx = mapXToIdx(change.position.x, chartWidthPx, countState.value, totalXSpanState.value)
                             }
                         )
                     }
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (priceOverlay.size >= 2) {
-                        val pMin = priceOverlay.minOf { it.price }
-                        val pMax = priceOverlay.maxOf { it.price }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(9.dp)
-                                    .height(2.5.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(PriceOverlayColor)
-                            )
-                            Text(
-                                text = "股價 $pricePrefix${formatPriceText(pMin)} ~ $pricePrefix${formatPriceText(pMax)}",
-                                fontSize = 10.sp,
-                                color = PriceOverlayColor,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                // Legend & Scale Header
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (priceOverlay.points.size >= 2) {
+                            val latestP = priceOverlay.latestPrice
+                            val pctText = priceOverlay.priceChangePct?.let { pct ->
+                                val s = if (pct >= 0.0) "+" else ""
+                                " ($s${formatOneDecimal(pct)}%)"
+                            }.orEmpty()
+                            val priceTag = if (priceOverlay.isProportional) {
+                                "等比股價 現價 $pricePrefix${latestP?.let { formatPriceText(it) } ?: "-"}$pctText"
+                            } else {
+                                "股價走勢 現價 $pricePrefix${latestP?.let { formatPriceText(it) } ?: "-"}"
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(10.dp)
+                                        .height(2.5.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(PriceOverlayColor)
+                                )
+                                Text(
+                                    text = priceTag,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PriceOverlayColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
-                    } else {
-                        Spacer(modifier = Modifier.width(1.dp))
+
+                        if (hasEstimates) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(EstimateAccentColor)
+                                )
+                                Text(
+                                    text = "法人預估",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = EstimateAccentColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
-                    Text(
-                        text = "高 ${valueFormatter(maxVal)} / 低 ${valueFormatter(minVal)}",
-                        fontSize = 11.sp,
-                        color = Color.Gray,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = when {
+                                priceOverlay.isProportional && priceOverlay.baseLabel.isNotBlank() ->
+                                    "基準 ${priceOverlay.baseLabel}起（與指標同比例縮放）"
+                                priceOverlay.points.size >= 2 -> {
+                                    val pMin = priceOverlay.points.minOf { it.price }
+                                    val pMax = priceOverlay.points.maxOf { it.price }
+                                    "股價區間 $pricePrefix${formatPriceText(pMin)} ~ $pricePrefix${formatPriceText(pMax)}"
+                                }
+                                else -> ""
+                            },
+                            fontSize = 10.sp,
+                            color = Color.Gray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "高 ${valueFormatter(maxActualOrEst)} / 低 ${valueFormatter(minActualOrEst)}",
+                            fontSize = 10.sp,
+                            color = Color.Gray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
 
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(145.dp)
+                        .height(155.dp)
                 ) {
                     val w = size.width
                     val h = size.height
                     val padX = w * 0.05f
                     val usableW = (w - 2f * padX).coerceAtLeast(1f)
                     val count = points.size
+                    val totalSpan = totalXSpanState.value.toFloat().coerceAtLeast(1f)
 
-                    fun xOf(i: Int): Float = if (count <= 1) w / 2f else padX + (i.toFloat() / (count - 1)) * usableW
+                    fun xOf(i: Int): Float = if (count <= 1) w / 2f else padX + (i.toFloat() / totalSpan) * usableW
                     fun yOf(v: Double): Float = (h - ((v - yMin) / yRange).toFloat() * h).coerceIn(6.dp.toPx(), h - 6.dp.toPx())
 
                     val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                    val estDash = PathEffect.dashPathEffect(floatArrayOf(8f, 5f), 0f)
                     listOf(0.15f, 0.5f, 0.85f).forEach { frac ->
                         val y = h * frac
                         drawLine(Color.Gray.copy(alpha = 0.2f), Offset(padX, y), Offset(w - padX, y), 1.dp.toPx(), pathEffect = dash)
                     }
 
-                    // Background Stock Price Area & Line (aligned chronologically to period dates)
-                    if (priceOverlay.size >= 2) {
-                        drawBackgroundPriceSeries(
-                            overlayPoints = priceOverlay,
-                            padX = padX,
-                            usableW = usableW,
-                            chartHeight = h
-                        )
-                    }
-
                     // Selected vertical guide
                     val selX = xOf(safeIdx)
                     drawLine(
-                        color = Color(0xFF546E7A).copy(alpha = 0.65f),
+                        color = Color(0xFF546E7A).copy(alpha = 0.55f),
                         start = Offset(selX, 0f),
                         end = Offset(selX, h),
                         strokeWidth = 1.2.dp.toPx(),
@@ -800,7 +1066,7 @@ private fun MetricTrendCard(
                     if (isBarChart) {
                         val zeroY = yOf(0.0)
                         drawLine(Color.Gray.copy(alpha = 0.5f), Offset(padX, zeroY), Offset(w - padX, zeroY), 1.dp.toPx())
-                        val step = if (count > 1) usableW / count else usableW * 0.35f
+                        val step = if (count > 1) usableW / (totalSpan + 1f) else usableW * 0.35f
                         val barW = (step * 0.55f).coerceIn(6.dp.toPx(), 24.dp.toPx())
 
                         points.forEachIndexed { idx, pt ->
@@ -808,64 +1074,185 @@ private fun MetricTrendCard(
                             val vy = yOf(pt.value)
                             val top = minOf(zeroY, vy)
                             val barH = abs(vy - zeroY).coerceAtLeast(2.dp.toPx())
-                            val barColor = if (pt.value >= 0.0) lineColor else EpsNegativeColor
-                            val alpha = if (idx == safeIdx) 0.95f else 0.5f
-                            drawRect(
-                                color = barColor.copy(alpha = alpha),
-                                topLeft = Offset(cx - barW / 2f, top),
-                                size = Size(barW, barH)
+                            if (pt.isEstimate) {
+                                val alpha = if (idx == safeIdx) 0.38f else 0.20f
+                                drawRect(
+                                    color = EstimateAccentColor.copy(alpha = alpha),
+                                    topLeft = Offset(cx - barW / 2f, top),
+                                    size = Size(barW, barH)
+                                )
+                                drawRect(
+                                    color = EstimateAccentColor.copy(alpha = 0.9f),
+                                    topLeft = Offset(cx - barW / 2f, top),
+                                    size = Size(barW, barH),
+                                    style = Stroke(width = 1.4.dp.toPx(), pathEffect = estDash)
+                                )
+                                // Analyst estimate low ~ high range whisker
+                                val low = pt.estimateLow
+                                val high = pt.estimateHigh
+                                if (low != null && high != null && high > low) {
+                                    val yLow = yOf(low)
+                                    val yHigh = yOf(high)
+                                    val capHalf = 3.5.dp.toPx()
+                                    drawLine(
+                                        color = EstimateAccentColor.copy(alpha = 0.85f),
+                                        start = Offset(cx, yHigh),
+                                        end = Offset(cx, yLow),
+                                        strokeWidth = 1.4.dp.toPx()
+                                    )
+                                    drawLine(
+                                        color = EstimateAccentColor.copy(alpha = 0.85f),
+                                        start = Offset(cx - capHalf, yHigh),
+                                        end = Offset(cx + capHalf, yHigh),
+                                        strokeWidth = 1.4.dp.toPx()
+                                    )
+                                    drawLine(
+                                        color = EstimateAccentColor.copy(alpha = 0.85f),
+                                        start = Offset(cx - capHalf, yLow),
+                                        end = Offset(cx + capHalf, yLow),
+                                        strokeWidth = 1.4.dp.toPx()
+                                    )
+                                }
+                            } else {
+                                val barColor = if (pt.value >= 0.0) lineColor else EpsNegativeColor
+                                val alpha = if (idx == safeIdx) 0.90f else 0.48f
+                                drawRect(
+                                    color = barColor.copy(alpha = alpha),
+                                    topLeft = Offset(cx - barW / 2f, top),
+                                    size = Size(barW, barH)
+                                )
+                            }
+                        }
+                    }
+
+                    // Connecting trend line (solid for actuals, dashed amber for estimates)
+                    if (lastActualIdx >= 0) {
+                        val actualPath = Path()
+                        for (idx in 0..lastActualIdx) {
+                            val x = xOf(idx)
+                            val y = yOf(points[idx].value)
+                            if (idx == 0) actualPath.moveTo(x, y) else actualPath.lineTo(x, y)
+                        }
+                        if (lastActualIdx > 0) {
+                            drawPath(path = actualPath, color = lineColor, style = Stroke(width = 2.2.dp.toPx()))
+                        }
+                    }
+                    if (hasEstimates) {
+                        val startEstIdx = if (lastActualIdx >= 0) lastActualIdx else 0
+                        if (startEstIdx < points.lastIndex) {
+                            val estPath = Path()
+                            for (idx in startEstIdx..points.lastIndex) {
+                                val x = xOf(idx)
+                                val y = yOf(points[idx].value)
+                                if (idx == startEstIdx) estPath.moveTo(x, y) else estPath.lineTo(x, y)
+                            }
+                            drawPath(
+                                path = estPath,
+                                color = EstimateAccentColor,
+                                style = Stroke(width = 2.2.dp.toPx(), pathEffect = estDash)
                             )
                         }
                     }
 
-                    // Connecting trend line
-                    val path = Path()
-                    points.forEachIndexed { idx, pt ->
-                        val x = xOf(idx)
-                        val y = yOf(pt.value)
-                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                    }
-                    drawPath(path = path, color = lineColor, style = Stroke(width = 2.2.dp.toPx()))
-
-                    // Data points
-                    points.forEachIndexed { idx, pt ->
-                        val x = xOf(idx)
-                        val y = yOf(pt.value)
-                        val dotColor = if (isBarChart && pt.value < 0.0) EpsNegativeColor else lineColor
-                        if (idx == safeIdx) {
-                            drawCircle(Color.White, radius = 6.dp.toPx(), center = Offset(x, y))
-                            drawCircle(dotColor, radius = 4.4.dp.toPx(), center = Offset(x, y))
+                    // Stock Price Overlay (proportional on shared Y-axis when available, or dual-axis min-max; extends to today)
+                    if (priceOverlay.points.size >= 2) {
+                        if (priceOverlay.isProportional &&
+                            priceOverlay.baseMetricValue != null &&
+                            priceOverlay.basePrice != null &&
+                            priceOverlay.basePrice > 0.0
+                        ) {
+                            drawProportionalPriceSeries(
+                                overlayPoints = priceOverlay.points,
+                                baseMetricValue = priceOverlay.baseMetricValue,
+                                basePrice = priceOverlay.basePrice,
+                                padX = padX,
+                                usableW = usableW,
+                                chartHeight = h,
+                                yOfMetric = ::yOf
+                            )
                         } else {
-                            drawCircle(dotColor, radius = 3.dp.toPx(), center = Offset(x, y))
+                            drawBackgroundPriceSeries(
+                                overlayPoints = priceOverlay.points,
+                                padX = padX,
+                                usableW = usableW,
+                                chartHeight = h
+                            )
+                        }
+                    }
+
+                    // Metric data nodes on top
+                    points.forEachIndexed { idx, pt ->
+                        val x = xOf(idx)
+                        val y = yOf(pt.value)
+                        if (pt.isEstimate) {
+                            val r = if (idx == safeIdx) 5.dp.toPx() else 3.6.dp.toPx()
+                            drawCircle(Color.White, radius = r, center = Offset(x, y))
+                            drawCircle(
+                                color = EstimateAccentColor,
+                                radius = r,
+                                center = Offset(x, y),
+                                style = Stroke(width = 2.2.dp.toPx())
+                            )
+                        } else {
+                            val dotColor = if (isBarChart && pt.value < 0.0) EpsNegativeColor else lineColor
+                            if (idx == safeIdx) {
+                                drawCircle(Color.White, radius = 5.8.dp.toPx(), center = Offset(x, y))
+                                drawCircle(dotColor, radius = 4.2.dp.toPx(), center = Offset(x, y))
+                            } else {
+                                drawCircle(dotColor, radius = 2.8.dp.toPx(), center = Offset(x, y))
+                            }
                         }
                     }
                 }
 
-                // Period Labels (show first, middle, last or all if <= 6)
+                // Period Labels (plus 現價 indicator if price extends beyond last bar)
+                val priceExtendedPastBars = priceOverlay.totalXSpan > (points.size - 1).toDouble() + 0.05
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    if (points.size <= 6) {
+                    if (points.size <= 6 && !priceExtendedPastBars) {
                         points.forEachIndexed { idx, pt ->
+                            val labelColor = when {
+                                idx == safeIdx && pt.isEstimate -> EstimateAccentColor
+                                idx == safeIdx -> MaterialTheme.colorScheme.primary
+                                pt.isEstimate -> EstimateAccentColor
+                                else -> Color.Gray
+                            }
                             Text(
                                 text = pt.label,
                                 fontSize = 10.sp,
-                                fontWeight = if (idx == safeIdx) FontWeight.Bold else FontWeight.Normal,
-                                color = if (idx == safeIdx) MaterialTheme.colorScheme.primary else Color.Gray,
+                                fontWeight = if (idx == safeIdx || pt.isEstimate) FontWeight.Bold else FontWeight.Normal,
+                                color = labelColor,
                                 textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.weight(1f)
                             )
                         }
                     } else {
                         val indices = listOf(0, points.size / 3, (points.size * 2) / 3, points.lastIndex).distinct()
                         indices.forEach { idx ->
+                            val pt = points[idx]
                             Text(
-                                text = points[idx].label,
+                                text = pt.label,
                                 fontSize = 10.sp,
-                                color = Color.Gray
+                                fontWeight = if (pt.isEstimate) FontWeight.Bold else FontWeight.Normal,
+                                color = if (pt.isEstimate) EstimateAccentColor else Color.Gray,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (priceExtendedPastBars) {
+                            Text(
+                                text = "現價",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PriceOverlayColor,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -893,12 +1280,15 @@ private fun EpsTrendCard(
                 isBarChart = true,
                 pricePoints = pricePoints,
                 isTwMarket = isTwMarket,
+                useIndexedPriceScale = true,
                 valueFormatter = { formatPriceText(it) }
             )
         }
 
         if (annualSummaries.isNotEmpty()) {
-            val summaryRows = remember(annualSummaries) { annualSummaries.takeLast(5).chunked(3) }
+            val displaySummaries = remember(annualSummaries) { annualSummaries.takeLast(5) }
+            val summaryRows = remember(displaySummaries) { displaySummaries.chunked(3) }
+            val hasNonCalendarFy = remember(displaySummaries) { displaySummaries.any { it.isFiscalYear } }
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -911,7 +1301,7 @@ private fun EpsTrendCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "近五年年度 EPS 累計",
+                        text = if (hasNonCalendarFy) "近五年財年 EPS 累計" else "近五年年度 EPS 累計",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -922,10 +1312,9 @@ private fun EpsTrendCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             rowItems.forEach { summary ->
-                                val sub = if (summary.quarterCount < 4) "(${summary.quarterCount}季)" else "(全年)"
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${summary.year} $sub",
+                                        text = formatAnnualEpsLabel(summary),
                                         fontSize = 11.sp,
                                         color = Color.Gray,
                                         maxLines = 1,
@@ -945,6 +1334,13 @@ private fun EpsTrendCard(
                                 Spacer(modifier = Modifier.weight(1f))
                             }
                         }
+                    }
+                    if (hasNonCalendarFy) {
+                        Text(
+                            text = "註：採非曆年制會計年度（FY），括號為該財年截止年月",
+                            fontSize = 10.sp,
+                            color = Color.Gray
+                        )
                     }
                 }
             }
@@ -1312,6 +1708,7 @@ internal fun formatRevenueValue(value: Double, currency: String): String {
     val sign = if (value < 0) "-" else ""
     return if (currency.equals("TWD", ignoreCase = true)) {
         when {
+            absVal >= 1_000_000_000_000.0 -> "${sign}${formatPriceText(absVal / 1_000_000_000_000.0)}兆"
             absVal >= 100_000_000.0 -> "${sign}${formatOneDecimal(absVal / 100_000_000.0)}億"
             absVal >= 10_000.0 -> "${sign}${formatOneDecimal(absVal / 10_000.0)}萬"
             else -> "${sign}${formatWithCommas(absVal.toLong())}"
@@ -1326,10 +1723,159 @@ internal fun formatRevenueValue(value: Double, currency: String): String {
     }
 }
 
+internal fun formatAnnualEpsLabel(summary: AnnualEpsSummary): String {
+    if (summary.isFiscalYear) {
+        if (summary.quarterCount < 4) {
+            return "FY${summary.year} (${summary.quarterCount}季)"
+        }
+        val parts = summary.periodEndDate.split("-")
+        val yy = parts.getOrNull(0)?.takeLast(2)
+        val mm = parts.getOrNull(1)?.padStart(2, '0')
+        return if (!yy.isNullOrBlank() && !mm.isNullOrBlank()) {
+            "FY${summary.year} ($yy/${mm}止)"
+        } else {
+            "FY${summary.year} (全年)"
+        }
+    }
+    val sub = if (summary.quarterCount < 4) "(${summary.quarterCount}季)" else "(全年)"
+    return "${summary.year} $sub"
+}
+
+private fun epochDayToIsoDate(epochDay: Long): String {
+    val z = epochDay + 719468L
+    val era = if (z >= 0L) z / 146097L else (z - 146096L) / 146097L
+    val doe = z - era * 146097L
+    val yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+    val y = yoe + era * 400L
+    val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+    val mp = (5L * doy + 2L) / 153L
+    val d = doy - (153L * mp + 2L) / 5L + 1L
+    val m = mp + if (mp < 10L) 3L else -9L
+    val year = y + if (m <= 2L) 1L else 0L
+    val yStr = year.toString().padStart(4, '0')
+    val mStr = m.toString().padStart(2, '0')
+    val dStr = d.toString().padStart(2, '0')
+    return "$yStr-$mStr-$dStr"
+}
+
+private fun epochSecToIsoDate(epochSec: Long, tzOffsetSec: Long): String {
+    val shifted = epochSec + tzOffsetSec
+    val epochDay = if (shifted >= 0L) shifted / 86400L else (shifted - 86399L) / 86400L
+    return epochDayToIsoDate(epochDay)
+}
+
+private fun addDaysToIsoDate(isoDate: String, days: Long): String {
+    val epochDay = parseIsoDateToDayNumber(isoDate) ?: return isoDate
+    return epochDayToIsoDate(epochDay + days)
+}
+
+internal fun appendLivePricePoint(
+    pricePoints: List<TechnicalPoint>,
+    currentPrice: Double?,
+    todayDate: String
+): List<TechnicalPoint> {
+    if (currentPrice == null || !currentPrice.isFinite() || currentPrice <= 0.0 || todayDate.isBlank()) {
+        return pricePoints
+    }
+    if (pricePoints.isEmpty()) return pricePoints
+    val last = pricePoints.last()
+    return when {
+        todayDate > last.date -> pricePoints + TechnicalPoint(
+            date = todayDate,
+            close = currentPrice,
+            ma5 = null,
+            ma20 = null,
+            volume = 0.0,
+            rsi14 = null,
+            isUp = currentPrice >= last.close
+        )
+        todayDate == last.date -> pricePoints.dropLast(1) + last.copy(close = currentPrice)
+        else -> pricePoints
+    }
+}
+
+internal fun mergeRevenueEstimates(
+    actuals: List<FundamentalMetricPoint>,
+    estimates: List<QuarterlyConsensusEstimate>
+): List<FundamentalMetricPoint> {
+    if (actuals.isEmpty() || estimates.isEmpty()) return actuals
+    val isQuarterly = actuals.any { it.label.contains("Q", ignoreCase = true) }
+    if (!isQuarterly) return actuals
+    val lastDate = actuals.last().periodDate
+    var fallbackOffset = 91L
+    val seenDates = actuals.map { it.periodDate }.toMutableSet()
+    val appended = estimates.mapNotNull { est ->
+        val avg = est.revenueAvg?.takeIf { it.isFinite() && it > 0.0 } ?: return@mapNotNull null
+        val effectiveDate = when {
+            est.endDate.isNotBlank() && est.endDate > lastDate -> est.endDate
+            est.endDate.isNotBlank() -> return@mapNotNull null
+            else -> addDaysToIsoDate(lastDate, fallbackOffset).also { fallbackOffset += 91L }
+        }
+        if (!seenDates.add(effectiveDate)) return@mapNotNull null
+        FundamentalMetricPoint(
+            label = est.label,
+            periodDate = effectiveDate,
+            value = avg,
+            isEstimate = true,
+            estimateLow = est.revenueLow,
+            estimateHigh = est.revenueHigh,
+            analystCount = est.revenueAnalysts,
+            yoyGrowthPct = est.revenueGrowthPct
+        )
+    }
+    return actuals + appended
+}
+
+internal fun mergeEpsEstimates(
+    actuals: List<FundamentalMetricPoint>,
+    estimates: List<QuarterlyConsensusEstimate>
+): List<FundamentalMetricPoint> {
+    if (actuals.isEmpty() || estimates.isEmpty()) return actuals
+    val isQuarterly = actuals.any { it.label.contains("Q", ignoreCase = true) }
+    if (!isQuarterly) return actuals
+    val lastDate = actuals.last().periodDate
+    var fallbackOffset = 91L
+    val seenDates = actuals.map { it.periodDate }.toMutableSet()
+    val appended = estimates.mapNotNull { est ->
+        val avg = est.epsAvg?.takeIf { it.isFinite() } ?: return@mapNotNull null
+        val effectiveDate = when {
+            est.endDate.isNotBlank() && est.endDate > lastDate -> est.endDate
+            est.endDate.isNotBlank() -> return@mapNotNull null
+            else -> addDaysToIsoDate(lastDate, fallbackOffset).also { fallbackOffset += 91L }
+        }
+        if (!seenDates.add(effectiveDate)) return@mapNotNull null
+        FundamentalMetricPoint(
+            label = est.label,
+            periodDate = effectiveDate,
+            value = avg,
+            isEstimate = true,
+            estimateLow = est.epsLow,
+            estimateHigh = est.epsHigh,
+            analystCount = est.epsAnalysts,
+            yoyGrowthPct = est.epsGrowthPct
+        )
+    }
+    return actuals + appended
+}
+
 internal data class PriceOverlayPoint(
     val xFrac: Float,
     val price: Double,
     val date: String
+)
+
+internal data class MetricPriceOverlayData(
+    val points: List<PriceOverlayPoint> = emptyList(),
+    val totalXSpan: Double = 1.0,
+    val isProportional: Boolean = false,
+    val baseMetricValue: Double? = null,
+    val basePrice: Double? = null,
+    val baseLabel: String = "",
+    val latestPrice: Double? = null,
+    val latestPriceDate: String = "",
+    val priceChangePct: Double? = null,
+    val minEquivValue: Double? = null,
+    val maxEquivValue: Double? = null
 )
 
 internal data class MonthlyPriceSeries(
@@ -1409,6 +1955,128 @@ internal fun mapPricesToMetricAxis(
     }
 
     return downsampleOverlayPoints(mapped)
+}
+
+internal fun buildMetricPriceOverlay(
+    metricPoints: List<FundamentalMetricPoint>,
+    pricePoints: List<TechnicalPoint>,
+    useIndexedScale: Boolean = true,
+    extendToLatestPrice: Boolean = true
+): MetricPriceOverlayData {
+    val baseSpan = (metricPoints.size - 1).coerceAtLeast(1).toDouble()
+    if (metricPoints.size < 2 || pricePoints.size < 2) {
+        return MetricPriceOverlayData(totalXSpan = baseSpan)
+    }
+
+    val anchors = metricPoints.mapIndexedNotNull { idx, pt ->
+        parseIsoDateToDayNumber(pt.periodDate)?.let { day -> idx to day }
+    }.sortedBy { it.second }
+    if (anchors.size < 2) return MetricPriceOverlayData(totalXSpan = baseSpan)
+
+    val firstDay = anchors.first().second
+    val lastAnchorDay = anchors.last().second
+    if (lastAnchorDay <= firstDay) return MetricPriceOverlayData(totalXSpan = baseSpan)
+
+    val allValidPrices = pricePoints.mapNotNull { pt ->
+        if (!pt.close.isFinite() || pt.close <= 0.0) return@mapNotNull null
+        val day = parseIsoDateToDayNumber(pt.date) ?: return@mapNotNull null
+        if (day >= firstDay) Triple(day, pt.close, pt.date) else null
+    }.sortedBy { it.first }
+
+    val filteredPrices = if (extendToLatestPrice) {
+        allValidPrices
+    } else {
+        allValidPrices.filter { it.first <= lastAnchorDay }
+    }
+    if (filteredPrices.size < 2) return MetricPriceOverlayData(totalXSpan = baseSpan)
+
+    val latestPriceDay = filteredPrices.last().first
+    val avgStepDays = ((lastAnchorDay - firstDay).toDouble() /
+        (anchors.last().first - anchors.first().first).coerceAtLeast(1)).coerceIn(28.0, 400.0)
+    val extraSteps = if (extendToLatestPrice && latestPriceDay > lastAnchorDay) {
+        ((latestPriceDay - lastAnchorDay).toDouble() / avgStepDays).coerceIn(0.2, 1.4)
+    } else {
+        0.0
+    }
+    val totalXSpan = baseSpan + extraSteps
+
+    var seg = 0
+    val mapped = ArrayList<PriceOverlayPoint>(filteredPrices.size)
+    for ((day, close, date) in filteredPrices) {
+        val idxPos = if (day <= lastAnchorDay) {
+            while (seg + 1 < anchors.lastIndex && anchors[seg + 1].second < day) {
+                seg++
+            }
+            val (idx0, day0) = anchors[seg]
+            val (idx1, day1) = anchors[seg + 1]
+            val span = (day1 - day0).coerceAtLeast(1L).toDouble()
+            val fracInSeg = ((day - day0).toDouble() / span).coerceIn(0.0, 1.0)
+            idx0 + fracInSeg * (idx1 - idx0)
+        } else {
+            val tailSpan = (latestPriceDay - lastAnchorDay).coerceAtLeast(1L).toDouble()
+            val tailFrac = ((day - lastAnchorDay).toDouble() / tailSpan).coerceIn(0.0, 1.0)
+            anchors.last().first.toDouble() + tailFrac * extraSteps
+        }
+        val xFrac = (idxPos / totalXSpan).toFloat().coerceIn(0f, 1f)
+        mapped.add(PriceOverlayPoint(xFrac = xFrac, price = close, date = date))
+    }
+
+    val downsampled = downsampleOverlayPoints(mapped)
+    val firstPriceEntry = filteredPrices.first()
+    val latestPriceEntry = filteredPrices.last()
+    val basePrice = firstPriceEntry.second
+    val latestPrice = latestPriceEntry.second
+    val priceChangePct = if (basePrice > 0.0) ((latestPrice - basePrice) / basePrice) * 100.0 else null
+
+    // Interpolate baseline metric value at first overlapping price date so proportional line starts on the metric curve
+    val firstOverlapDay = firstPriceEntry.first
+    var baseSeg = 0
+    while (baseSeg + 1 < anchors.lastIndex && anchors[baseSeg + 1].second < firstOverlapDay) {
+        baseSeg++
+    }
+    val (bIdx0, bDay0) = anchors[baseSeg]
+    val (bIdx1, bDay1) = anchors[(baseSeg + 1).coerceAtMost(anchors.lastIndex)]
+    val bFrac = if (bDay1 > bDay0) {
+        ((firstOverlapDay - bDay0).toDouble() / (bDay1 - bDay0).toDouble()).coerceIn(0.0, 1.0)
+    } else 0.0
+    val m0 = metricPoints[bIdx0].value + bFrac * (metricPoints[bIdx1].value - metricPoints[bIdx0].value)
+    val nearestAnchorIdx = if (bFrac < 0.5) bIdx0 else bIdx1
+    val baseLabel = metricPoints.getOrNull(nearestAnchorIdx)?.label.orEmpty()
+
+    val maxMetric = metricPoints.maxOfOrNull { it.value } ?: 0.0
+    val allNonNegative = metricPoints.all { it.value >= 0.0 }
+    var isProportional = false
+    var minEquiv: Double? = null
+    var maxEquiv: Double? = null
+
+    if (useIndexedScale && allNonNegative && m0 > 0.0 && basePrice > 0.0 && maxMetric > 0.0) {
+        var lo = Double.POSITIVE_INFINITY
+        var hi = Double.NEGATIVE_INFINITY
+        for (pt in downsampled) {
+            val eq = m0 * (pt.price / basePrice)
+            if (eq < lo) lo = eq
+            if (eq > hi) hi = eq
+        }
+        if (lo.isFinite() && hi.isFinite() && hi <= maxMetric * 3.5 && maxMetric <= hi * 3.5) {
+            isProportional = true
+            minEquiv = lo
+            maxEquiv = hi
+        }
+    }
+
+    return MetricPriceOverlayData(
+        points = downsampled,
+        totalXSpan = totalXSpan,
+        isProportional = isProportional,
+        baseMetricValue = if (isProportional) m0 else null,
+        basePrice = basePrice,
+        baseLabel = baseLabel,
+        latestPrice = latestPrice,
+        latestPriceDate = latestPriceEntry.third,
+        priceChangePct = priceChangePct,
+        minEquivValue = minEquiv,
+        maxEquivValue = maxEquiv
+    )
 }
 
 internal fun findNearestPriceOnOrBefore(
@@ -1503,6 +2171,61 @@ private fun downsampleOverlayPoints(
     return result
 }
 
+private fun DrawScope.drawProportionalPriceSeries(
+    overlayPoints: List<PriceOverlayPoint>,
+    baseMetricValue: Double,
+    basePrice: Double,
+    padX: Float,
+    usableW: Float,
+    chartHeight: Float,
+    yOfMetric: (Double) -> Float
+) {
+    if (overlayPoints.size < 2 || basePrice <= 0.0) return
+    fun xOf(frac: Float): Float = padX + frac.coerceIn(0f, 1f) * usableW
+    fun yOfPrice(price: Double): Float = yOfMetric(baseMetricValue * (price / basePrice))
+
+    val linePath = Path()
+    val fillPath = Path()
+    val firstX = xOf(overlayPoints.first().xFrac)
+    val firstY = yOfPrice(overlayPoints.first().price)
+    linePath.moveTo(firstX, firstY)
+    fillPath.moveTo(firstX, chartHeight)
+    fillPath.lineTo(firstX, firstY)
+
+    for (i in 1 until overlayPoints.size) {
+        val pt = overlayPoints[i]
+        val x = xOf(pt.xFrac)
+        val y = yOfPrice(pt.price)
+        linePath.lineTo(x, y)
+        fillPath.lineTo(x, y)
+    }
+    val lastX = xOf(overlayPoints.last().xFrac)
+    val lastY = yOfPrice(overlayPoints.last().price)
+    fillPath.lineTo(lastX, chartHeight)
+    fillPath.close()
+
+    drawPath(
+        path = fillPath,
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                PriceOverlayColor.copy(alpha = 0.14f),
+                PriceOverlayColor.copy(alpha = 0.01f)
+            ),
+            startY = 6.dp.toPx(),
+            endY = chartHeight
+        )
+    )
+    drawPath(
+        path = linePath,
+        color = PriceOverlayColor.copy(alpha = 0.88f),
+        style = Stroke(width = 1.9.dp.toPx())
+    )
+    // Highlighted live/latest price endpoint dot
+    drawCircle(PriceOverlayColor.copy(alpha = 0.22f), radius = 7.dp.toPx(), center = Offset(lastX, lastY))
+    drawCircle(Color.White, radius = 4.6.dp.toPx(), center = Offset(lastX, lastY))
+    drawCircle(PriceOverlayColor, radius = 3.2.dp.toPx(), center = Offset(lastX, lastY))
+}
+
 private fun DrawScope.drawBackgroundPriceSeries(
     overlayPoints: List<PriceOverlayPoint>,
     padX: Float,
@@ -1542,15 +2265,17 @@ private fun DrawScope.drawBackgroundPriceSeries(
         linePath.lineTo(x, y)
         fillPath.lineTo(x, y)
     }
-    fillPath.lineTo(xOf(overlayPoints.last().xFrac), chartHeight)
+    val lastX = xOf(overlayPoints.last().xFrac)
+    val lastY = yOf(overlayPoints.last().price)
+    fillPath.lineTo(lastX, chartHeight)
     fillPath.close()
 
     drawPath(
         path = fillPath,
         brush = Brush.verticalGradient(
             colors = listOf(
-                PriceOverlayColor.copy(alpha = 0.20f),
-                PriceOverlayColor.copy(alpha = 0.03f)
+                PriceOverlayColor.copy(alpha = 0.16f),
+                PriceOverlayColor.copy(alpha = 0.02f)
             ),
             startY = topMargin,
             endY = chartHeight
@@ -1558,7 +2283,11 @@ private fun DrawScope.drawBackgroundPriceSeries(
     )
     drawPath(
         path = linePath,
-        color = PriceOverlayColor.copy(alpha = 0.62f),
-        style = Stroke(width = 1.5.dp.toPx())
+        color = PriceOverlayColor.copy(alpha = 0.78f),
+        style = Stroke(width = 1.7.dp.toPx())
     )
+    // Highlighted live/latest price endpoint dot
+    drawCircle(PriceOverlayColor.copy(alpha = 0.22f), radius = 6.5.dp.toPx(), center = Offset(lastX, lastY))
+    drawCircle(Color.White, radius = 4.2.dp.toPx(), center = Offset(lastX, lastY))
+    drawCircle(PriceOverlayColor, radius = 3.0.dp.toPx(), center = Offset(lastX, lastY))
 }

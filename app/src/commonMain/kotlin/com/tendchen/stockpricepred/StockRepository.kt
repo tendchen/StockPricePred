@@ -3830,10 +3830,45 @@ internal data class TwRealtimeQuote(
         }
         val epsSeries = if (qEps.isNotEmpty()) qEps else aEps
 
-        val annualSummaries = aEps.mapNotNull { pt ->
+        val fiscalEndMonth = aEps.lastOrNull()?.periodDate
+            ?.split("-")?.getOrNull(1)?.toIntOrNull()
+        val isNonCalendarFy = !isTwMarket && fiscalEndMonth != null && fiscalEndMonth != 12
+
+        val baseAnnualSummaries = aEps.mapNotNull { pt ->
             val yr = pt.periodDate.take(4).toIntOrNull() ?: return@mapNotNull null
-            AnnualEpsSummary(year = yr, totalEps = pt.value, quarterCount = 4)
+            AnnualEpsSummary(
+                year = yr,
+                totalEps = pt.value,
+                quarterCount = 4,
+                periodEndDate = pt.periodDate,
+                isFiscalYear = isNonCalendarFy
+            )
         }
+
+        val latestAnnual = baseAnnualSummaries.lastOrNull()
+        val inProgressAnnual = if (latestAnnual != null && latestAnnual.periodEndDate.isNotBlank()) {
+            val newerQuarters = qEps.filter { it.periodDate > latestAnnual.periodEndDate }
+            if (newerQuarters.isNotEmpty() && newerQuarters.size <= 4) {
+                val inferredYear = if (isNonCalendarFy) {
+                    latestAnnual.year + 1
+                } else {
+                    newerQuarters.last().periodDate.take(4).toIntOrNull() ?: (latestAnnual.year + 1)
+                }
+                AnnualEpsSummary(
+                    year = inferredYear,
+                    totalEps = newerQuarters.sumOf { it.value },
+                    quarterCount = newerQuarters.size,
+                    periodEndDate = newerQuarters.last().periodDate,
+                    isFiscalYear = isNonCalendarFy
+                )
+            } else null
+        } else null
+
+        val annualSummaries = (if (inProgressAnnual != null) {
+            baseAnnualSummaries + inProgressAnnual
+        } else {
+            baseAnnualSummaries
+        }).takeLast(5)
 
         return ParsedFinancialMetrics(
             quarterlyRevenues = quarterlyRevenues,
@@ -5912,7 +5947,7 @@ internal data class TwRealtimeQuote(
             val res = inner["quoteSummary"]?.jsonObject
                 ?.get("result")?.jsonArray
                 ?.firstOrNull() as? JsonObject
-            if (res != null && (res["recommendationTrend"] != null || res["financialData"] != null || res["upgradeDowngradeHistory"] != null)) {
+            if (res != null && (res["recommendationTrend"] != null || res["financialData"] != null || res["upgradeDowngradeHistory"] != null || res["earningsTrend"] != null)) {
                 quoteSummaryResult = res
                 break
             }
@@ -6032,11 +6067,56 @@ internal data class TwRealtimeQuote(
             ?.map { it.second }
             .orEmpty()
 
+        // 4. Quarterly Consensus Estimates (earningsTrend: 0q = current quarter, +1q = next quarter)
+        val qOrder = mapOf("0q" to 0, "+1q" to 1)
+        val earningsTrendArray = quoteSummaryResult["earningsTrend"]?.jsonObject
+            ?.get("trend")?.jsonArray
+        val quarterlyEstimates = earningsTrendArray?.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val period = obj["period"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (period != "0q" && period != "+1q") return@mapNotNull null
+            val endDate = obj["endDate"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val label = if (endDate.length >= 7) {
+                "${formatQuarterLabel(endDate)}估"
+            } else {
+                if (period == "0q") "本季估" else "下季估"
+            }
+            val epsObj = obj["earningsEstimate"]?.jsonObject
+            val revObj = obj["revenueEstimate"]?.jsonObject
+            val epsAvg = extractRawDouble(epsObj, "avg")
+            val epsLow = extractRawDouble(epsObj, "low")
+            val epsHigh = extractRawDouble(epsObj, "high")
+            val epsAnalysts = extractRawInt(epsObj, "numberOfAnalysts")?.takeIf { it > 0 }
+            val epsGrowthPct = (extractRawDouble(epsObj, "growth") ?: extractRawDouble(obj, "growth"))?.let { it * 100.0 }
+            val revAvg = extractRawDouble(revObj, "avg")?.takeIf { it > 0.0 }
+            val revLow = extractRawDouble(revObj, "low")?.takeIf { it > 0.0 }
+            val revHigh = extractRawDouble(revObj, "high")?.takeIf { it > 0.0 }
+            val revAnalysts = extractRawInt(revObj, "numberOfAnalysts")?.takeIf { it > 0 }
+            val revGrowthPct = extractRawDouble(revObj, "growth")?.let { it * 100.0 }
+            if (epsAvg == null && revAvg == null) return@mapNotNull null
+            QuarterlyConsensusEstimate(
+                period = period,
+                endDate = endDate,
+                label = label,
+                epsAvg = epsAvg,
+                epsLow = epsLow,
+                epsHigh = epsHigh,
+                epsAnalysts = epsAnalysts,
+                epsGrowthPct = epsGrowthPct,
+                revenueAvg = revAvg,
+                revenueLow = revLow,
+                revenueHigh = revHigh,
+                revenueAnalysts = revAnalysts,
+                revenueGrowthPct = revGrowthPct
+            )
+        }?.sortedBy { qOrder[it.period] ?: 99 }.orEmpty()
+
         val result = AnalystInsightsData(
             symbol = symbol,
             trendPeriods = trendPeriods,
             targetSummary = targetSummary,
             recentRatings = recentRatings,
+            quarterlyEstimates = quarterlyEstimates,
             isLoading = false,
             errorMessage = null
         )
@@ -6048,17 +6128,55 @@ internal data class TwRealtimeQuote(
     }
 
     suspend fun fetchAnalystInsights(symbol: String): AnalystInsightsData {
-        return try {
+        var htmlParsed: AnalystInsightsData? = null
+        try {
             val html = api.getYahooAnalysisHtml(symbol)
-            parseYahooAnalysisHtml(html, symbol)
+            htmlParsed = parseYahooAnalysisHtml(html, symbol)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            AnalystInsightsData(
+            // Fall through to direct quoteSummary fallback
+        }
+
+        if (htmlParsed != null && htmlParsed.hasAnyData && htmlParsed.quarterlyEstimates.isNotEmpty()) {
+            return htmlParsed
+        }
+
+        val directParsed = try {
+            val directJson = fetchYahooQuoteSummaryDirect(
+                symbol = symbol,
+                modules = "earningsTrend,financialData,recommendationTrend,upgradeDowngradeHistory"
+            )
+            if (!directJson.isNullOrBlank()) parseYahooAnalysisHtml(directJson, symbol) else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (htmlParsed == null && directParsed == null) {
+            return AnalystInsightsData(
                 symbol = symbol,
                 isLoading = false,
                 errorMessage = "暫時無法取得分析師看法，請稍後再試"
             )
+        }
+        if (htmlParsed == null) return directParsed!!
+        if (directParsed == null) return htmlParsed
+
+        val merged = AnalystInsightsData(
+            symbol = symbol,
+            trendPeriods = htmlParsed.trendPeriods.ifEmpty { directParsed.trendPeriods },
+            targetSummary = htmlParsed.targetSummary ?: directParsed.targetSummary,
+            recentRatings = htmlParsed.recentRatings.ifEmpty { directParsed.recentRatings },
+            quarterlyEstimates = htmlParsed.quarterlyEstimates.ifEmpty { directParsed.quarterlyEstimates },
+            isLoading = false,
+            errorMessage = null
+        )
+        return if (merged.hasAnyData) {
+            merged
+        } else {
+            merged.copy(errorMessage = "目前查無此標的之分析師評級資料")
         }
     }
 
