@@ -2222,4 +2222,107 @@ class StockDetailTest {
         assertEquals("近5季毛利率走勢圖", formatMetricRangeTitle(fiveQ, "毛利率"))
         assertEquals("近五年毛利率走勢圖", formatMetricRangeTitle(twentyQ, "毛利率"))
     }
+
+    @Test
+    fun parseSecCompanyFacts_extractsAccountsReceivableInstantSnapshots() {
+        val secFacts = """
+            {
+              "facts": {
+                "us-gaap": {
+                  "AccountsReceivableNetCurrent": {
+                    "units": {
+                      "USD": [
+                        {"end":"2025-10-26","val":33391000000,"form":"10-Q","filed":"2025-11-20"},
+                        {"end":"2025-10-26","val":33400000000,"form":"10-Q/A","filed":"2025-12-01"},
+                        {"end":"2026-01-25","val":38466000000,"form":"10-K","filed":"2026-02-25"},
+                        {"end":"2026-04-26","val":40710000000,"form":"10-Q","filed":"2026-05-28"},
+                        {"end":"2026-07-26","val":63059000000,"form":"10-Q","filed":"2026-08-27"},
+                        {"end":"2026-10-25","val":81033000000,"form":"10-Q","filed":"2026-11-20"}
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseSecCompanyFacts(secFacts)
+        assertEquals(5, parsed.accountsReceivables.size)
+        // Newer 10-Q/A filing replaces earlier 10-Q for same end date
+        assertEquals(33_400_000_000.0, parsed.accountsReceivables[0].value, 1.0)
+        assertEquals(81_033_000_000.0, parsed.accountsReceivables.last().value, 1.0)
+        assertEquals("2026-10-25", parsed.accountsReceivables.last().periodDate)
+    }
+
+    @Test
+    fun parseFinMindBalanceSheet_combinesBaseAndRelatedPartyReceivables() {
+        val json = """
+            {
+              "status": 200,
+              "data": [
+                {"date":"2025-09-30","type":"AccountsReceivableNet","value":300000000000.0},
+                {"date":"2025-09-30","type":"AccountsReceivableDuefromRelatedPartiesNet","value":5000000000.0},
+                {"date":"2025-12-31","type":"AccountsReceivableNet","value":280000000000.0},
+                {"date":"2026-09-30","type":"AccountsReceivableNet","value":475000000000.0}
+              ]
+            }
+        """.trimIndent()
+
+        val list = repository.parseFinMindBalanceSheet(json)
+        assertEquals(3, list.size)
+        assertEquals(305_000_000_000.0, list[0].value, 1.0)
+        assertEquals("25Q3", list[0].label)
+        assertEquals(475_000_000_000.0, list[2].value, 1.0)
+        assertEquals("26Q3", list[2].label)
+    }
+
+    @Test
+    fun computeAccountsReceivableHealth_classifiesWarningCautionAndHealthy() {
+        // 1. WARNING: AR YoY +140% vs Revenue YoY +60% -> spread +80%, DSO jumps sharply
+        val warnAr = listOf(
+            FundamentalMetricPoint("25Q3", "2025-10-26", 33_391_000_000.0),
+            FundamentalMetricPoint("26Q2", "2026-07-26", 63_059_000_000.0),
+            FundamentalMetricPoint("26Q3", "2026-10-25", 81_033_000_000.0)
+        )
+        val warnRev = listOf(
+            FundamentalMetricPoint("25Q3", "2025-10-26", 57_000_000_000.0),
+            FundamentalMetricPoint("26Q2", "2026-07-26", 82_000_000_000.0),
+            FundamentalMetricPoint("26Q3", "2026-10-25", 91_200_000_000.0)
+        )
+        val warnHealth = computeAccountsReceivableHealth(warnAr, warnRev)
+        assertNotNull(warnHealth)
+        assertEquals(ArHealthLevel.WARNING, warnHealth!!.level)
+        assertEquals((81_033.0 / 91_200.0) * 91.25, warnHealth.latestDsoDays!!, 0.2)
+        assertTrue(warnHealth.growthSpreadPct!! > 70.0)
+        assertTrue(warnHealth.dsoYoYDeltaDays!! > 20.0)
+        assertNotNull(warnHealth.perQuarterDetails["2026-10-25"]?.arQoQPct)
+
+        // 2. CAUTION: AR YoY +25% vs Revenue YoY +10% -> spread +15%
+        val cautionAr = listOf(
+            FundamentalMetricPoint("25Q3", "2025-09-30", 100.0),
+            FundamentalMetricPoint("26Q3", "2026-09-30", 125.0)
+        )
+        val cautionRev = listOf(
+            FundamentalMetricPoint("25Q3", "2025-09-30", 200.0),
+            FundamentalMetricPoint("26Q3", "2026-09-30", 220.0)
+        )
+        val cautionHealth = computeAccountsReceivableHealth(cautionAr, cautionRev)
+        assertNotNull(cautionHealth)
+        assertEquals(ArHealthLevel.CAUTION, cautionHealth!!.level)
+        assertEquals(15.0, cautionHealth.growthSpreadPct!!, 0.1)
+
+        // 3. HEALTHY: AR YoY +5% vs Revenue YoY +20% -> spread -15%
+        val healthyAr = listOf(
+            FundamentalMetricPoint("25Q3", "2025-09-30", 100.0),
+            FundamentalMetricPoint("26Q3", "2026-09-30", 105.0)
+        )
+        val healthyRev = listOf(
+            FundamentalMetricPoint("25Q3", "2025-09-30", 200.0),
+            FundamentalMetricPoint("26Q3", "2026-09-30", 240.0)
+        )
+        val healthy = computeAccountsReceivableHealth(healthyAr, healthyRev)
+        assertNotNull(healthy)
+        assertEquals(ArHealthLevel.HEALTHY, healthy!!.level)
+        assertEquals(-15.0, healthy.growthSpreadPct!!, 0.1)
+    }
 }

@@ -51,6 +51,10 @@ private val EpsPositiveColor = Color(0xFF1E88E5)
 private val EpsNegativeColor = Color(0xFFE53935)
 private val PriceOverlayColor = Color(0xFF7E57C2)
 private val EstimateAccentColor = Color(0xFFFF8F00)
+private val AccountsReceivableColor = Color(0xFFEF6C00)
+private val ArHealthyColor = Color(0xFF2E7D32)
+private val ArCautionColor = Color(0xFFEF6C00)
+private val ArWarningColor = Color(0xFFD32F2F)
 
 @Composable
 fun FundamentalTabContent(
@@ -71,6 +75,7 @@ fun FundamentalTabContent(
             fundamentalData.quarterlyRevenues.isEmpty() &&
             fundamentalData.grossMargins.isEmpty() &&
             fundamentalData.epsSeries.isEmpty() &&
+            fundamentalData.accountsReceivables.isEmpty() &&
             fundamentalData.annualDividends.isEmpty())
     ) {
         Box(
@@ -88,6 +93,7 @@ fun FundamentalTabContent(
         fundamentalData.quarterlyRevenues.isNotEmpty() ||
         fundamentalData.grossMargins.isNotEmpty() ||
         fundamentalData.epsSeries.isNotEmpty() ||
+        fundamentalData.accountsReceivables.isNotEmpty() ||
         fundamentalData.annualDividends.isNotEmpty()
 
     if (!hasAny) {
@@ -119,6 +125,12 @@ fun FundamentalTabContent(
     }
     val mergedEpsSeries = remember(fundamentalData.epsSeries, quarterlyEstimates) {
         mergeEpsEstimates(fundamentalData.epsSeries, quarterlyEstimates)
+    }
+    val arHealth = remember(fundamentalData.accountsReceivables, fundamentalData.quarterlyRevenues) {
+        computeAccountsReceivableHealth(
+            accountsReceivables = fundamentalData.accountsReceivables,
+            quarterlyRevenues = fundamentalData.quarterlyRevenues
+        )
     }
     val hasEstimates = quarterlyEstimates.any { it.hasEps || it.hasRevenue }
 
@@ -216,6 +228,41 @@ fun FundamentalTabContent(
             EmptyFundamentalCard(
                 title = "近五年月營收走勢圖 (1~12月)",
                 message = "目前無月營收資料"
+            )
+        }
+
+        // 1.5 Accounts Receivable vs Stock Price + DSO & Growth Comparison Alert
+        if (fundamentalData.accountsReceivables.isNotEmpty()) {
+            MetricTrendCard(
+                title = formatMetricRangeTitle(fundamentalData.accountsReceivables, "應收帳款"),
+                subtitle = "應收帳款 vs 股價",
+                points = fundamentalData.accountsReceivables,
+                lineColor = AccountsReceivableColor,
+                isBarChart = true,
+                pricePoints = activePricePoints,
+                isTwMarket = effectiveIsTw,
+                useIndexedPriceScale = true,
+                valueFormatter = { formatRevenueValue(it, fundamentalData.currency) },
+                activeSubDetailProvider = { _, pt ->
+                    val detail = arHealth?.perQuarterDetails?.get(pt.periodDate)
+                    if (detail != null) {
+                        val parts = buildList {
+                            detail.dsoDays?.let { add("DSO ${formatOneDecimal(it)}天") }
+                            detail.arYoYPct?.let { pct ->
+                                val s = if (pct >= 0.0) "+" else ""
+                                add("YoY $s${formatOneDecimal(pct)}%")
+                            }
+                            detail.arQoQPct?.let { pct ->
+                                val s = if (pct >= 0.0) "+" else ""
+                                add("QoQ $s${formatOneDecimal(pct)}%")
+                            }
+                        }
+                        parts.joinToString(" · ").ifBlank { null }
+                    } else null
+                },
+                bottomContent = arHealth?.let { health ->
+                    { AccountsReceivableHealthPanel(health = health) }
+                }
             )
         }
 
@@ -749,7 +796,9 @@ private fun MetricTrendCard(
     pricePoints: List<TechnicalPoint> = emptyList(),
     isTwMarket: Boolean = true,
     useIndexedPriceScale: Boolean = false,
-    valueFormatter: (Double) -> String
+    valueFormatter: (Double) -> String,
+    activeSubDetailProvider: ((Int, FundamentalMetricPoint) -> String?)? = null,
+    bottomContent: (@Composable () -> Unit)? = null
 ) {
     val defaultIdx = remember(points) {
         points.indexOfFirst { it.isEstimate }.takeIf { it >= 0 } ?: points.lastIndex.coerceAtLeast(0)
@@ -896,15 +945,27 @@ private fun MetricTrendCard(
                                 softWrap = false
                             )
                         }
-                    } else if (activePeriodPrice != null) {
-                        Text(
-                            text = "同期股價 $pricePrefix${formatPriceText(activePeriodPrice)}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = PriceOverlayColor,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                    } else {
+                        val subDetail = activeSubDetailProvider?.invoke(safeIdx, activePoint)
+                        if (activePeriodPrice != null) {
+                            Text(
+                                text = "同期股價 $pricePrefix${formatPriceText(activePeriodPrice)}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = PriceOverlayColor,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (!subDetail.isNullOrBlank()) {
+                            Text(
+                                text = subDetail,
+                                fontSize = 11.sp,
+                                color = Color.Gray,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
@@ -1258,7 +1319,173 @@ private fun MetricTrendCard(
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
+
+            if (bottomContent != null) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                bottomContent()
+            }
         }
+    }
+}
+
+@Composable
+private fun AccountsReceivableHealthPanel(
+    health: AccountsReceivableHealth
+) {
+    val accentColor = when (health.level) {
+        ArHealthLevel.WARNING -> ArWarningColor
+        ArHealthLevel.CAUTION -> ArCautionColor
+        ArHealthLevel.HEALTHY -> ArHealthyColor
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(accentColor.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "DSO 與應收增速健檢 (${health.latestLabel})",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
+            )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = accentColor.copy(alpha = 0.16f)
+            ) {
+                Text(
+                    text = health.badgeText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        // 3 compact metric columns: DSO, AR YoY, Rev YoY (and spread)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "最新 DSO",
+                    fontSize = 10.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = health.latestDsoDays?.let { "${formatOneDecimal(it)} 天" } ?: "--",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                val dsoSub = health.dsoYoYDeltaDays?.let { d ->
+                    val s = if (d >= 0.0) "+" else ""
+                    "YoY $s${formatOneDecimal(d)}天"
+                } ?: health.arToRevPct?.let { "佔季營收 ${formatOneDecimal(it)}%" }
+                if (!dsoSub.isNullOrBlank()) {
+                    Text(
+                        text = dsoSub,
+                        fontSize = 10.sp,
+                        color = if ((health.dsoYoYDeltaDays ?: 0.0) >= 8.0) accentColor else Color.Gray,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "應收帳款年增",
+                    fontSize = 10.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                val arYoYText = health.arYoYPct?.let { pct ->
+                    val s = if (pct >= 0.0) "+" else ""
+                    "$s${formatOneDecimal(pct)}%"
+                } ?: "--"
+                Text(
+                    text = arYoYText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AccountsReceivableColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                val qoqSub = health.arQoQPct?.let { pct ->
+                    val s = if (pct >= 0.0) "+" else ""
+                    "季增 $s${formatOneDecimal(pct)}%"
+                }
+                if (!qoqSub.isNullOrBlank()) {
+                    Text(
+                        text = qoqSub,
+                        fontSize = 10.sp,
+                        color = Color.Gray,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "季營收年增",
+                    fontSize = 10.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                val revYoYText = health.revYoYPct?.let { pct ->
+                    val s = if (pct >= 0.0) "+" else ""
+                    "$s${formatOneDecimal(pct)}%"
+                } ?: "--"
+                Text(
+                    text = revYoYText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = YearPaletteLatest,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                val spreadVal = health.growthSpreadPct
+                if (spreadVal != null) {
+                    val s = if (spreadVal >= 0.0) "+" else ""
+                    Text(
+                        text = "增速差 $s${formatOneDecimal(spreadVal)}%",
+                        fontSize = 10.sp,
+                        fontWeight = if (spreadVal >= 10.0) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (spreadVal >= 10.0) accentColor else Color.Gray,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = health.summaryText,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -2412,4 +2639,188 @@ private fun DrawScope.drawBackgroundPriceSeries(
     drawCircle(PriceOverlayColor.copy(alpha = 0.22f), radius = 6.5.dp.toPx(), center = Offset(lastX, lastY))
     drawCircle(Color.White, radius = 4.2.dp.toPx(), center = Offset(lastX, lastY))
     drawCircle(PriceOverlayColor, radius = 3.0.dp.toPx(), center = Offset(lastX, lastY))
+}
+
+internal enum class ArHealthLevel {
+    HEALTHY,
+    CAUTION,
+    WARNING
+}
+
+internal data class AccountsReceivableQuarterDetail(
+    val periodDate: String,
+    val dsoDays: Double?,
+    val arYoYPct: Double?,
+    val arQoQPct: Double?,
+    val revYoYPct: Double?
+)
+
+internal data class AccountsReceivableHealth(
+    val latestLabel: String,
+    val latestPeriodDate: String,
+    val latestDsoDays: Double?,
+    val prevYearDsoDays: Double?,
+    val dsoYoYDeltaDays: Double?,
+    val arYoYPct: Double?,
+    val arQoQPct: Double?,
+    val revYoYPct: Double?,
+    val growthSpreadPct: Double?,
+    val arToRevPct: Double?,
+    val level: ArHealthLevel,
+    val badgeText: String,
+    val summaryText: String,
+    val perQuarterDetails: Map<String, AccountsReceivableQuarterDetail> = emptyMap()
+)
+
+internal fun computeAccountsReceivableHealth(
+    accountsReceivables: List<FundamentalMetricPoint>,
+    quarterlyRevenues: List<FundamentalMetricPoint>
+): AccountsReceivableHealth? {
+    val actualAr = accountsReceivables
+        .filter { !it.isEstimate && it.value.isFinite() && it.value > 0.0 }
+        .sortedBy { it.periodDate }
+    if (actualAr.isEmpty()) return null
+
+    val actualRevs = quarterlyRevenues
+        .filter { !it.isEstimate && it.value.isFinite() && it.value > 0.0 }
+        .sortedBy { it.periodDate }
+
+    fun findClosestWithin(
+        targetDay: Long,
+        candidates: List<Pair<Long, FundamentalMetricPoint>>,
+        minDelta: Long,
+        maxDelta: Long,
+        idealDelta: Long
+    ): FundamentalMetricPoint? {
+        var best: FundamentalMetricPoint? = null
+        var bestDist = Long.MAX_VALUE
+        for ((day, pt) in candidates) {
+            val delta = targetDay - day
+            if (delta in minDelta..maxDelta) {
+                val dist = abs(delta - idealDelta)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    best = pt
+                }
+            }
+        }
+        return best
+    }
+
+    val arDated = actualAr.mapNotNull { pt -> parseIsoDateToDayNumber(pt.periodDate)?.let { it to pt } }
+    val revDated = actualRevs.mapNotNull { pt -> parseIsoDateToDayNumber(pt.periodDate)?.let { it to pt } }
+
+    fun matchRevenue(arPt: FundamentalMetricPoint): FundamentalMetricPoint? {
+        val day = parseIsoDateToDayNumber(arPt.periodDate)
+        if (day != null) {
+            findClosestWithin(day, revDated, -14L, 14L, 0L)?.let { return it }
+        }
+        return actualRevs.firstOrNull { it.label == arPt.label }
+    }
+
+    fun findYearAgo(pt: FundamentalMetricPoint, list: List<Pair<Long, FundamentalMetricPoint>>): FundamentalMetricPoint? {
+        val day = parseIsoDateToDayNumber(pt.periodDate) ?: return null
+        return findClosestWithin(day, list, 330L, 400L, 365L)
+    }
+
+    fun findPrevQuarter(pt: FundamentalMetricPoint, list: List<Pair<Long, FundamentalMetricPoint>>): FundamentalMetricPoint? {
+        val day = parseIsoDateToDayNumber(pt.periodDate) ?: return null
+        return findClosestWithin(day, list, 65L, 120L, 91L)
+    }
+
+    val perQuarter = LinkedHashMap<String, AccountsReceivableQuarterDetail>(actualAr.size)
+    for (ar in actualAr) {
+        val rev = matchRevenue(ar)
+        val dso = rev?.let { (ar.value / it.value) * 91.25 }?.takeIf { it.isFinite() && it > 0.0 }
+        val prevYearAr = findYearAgo(ar, arDated)
+        val arYoY = prevYearAr?.takeIf { it.value > 0.0 }?.let { ((ar.value - it.value) / it.value) * 100.0 }
+        val prevQAr = findPrevQuarter(ar, arDated)
+        val arQoQ = prevQAr?.takeIf { it.value > 0.0 }?.let { ((ar.value - it.value) / it.value) * 100.0 }
+        val prevYearRev = rev?.let { findYearAgo(it, revDated) }
+        val revYoY = if (rev != null && prevYearRev != null && prevYearRev.value > 0.0) {
+            ((rev.value - prevYearRev.value) / prevYearRev.value) * 100.0
+        } else null
+        perQuarter[ar.periodDate] = AccountsReceivableQuarterDetail(
+            periodDate = ar.periodDate,
+            dsoDays = dso,
+            arYoYPct = arYoY,
+            arQoQPct = arQoQ,
+            revYoYPct = revYoY
+        )
+    }
+
+    val latest = actualAr.last()
+    val latestDetail = perQuarter[latest.periodDate]
+    val latestRev = matchRevenue(latest)
+    val latestDso = latestDetail?.dsoDays
+    val prevYearAr = findYearAgo(latest, arDated)
+    val prevYearDso = prevYearAr?.let { pAr ->
+        val pRev = matchRevenue(pAr)
+        pRev?.let { (pAr.value / it.value) * 91.25 }?.takeIf { it.isFinite() && it > 0.0 }
+    }
+    val dsoYoYDelta = if (latestDso != null && prevYearDso != null) latestDso - prevYearDso else null
+    val arYoY = latestDetail?.arYoYPct
+    val arQoQ = latestDetail?.arQoQPct
+    val revYoY = latestDetail?.revYoYPct
+    val spread = if (arYoY != null && revYoY != null) arYoY - revYoY else null
+    val arToRev = latestRev?.let { (latest.value / it.value) * 100.0 }?.takeIf { it.isFinite() }
+
+    val level = when {
+        (spread != null && spread >= 25.0) ||
+            (dsoYoYDelta != null && dsoYoYDelta >= 15.0 && (spread == null || spread >= 10.0)) ||
+            (arYoY != null && revYoY != null && arYoY >= 15.0 && revYoY <= 0.0) -> ArHealthLevel.WARNING
+        (spread != null && spread >= 10.0) ||
+            (dsoYoYDelta != null && dsoYoYDelta >= 8.0) -> ArHealthLevel.CAUTION
+        else -> ArHealthLevel.HEALTHY
+    }
+
+    val badgeText = when (level) {
+        ArHealthLevel.WARNING -> "留意應收膨脹"
+        ArHealthLevel.CAUTION -> "應收增速偏快"
+        ArHealthLevel.HEALTHY -> "收款節奏穩健"
+    }
+
+    val summaryText = when (level) {
+        ArHealthLevel.WARNING -> when {
+            arYoY != null && revYoY != null && revYoY <= 0.0 && arYoY >= 15.0 ->
+                "營收轉弱但應收帳款年增 +${formatOneDecimal(arYoY)}%，回款風險升溫，建議對照股價是否已提前反映。"
+            spread != null && dsoYoYDelta != null && dsoYoYDelta > 0.0 ->
+                "應收年增高於營收 ${formatOneDecimal(spread)} 個百分點，收現天數拉長 ${formatOneDecimal(dsoYoYDelta)} 天，建議留意收款進度與股價背離風險。"
+            spread != null ->
+                "應收年增高於營收 ${formatOneDecimal(spread)} 個百分點，擴張明顯快於營收，建議追蹤後續現金流與回款節奏。"
+            else ->
+                "收現天數較去年同期顯著拉長，建議留意應收帳款回款與現金流品質。"
+        }
+        ArHealthLevel.CAUTION -> when {
+            spread != null ->
+                "應收年增高於營收 ${formatOneDecimal(spread)} 個百分點，建議持續觀察下季收現天數（DSO）與營收轉現情況。"
+            else ->
+                "收現天數（DSO）較去年同期拉長，建議追蹤後續季度收款速度。"
+        }
+        ArHealthLevel.HEALTHY -> when {
+            spread != null && spread <= -5.0 ->
+                "應收增速低於營收（差 ${formatOneDecimal(spread)} 個百分點），回款效率佳，可對照股價走勢檢視評價位置。"
+            latestDso != null ->
+                "應收帳款與營收擴張節奏大致相符，收現天數維持穩健，可點擊各季柱狀比對同期股價。"
+            else ->
+                "已等比疊加股價走勢，點擊或長按各季柱狀可檢視應收帳款與同期股價變化。"
+        }
+    }
+
+    return AccountsReceivableHealth(
+        latestLabel = latest.label,
+        latestPeriodDate = latest.periodDate,
+        latestDsoDays = latestDso,
+        prevYearDsoDays = prevYearDso,
+        dsoYoYDeltaDays = dsoYoYDelta,
+        arYoYPct = arYoY,
+        arQoQPct = arQoQ,
+        revYoYPct = revYoY,
+        growthSpreadPct = spread,
+        arToRevPct = arToRev,
+        level = level,
+        badgeText = badgeText,
+        summaryText = summaryText,
+        perQuarterDetails = perQuarter
+    )
 }

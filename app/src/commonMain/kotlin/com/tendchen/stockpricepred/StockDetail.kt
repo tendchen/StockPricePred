@@ -170,6 +170,7 @@ data class FundamentalData(
     val epsSeries: List<FundamentalMetricPoint> = emptyList(),
     val annualEpsSummaries: List<AnnualEpsSummary> = emptyList(),
     val annualDividends: List<AnnualDividendSummary> = emptyList(),
+    val accountsReceivables: List<FundamentalMetricPoint> = emptyList(),
     val isLoading: Boolean = true,
     val errorMessage: String? = null
 )

@@ -3679,7 +3679,8 @@ internal data class TwRealtimeQuote(
         val grossMargins: List<FundamentalMetricPoint>,
         val epsSeries: List<FundamentalMetricPoint>,
         val annualEpsSummaries: List<AnnualEpsSummary>,
-        val currency: String = "TWD"
+        val currency: String = "TWD",
+        val accountsReceivables: List<FundamentalMetricPoint> = emptyList()
     )
 
     internal fun parseFinMindFinancials(jsonStr: String): ParsedFinancialMetrics {
@@ -3754,6 +3755,56 @@ internal data class TwRealtimeQuote(
             annualEpsSummaries = annualSummaries,
             currency = "TWD"
         )
+    }
+
+    internal fun parseFinMindBalanceSheet(jsonStr: String): List<FundamentalMetricPoint> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val dataArr = root["data"]?.jsonArray ?: return emptyList()
+
+        val byDate = LinkedHashMap<String, MutableMap<String, Double>>()
+        for (el in dataArr) {
+            val obj = el as? JsonObject ?: continue
+            val date = obj["date"]?.jsonPrimitive?.contentOrNull?.takeIf { it.length >= 7 } ?: continue
+            val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: continue
+            val value = obj["value"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
+            byDate.getOrPut(date) { mutableMapOf() }[type] = value
+        }
+        if (byDate.isEmpty()) return emptyList()
+
+        val sortedDates = byDate.keys.sorted()
+        val recentYears = sortedDates
+            .mapNotNull { it.take(4).toIntOrNull() }
+            .distinct()
+            .sorted()
+            .takeLast(5)
+            .toSet()
+
+        val result = mutableListOf<FundamentalMetricPoint>()
+        for (date in sortedDates) {
+            val year = date.take(4).toIntOrNull() ?: continue
+            if (year !in recentYears) continue
+            val map = byDate[date] ?: continue
+
+            val baseAr = map["AccountsReceivableNet"]
+            val relatedAr = map["AccountsReceivableDuefromRelatedPartiesNet"]
+            val totalAr = when {
+                baseAr != null -> baseAr + (relatedAr?.takeIf { it > 0.0 } ?: 0.0)
+                else -> map["AccountsAndNotesReceivableNet"]
+                    ?: map["AccountsReceivable"]
+                    ?: map["ReceivablesNet"]
+                    ?: relatedAr
+            }
+            if (totalAr != null && totalAr > 0.0) {
+                result.add(
+                    FundamentalMetricPoint(
+                        label = formatQuarterLabel(date),
+                        periodDate = date,
+                        value = totalAr
+                    )
+                )
+            }
+        }
+        return result.takeLast(20)
     }
 
     internal fun parseYahooFundamentals(jsonStr: String, isTwMarket: Boolean): ParsedFinancialMetrics {
@@ -3870,12 +3921,29 @@ internal data class TwRealtimeQuote(
             baseAnnualSummaries
         }).takeLast(5)
 
+        val qArPrimary = seriesByType["quarterlyAccountsReceivable"].orEmpty()
+        val qArFallback = seriesByType["quarterlyReceivables"].orEmpty()
+        val aArPrimary = seriesByType["annualAccountsReceivable"].orEmpty()
+        val aArFallback = seriesByType["annualReceivables"].orEmpty()
+        val qArMap = if (qArPrimary.isNotEmpty()) qArPrimary else qArFallback
+        val aArMap = if (aArPrimary.isNotEmpty()) aArPrimary else aArFallback
+        val accountsReceivables = if (qArMap.isNotEmpty()) {
+            qArMap.entries.filter { it.value > 0.0 }.sortedBy { it.key }.takeLast(20).map { (date, value) ->
+                FundamentalMetricPoint(label = formatQuarterLabel(date), periodDate = date, value = value)
+            }
+        } else {
+            aArMap.entries.filter { it.value > 0.0 }.sortedBy { it.key }.takeLast(5).map { (date, value) ->
+                FundamentalMetricPoint(label = date.take(4), periodDate = date, value = value)
+            }
+        }
+
         return ParsedFinancialMetrics(
             quarterlyRevenues = quarterlyRevenues,
             grossMargins = grossMargins,
             epsSeries = epsSeries,
             annualEpsSummaries = annualSummaries,
-            currency = detectedCurrency
+            currency = detectedCurrency,
+            accountsReceivables = accountsReceivables
         )
     }
 
@@ -4092,6 +4160,52 @@ internal data class TwRealtimeQuote(
             return qMap to aMap
         }
 
+        fun extractInstantSeries(
+            tagNames: List<String>,
+            unitKey: String
+        ): LinkedHashMap<String, Double> {
+            val rawPoints = mutableListOf<SecFactEntry>()
+            tagNames.forEachIndexed { priority, tag ->
+                val unitsObj = gaap[tag]?.jsonObject?.get("units")?.jsonObject ?: return@forEachIndexed
+                val arr = unitsObj[unitKey]?.jsonArray ?: return@forEachIndexed
+                for (el in arr) {
+                    val item = el as? JsonObject ?: continue
+                    val form = item["form"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase().orEmpty()
+                    if (form !in validForms) continue
+                    // Balance sheet items are instantaneous snapshots (no start date)
+                    if (item["start"] != null) continue
+                    val endStr = item["end"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+                    val filedStr = item["filed"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val rawVal = item["val"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() } ?: continue
+                    val endDay = parseSecIsoToEpochDay(endStr) ?: continue
+                    rawPoints.add(SecFactEntry(endDay, endDay, endStr, rawVal, filedStr, priority))
+                }
+            }
+            val sorted = rawPoints.sortedWith(
+                compareBy<SecFactEntry> { it.endDay }
+                    .thenByDescending { it.filed }
+                    .thenBy { it.tagPriority }
+            )
+            val kept = mutableListOf<SecFactEntry>()
+            for (e in sorted) {
+                val existingIdx = kept.indexOfLast { abs(it.endDay - e.endDay) <= 12L }
+                if (existingIdx < 0) {
+                    kept.add(e)
+                } else {
+                    val cur = kept[existingIdx]
+                    val replace = when {
+                        e.filed > cur.filed -> true
+                        e.filed == cur.filed && e.tagPriority < cur.tagPriority -> true
+                        else -> false
+                    }
+                    if (replace) kept[existingIdx] = e
+                }
+            }
+            val map = LinkedHashMap<String, Double>()
+            kept.sortedBy { it.endDay }.forEach { map[it.endDate] = it.value }
+            return map
+        }
+
         val revTags = listOf(
             "Revenues",
             "RevenueFromContractWithCustomerExcludingAssessedTax",
@@ -4106,6 +4220,14 @@ internal data class TwRealtimeQuote(
             "CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization"
         )
         val epsTags = listOf("EarningsPerShareDiluted")
+        val arTags = listOf(
+            "AccountsReceivableNetCurrent",
+            "AccountsReceivableNet",
+            "ReceivablesNetCurrent",
+            "AccountsNotesAndLoansReceivableNetCurrent",
+            "TradeAndOtherCurrentReceivables",
+            "AccountsReceivableGrossCurrent"
+        )
 
         val (qRev, _) = extractSeries(revTags, "USD", isPerShare = false)
         val (qGpDirect, _) = extractSeries(gpTags, "USD", isPerShare = false)
@@ -4115,6 +4237,7 @@ internal data class TwRealtimeQuote(
             LinkedHashMap<String, Double>() to LinkedHashMap<String, Double>()
         }
         val (qEpsMap, aEpsMap) = extractSeries(epsTags, "USD/shares", isPerShare = true)
+        val qArMap = extractInstantSeries(arTags, "USD")
 
         // Match GrossProfit (or Revenue - CostOfRevenue) to Revenue dates (allowing +-5 day end-date variance across tags)
         val qRevDays = qRev.entries.mapNotNull { (d, v) -> parseSecIsoToEpochDay(d)?.let { Triple(it, d, v) } }
@@ -4211,12 +4334,25 @@ internal data class TwRealtimeQuote(
             baseAnnualSummaries
         }).takeLast(5)
 
+        val accountsReceivables = qArMap.entries
+            .filter { it.value > 0.0 }
+            .sortedBy { it.key }
+            .takeLast(20)
+            .map { (date, value) ->
+                FundamentalMetricPoint(
+                    label = formatSecQuarterLabel(date),
+                    periodDate = date,
+                    value = value
+                )
+            }
+
         return ParsedFinancialMetrics(
             quarterlyRevenues = quarterlyRevenues,
             grossMargins = grossMargins,
             epsSeries = qEpsSeries,
             annualEpsSummaries = annualSummaries,
-            currency = "USD"
+            currency = "USD",
+            accountsReceivables = accountsReceivables
         )
     }
 
@@ -4242,6 +4378,7 @@ internal data class TwRealtimeQuote(
         val mergedRevs = mergeSeries(sec.quarterlyRevenues, yahoo.quarterlyRevenues)
         val mergedMargins = mergeSeries(sec.grossMargins, yahoo.grossMargins)
         val mergedEps = mergeSeries(sec.epsSeries, yahoo.epsSeries)
+        val mergedAr = mergeSeries(sec.accountsReceivables, yahoo.accountsReceivables)
         val mergedAnnual = when {
             sec.annualEpsSummaries.size >= yahoo.annualEpsSummaries.size && sec.annualEpsSummaries.isNotEmpty() ->
                 sec.annualEpsSummaries
@@ -4253,7 +4390,8 @@ internal data class TwRealtimeQuote(
             grossMargins = mergedMargins,
             epsSeries = mergedEps,
             annualEpsSummaries = mergedAnnual,
-            currency = yahoo.currency.ifBlank { sec.currency }
+            currency = yahoo.currency.ifBlank { sec.currency },
+            accountsReceivables = mergedAr
         )
     }
 
@@ -4418,54 +4556,90 @@ internal data class TwRealtimeQuote(
             "quarterlyDilutedNIAvailtoComStockholders",
             "annualDilutedNIAvailtoComStockholders",
             "quarterlyOrdinarySharesNumber",
-            "annualOrdinarySharesNumber"
+            "annualOrdinarySharesNumber",
+            "quarterlyAccountsReceivable",
+            "quarterlyReceivables",
+            "annualAccountsReceivable",
+            "annualReceivables"
         )
 
         return try {
             if (isTw) {
                 val code = symbol.uppercase().trim().removeSuffix(".TW").removeSuffix(".TWO")
 
-                val monthlyRevs = try {
-                    parseFinMindMonthlyRevenue(
-                        api.getFinMindData("TaiwanStockMonthRevenue", code, startDate)
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    emptyList()
+                var monthlyRevs: List<MonthlyRevenuePoint> = emptyList()
+                var metrics = ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "TWD")
+                var accountsReceivables: List<FundamentalMetricPoint> = emptyList()
+                var dividends: List<AnnualDividendSummary> = emptyList()
+
+                coroutineScope {
+                    val revDef = async {
+                        try {
+                            parseFinMindMonthlyRevenue(
+                                api.getFinMindData("TaiwanStockMonthRevenue", code, startDate)
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                    }
+                    val finDef = async {
+                        try {
+                            parseFinMindFinancials(
+                                api.getFinMindData("TaiwanStockFinancialStatements", code, startDate)
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "TWD")
+                        }
+                    }
+                    val bsDef = async {
+                        try {
+                            parseFinMindBalanceSheet(
+                                api.getFinMindData("TaiwanStockBalanceSheet", code, startDate)
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                    }
+                    val divDef = async {
+                        try {
+                            parseFinMindDividends(
+                                api.getFinMindData("TaiwanStockDividend", code, startDate),
+                                referenceEndYear = dividendEndYear
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                    }
+                    monthlyRevs = revDef.await()
+                    metrics = finDef.await()
+                    accountsReceivables = bsDef.await()
+                    dividends = divDef.await()
                 }
 
-                var metrics = try {
-                    parseFinMindFinancials(
-                        api.getFinMindData("TaiwanStockFinancialStatements", code, startDate)
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    ParsedFinancialMetrics(emptyList(), emptyList(), emptyList(), emptyList(), "TWD")
-                }
-
-                var dividends = try {
-                    parseFinMindDividends(
-                        api.getFinMindData("TaiwanStockDividend", code, startDate),
-                        referenceEndYear = dividendEndYear
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    emptyList()
-                }
-
-                // Fallback to Yahoo fundamentals-timeseries if FinMind financial statements unavailable
-                if (metrics.grossMargins.isEmpty() && metrics.epsSeries.isEmpty()) {
+                // Fallback to Yahoo fundamentals-timeseries if FinMind financial statements or AR unavailable
+                if ((metrics.grossMargins.isEmpty() && metrics.epsSeries.isEmpty()) || accountsReceivables.isEmpty()) {
                     try {
                         val sixYearsAgo = nowSec - (6L * 365L * 86400L)
                         val yStr = api.getYahooFundamentals(symbol, yahooTypes, sixYearsAgo, nowSec)
-                        metrics = parseYahooFundamentals(yStr, isTwMarket = true)
+                        val yahooFallback = parseYahooFundamentals(yStr, isTwMarket = true)
+                        if (metrics.grossMargins.isEmpty() && metrics.epsSeries.isEmpty()) {
+                            metrics = yahooFallback
+                        }
+                        if (accountsReceivables.isEmpty() && yahooFallback.accountsReceivables.isNotEmpty()) {
+                            accountsReceivables = yahooFallback.accountsReceivables
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
-                        // Keep empty metrics
+                        // Keep existing metrics
                     }
                 }
 
@@ -4488,6 +4662,7 @@ internal data class TwRealtimeQuote(
                 val hasAny = monthlyRevs.isNotEmpty() ||
                     metrics.grossMargins.isNotEmpty() ||
                     metrics.epsSeries.isNotEmpty() ||
+                    accountsReceivables.isNotEmpty() ||
                     dividends.isNotEmpty()
                 FundamentalData(
                     symbol = symbol,
@@ -4499,6 +4674,7 @@ internal data class TwRealtimeQuote(
                     epsSeries = metrics.epsSeries,
                     annualEpsSummaries = metrics.annualEpsSummaries,
                     annualDividends = dividends,
+                    accountsReceivables = accountsReceivables,
                     isLoading = false,
                     errorMessage = if (!hasAny) "目前查無此標的之基本面財報資料" else null
                 )
@@ -4561,6 +4737,7 @@ internal data class TwRealtimeQuote(
                 val hasAny = metrics.quarterlyRevenues.isNotEmpty() ||
                     metrics.grossMargins.isNotEmpty() ||
                     metrics.epsSeries.isNotEmpty() ||
+                    metrics.accountsReceivables.isNotEmpty() ||
                     dividends.isNotEmpty()
 
                 FundamentalData(
@@ -4573,6 +4750,7 @@ internal data class TwRealtimeQuote(
                     epsSeries = metrics.epsSeries,
                     annualEpsSummaries = metrics.annualEpsSummaries,
                     annualDividends = dividends,
+                    accountsReceivables = metrics.accountsReceivables,
                     isLoading = false,
                     errorMessage = if (!hasAny) "目前查無此標的之基本面財報資料" else null
                 )
