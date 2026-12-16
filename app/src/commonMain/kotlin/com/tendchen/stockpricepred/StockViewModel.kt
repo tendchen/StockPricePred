@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -152,8 +153,30 @@ class StockViewModel {
     private val _selectedAfterHoursData = MutableStateFlow<AfterHoursData?>(null)
     val selectedAfterHoursData: StateFlow<AfterHoursData?> = _selectedAfterHoursData.asStateFlow()
 
-    private val _marketSectorsData = MutableStateFlow<MarketSectorsData?>(null)
-    val marketSectorsData: StateFlow<MarketSectorsData?> = _marketSectorsData.asStateFlow()
+    private val _twListedSectors = MutableStateFlow<MarketSectorsData?>(null)
+    val twListedSectors: StateFlow<MarketSectorsData?> = _twListedSectors.asStateFlow()
+
+    private val _twOtcSectors = MutableStateFlow<MarketSectorsData?>(null)
+    val twOtcSectors: StateFlow<MarketSectorsData?> = _twOtcSectors.asStateFlow()
+
+    private val _usSectors = MutableStateFlow<MarketSectorsData?>(null)
+    val usSectors: StateFlow<MarketSectorsData?> = _usSectors.asStateFlow()
+
+    private val _selectedTwSectorBoard = MutableStateFlow(
+        SectorBoard.fromCode(storage.getString("tw_selected_sector_board", SectorBoard.TW_LISTED.code))
+            .takeIf { it.isTwMarket } ?: SectorBoard.TW_LISTED
+    )
+    val selectedTwSectorBoard: StateFlow<SectorBoard> = _selectedTwSectorBoard.asStateFlow()
+
+    private val _homeMarketOverviewExpanded = MutableStateFlow(
+        storage.getString("home_market_overview_expanded", "true") != "false"
+    )
+    val homeMarketOverviewExpanded: StateFlow<Boolean> = _homeMarketOverviewExpanded.asStateFlow()
+
+    private val _homeMarketOverviewDetailed = MutableStateFlow(
+        storage.getString("home_market_overview_detailed", "false") == "true"
+    )
+    val homeMarketOverviewDetailed: StateFlow<Boolean> = _homeMarketOverviewDetailed.asStateFlow()
 
     private val _selectedNewsData = MutableStateFlow<StockNewsData?>(null)
     val selectedNewsData: StateFlow<StockNewsData?> = _selectedNewsData.asStateFlow()
@@ -284,6 +307,7 @@ class StockViewModel {
         startVisitHeartbeat()
         syncTaiexPolling()
         syncUsIndicesPolling()
+        refreshHomeMarketSectors(forceRefresh = false)
         restartQuoteScheduler()
     }
 
@@ -379,6 +403,7 @@ class StockViewModel {
                             }
                             syncUsIndicesPolling(restart = true, initialDelayMs = QUOTE_POLL_INTERVAL_MS)
                         }
+                        refreshHomeMarketSectors(forceRefresh = true)
 
                         val snapshotSymbols = getActivePollingSymbols()
                         snapshotSymbols.forEachIndexed { idxPos, sym ->
@@ -514,6 +539,86 @@ class StockViewModel {
             _selectedTwCardIndex.value = index
             storage.putString("tw_selected_card_index", index.yahooSymbol)
         }
+        val pairedBoard = if (index == TwMarketIndex.TPEX) SectorBoard.TW_OTC else SectorBoard.TW_LISTED
+        selectTwSectorBoard(pairedBoard)
+    }
+
+    fun selectTwSectorBoard(board: SectorBoard) {
+        if (!board.isTwMarket) return
+        if (_selectedTwSectorBoard.value != board) {
+            _selectedTwSectorBoard.value = board
+            storage.putString("tw_selected_sector_board", board.code)
+        }
+        val currentData = if (board == SectorBoard.TW_OTC) _twOtcSectors.value else _twListedSectors.value
+        if (currentData == null || currentData.sectors.isEmpty()) {
+            refreshHomeMarketSectors(forceRefresh = false)
+        }
+    }
+
+    fun setHomeMarketOverviewExpanded(expanded: Boolean) {
+        if (_homeMarketOverviewExpanded.value != expanded) {
+            _homeMarketOverviewExpanded.value = expanded
+            storage.putString("home_market_overview_expanded", expanded.toString())
+            if (expanded) {
+                refreshHomeMarketSectors(forceRefresh = false)
+            }
+        }
+    }
+
+    fun setHomeMarketOverviewDetailed(detailed: Boolean) {
+        if (_homeMarketOverviewDetailed.value != detailed) {
+            _homeMarketOverviewDetailed.value = detailed
+            storage.putString("home_market_overview_detailed", detailed.toString())
+        }
+    }
+
+    fun refreshHomeMarketSectors(forceRefresh: Boolean = false) {
+        val isTw = _market.value == "TW"
+        sectorsJob?.cancel()
+        sectorsJob = viewModelScope.launch {
+            if (isTw) {
+                if (_twListedSectors.value == null) {
+                    _twListedSectors.value = MarketSectorsData(
+                        isTwMarket = true,
+                        board = SectorBoard.TW_LISTED,
+                        isLoading = true
+                    )
+                }
+                if (_twOtcSectors.value == null) {
+                    _twOtcSectors.value = MarketSectorsData(
+                        isTwMarket = true,
+                        board = SectorBoard.TW_OTC,
+                        isLoading = true
+                    )
+                }
+                val listedDeferred = async {
+                    repository.fetchMarketSectors(SectorBoard.TW_LISTED, forceRefresh = forceRefresh)
+                }
+                val otcDeferred = async {
+                    repository.fetchMarketSectors(SectorBoard.TW_OTC, forceRefresh = forceRefresh)
+                }
+                val listed = listedDeferred.await()
+                val otc = otcDeferred.await()
+                if (listed.sectors.isNotEmpty() || _twListedSectors.value?.sectors.isNullOrEmpty()) {
+                    _twListedSectors.value = listed
+                }
+                if (otc.sectors.isNotEmpty() || _twOtcSectors.value?.sectors.isNullOrEmpty()) {
+                    _twOtcSectors.value = otc
+                }
+            } else {
+                if (_usSectors.value == null) {
+                    _usSectors.value = MarketSectorsData(
+                        isTwMarket = false,
+                        board = SectorBoard.US_SECTORS,
+                        isLoading = true
+                    )
+                }
+                val us = repository.fetchMarketSectors(SectorBoard.US_SECTORS, forceRefresh = forceRefresh)
+                if (us.sectors.isNotEmpty() || _usSectors.value?.sectors.isNullOrEmpty()) {
+                    _usSectors.value = us
+                }
+            }
+        }
     }
 
     fun setUsIndexDisplayMode(mode: TaiexDisplayMode) {
@@ -619,6 +724,7 @@ class StockViewModel {
             _symbols.value = loaded
             syncTaiexPolling()
             syncUsIndicesPolling()
+            refreshHomeMarketSectors(forceRefresh = false)
             restartQuoteScheduler()
         }
     }
@@ -907,10 +1013,6 @@ class StockViewModel {
         _selectedTechnicalData.value = TechnicalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedFundamentalData.value = FundamentalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedAfterHoursData.value = if (isTw) AfterHoursData(symbol = target, isLoading = true) else null
-        val existingSectors = _marketSectorsData.value
-        if (existingSectors == null || existingSectors.isTwMarket != isTw || existingSectors.sectors.isEmpty()) {
-            _marketSectorsData.value = MarketSectorsData(isTwMarket = isTw, isLoading = true)
-        }
         _selectedNewsData.value = StockNewsData(symbol = target, isLoading = true)
         _selectedAnalystData.value = AnalystInsightsData(symbol = target, isLoading = true)
         _activeNewsArticle.value = null
@@ -929,7 +1031,6 @@ class StockViewModel {
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
-        sectorsJob?.cancel()
         newsJob?.cancel()
         analystJob?.cancel()
         articleJob?.cancel()
@@ -956,9 +1057,6 @@ class StockViewModel {
                 _selectedAfterHoursData.value = repository.fetchAfterHoursData(target)
             }
         } else null
-        sectorsJob = viewModelScope.launch {
-            _marketSectorsData.value = repository.fetchMarketSectors(isTw)
-        }
         newsJob = viewModelScope.launch {
             _selectedNewsData.value = repository.fetchStockNews(target, isTw)
         }
@@ -1002,14 +1100,7 @@ class StockViewModel {
                     }
                 }
 
-                // 3. Refresh Market Sectors & (for TW) After-Hours info without clearing existing UI
-                delay(MANUAL_REFRESH_STAGGER_MS)
-                if (_selectedSymbol.value == target) {
-                    val sectors = repository.fetchMarketSectors(isTw)
-                    if (sectors.sectors.isNotEmpty() || _marketSectorsData.value?.sectors.isNullOrEmpty()) {
-                        _marketSectorsData.value = sectors
-                    }
-                }
+                // 3. Refresh TW After-Hours info without clearing existing UI
                 if (isTw && _selectedSymbol.value == target) {
                     delay(MANUAL_REFRESH_STAGGER_MS)
                     val afterHours = repository.fetchAfterHoursData(target)
@@ -1081,7 +1172,6 @@ class StockViewModel {
         technicalJob?.cancel()
         fundamentalJob?.cancel()
         afterHoursJob?.cancel()
-        sectorsJob?.cancel()
         newsJob?.cancel()
         analystJob?.cancel()
         articleJob?.cancel()
@@ -1092,7 +1182,6 @@ class StockViewModel {
         technicalJob = null
         fundamentalJob = null
         afterHoursJob = null
-        sectorsJob = null
         newsJob = null
         analystJob = null
         articleJob = null

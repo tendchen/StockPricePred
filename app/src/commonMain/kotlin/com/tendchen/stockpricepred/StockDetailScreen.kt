@@ -36,7 +36,6 @@ fun StockDetailScreen(
     technicalData: TechnicalData?,
     fundamentalData: FundamentalData?,
     afterHoursData: AfterHoursData? = null,
-    marketSectorsData: MarketSectorsData? = null,
     newsData: StockNewsData? = null,
     analystData: AnalystInsightsData? = null,
     activeNewsArticle: NewsArticleContent? = null,
@@ -108,9 +107,6 @@ fun StockDetailScreen(
     var orderBookExpanded by remember { mutableStateOf(true) }
     var priceVolumeExpanded by remember { mutableStateOf(true) }
     var recentTradesExpanded by remember { mutableStateOf(true) }
-    var sectorsExpanded by remember {
-        mutableStateOf(settingsStorage.getString("trading_sectors_expanded", "true") != "false")
-    }
     var afterHoursExpanded by remember { mutableStateOf(true) }
     var activeAfterHoursDetail by remember(symbol) { mutableStateOf<AfterHoursDetailType?>(null) }
 
@@ -444,19 +440,7 @@ fun StockDetailScreen(
                             )
                         }
 
-                        // 6. Market Sectors Performance (類股漲跌) - Placed right before 盤後資訊
-                        MarketSectorsCard(
-                            sectorsData = marketSectorsData,
-                            isTwMarket = effectiveIsTw,
-                            isExpanded = sectorsExpanded,
-                            onToggleExpanded = {
-                                val next = !sectorsExpanded
-                                sectorsExpanded = next
-                                settingsStorage.putString("trading_sectors_expanded", next.toString())
-                            }
-                        )
-
-                        // 7. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
+                        // 6. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
                         if (effectiveIsTw) {
                             TwAfterHoursCard(
                                 afterHoursData = afterHoursData,
@@ -1668,7 +1652,7 @@ private fun RecentTradesCard(
     }
 }
 
-private fun trendColor(isPositive: Boolean, isTwMarket: Boolean): Color {
+internal fun trendColor(isPositive: Boolean, isTwMarket: Boolean): Color {
     return if (isTwMarket) {
         if (isPositive) Color(0xFFE53935) else Color(0xFF43A047)
     } else {
@@ -1719,266 +1703,5 @@ internal fun formatVolumeText(volume: Double, isLots: Boolean): String {
         "${tenths / 10}.${tenths % 10}"
     } else {
         formatWithCommas(volume.roundToLong())
-    }
-}
-
-@Composable
-private fun MarketSectorsCard(
-    sectorsData: MarketSectorsData?,
-    isTwMarket: Boolean,
-    isExpanded: Boolean,
-    onToggleExpanded: () -> Unit
-) {
-    var sortDescending by remember { mutableStateOf(true) }
-    var showAll by remember { mutableStateOf(false) }
-
-    val sectors = sectorsData?.sectors.orEmpty()
-    val upCount = sectors.count { it.percentChange > 0.005 }
-    val downCount = sectors.count { it.percentChange < -0.005 }
-    val subtitle = when {
-        sectors.isNotEmpty() -> {
-            val timePart = sectorsData?.lastUpdated?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-            "漲 $upCount · 跌 $downCount$timePart"
-        }
-        sectorsData?.isLoading == true -> "載入中..."
-        else -> ""
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CollapsibleSectionHeader(
-                title = if (isTwMarket) "類股漲跌" else "美股類股漲跌",
-                subtitle = subtitle,
-                isExpanded = isExpanded,
-                onToggle = onToggleExpanded
-            )
-
-            AnimatedVisibility(visible = isExpanded) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (sectorsData?.isLoading == true && sectors.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 20.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(26.dp))
-                        }
-                    } else if (sectors.isEmpty()) {
-                        Text(
-                            text = sectorsData?.errorMessage ?: "目前無類股漲跌資料",
-                            fontSize = 13.sp,
-                            color = Color.Gray,
-                            modifier = Modifier.padding(vertical = 10.dp)
-                        )
-                    } else {
-                        // Control bar: 漲幅排行 / 跌幅排行 + 前10 / 全部
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                                    .padding(2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                listOf(true to "漲幅排行", false to "跌幅排行").forEach { (descOption, label) ->
-                                    val selected = sortDescending == descOption
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(
-                                                if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-                                            )
-                                            .clickable { sortDescending = descOption }
-                                            .padding(horizontal = 10.dp, vertical = 3.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (sectors.size > 10) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                                        .padding(2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    listOf(false to "前10", true to "全部(${sectors.size})").forEach { (allOption, label) ->
-                                        val selected = showAll == allOption
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(
-                                                    if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-                                                )
-                                                .clickable { showAll = allOption }
-                                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                fontSize = 11.sp,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        val ordered = remember(sectors, sortDescending) {
-                            if (sortDescending) {
-                                sectors.sortedByDescending { it.percentChange }
-                            } else {
-                                sectors.sortedBy { it.percentChange }
-                            }
-                        }
-                        val displayed = if (showAll || ordered.size <= 10) ordered else ordered.take(10)
-
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            displayed.chunked(2).forEach { pair ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    pair.forEach { item ->
-                                        SectorPerformanceTile(
-                                            item = item,
-                                            isTwMarket = isTwMarket,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    if (pair.size == 1) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
-
-                        Text(
-                            text = if (isTwMarket) {
-                                "資料來源：臺灣證券交易所上市類股即時指數（依漲跌幅排序）"
-                            } else {
-                                "資料來源：Yahoo Finance 美股主要類股 ETF（依漲跌幅排序）"
-                            },
-                            fontSize = 11.sp,
-                            color = Color.Gray,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectorPerformanceTile(
-    item: SectorPerformanceItem,
-    isTwMarket: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val isFlat = abs(item.percentChange) < 0.005
-    val isPositive = item.percentChange >= 0.0
-    val accentColor = if (isFlat) {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    } else {
-        trendColor(isPositive = isPositive, isTwMarket = isTwMarket)
-    }
-    val heatRatio = (abs(item.percentChange) / 4.0).coerceIn(0.0, 1.0).toFloat()
-    val tileBg = if (isFlat) {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-    } else {
-        accentColor.copy(alpha = 0.07f + heatRatio * 0.13f)
-    }
-    val pctSign = when {
-        isFlat -> ""
-        isPositive -> "+"
-        else -> ""
-    }
-    val pctText = "$pctSign${formatPriceText(item.percentChange)}%"
-    val subText = if (isTwMarket) {
-        formatPriceText(item.price)
-    } else {
-        "${item.code} · ${formatPriceText(item.price)}"
-    }
-
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(tileBg)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 6.dp)
-        ) {
-            Text(
-                text = item.name,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subText,
-                fontSize = 10.sp,
-                color = Color.Gray,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Text(
-            text = pctText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = accentColor,
-            maxLines = 1,
-            softWrap = false,
-            textAlign = TextAlign.End
-        )
     }
 }

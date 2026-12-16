@@ -5644,6 +5644,34 @@ internal data class TwRealtimeQuote(
     private val twSectorExChQuery: String =
         twSectorEntries.joinToString("|") { (code, _) -> "tse_${code}.tw" }
 
+    // TPEx (上櫃) 19 live sector indices verified on TWSE MIS
+    private val twOtcSectorEntries: List<Pair<String, String>> = listOf(
+        "o04" to "紡織纖維",
+        "o05" to "電機機械",
+        "o10" to "鋼鐵",
+        "o13" to "電子工業",
+        "o14" to "建材營造",
+        "o15" to "航運",
+        "o16" to "觀光餐旅",
+        "o20" to "其他",
+        "o21" to "化學",
+        "o22" to "生技醫療",
+        "o24" to "半導體",
+        "o25" to "電腦週邊",
+        "o26" to "光電",
+        "o27" to "通信網路",
+        "o28" to "電子零組件",
+        "o29" to "電子通路",
+        "o30" to "資訊服務",
+        "o31" to "其他電子",
+        "o32" to "文化創意"
+    )
+
+    private val twOtcSectorNameByCode: Map<String, String> = twOtcSectorEntries.toMap()
+
+    private val twOtcSectorExChQuery: String =
+        twOtcSectorEntries.joinToString("|") { (code, _) -> "otc_${code}.tw" }
+
     private val usSectorEtfs: List<Pair<String, String>> = listOf(
         "XLK" to "科技",
         "SMH" to "半導體",
@@ -5659,17 +5687,22 @@ internal data class TwRealtimeQuote(
         "XLB" to "原材料"
     )
 
-    private var twSectorsCache: Pair<Long, MarketSectorsData>? = null
-    private var usSectorsCache: Pair<Long, MarketSectorsData>? = null
+    private val sectorsCache = mutableMapOf<SectorBoard, Pair<Long, MarketSectorsData>>()
     private val sectorsCacheTtlSec: Long = 60L
 
-    internal fun parseTwSectorsMisJson(jsonStr: String): MarketSectorsData {
+    internal fun parseTwSectorsMisJson(
+        jsonStr: String,
+        board: SectorBoard = SectorBoard.TW_LISTED
+    ): MarketSectorsData {
+        val boardLabel = if (board == SectorBoard.TW_OTC) "上櫃" else "上市"
+        val nameLookup = if (board == SectorBoard.TW_OTC) twOtcSectorNameByCode else twSectorNameByCode
         val parsed = safeParseJson(jsonStr)?.jsonObject
         val msgArray = parsed?.get("msgArray")?.jsonArray
             ?: return MarketSectorsData(
                 isTwMarket = true,
+                board = board,
                 isLoading = false,
-                errorMessage = "暫時無法取得台股類股漲跌資料"
+                errorMessage = "暫時無法取得台股${boardLabel}類股漲跌資料"
             )
 
         var latestTime = ""
@@ -5688,10 +5721,12 @@ internal data class TwRealtimeQuote(
             val pct = (change / prevClose) * 100.0
 
             val rawName = obj["n"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                .removePrefix("櫃買")
+                .removeSuffix("業類指數")
                 .removeSuffix("類指數")
                 .removeSuffix("指數")
                 .trim()
-            val cleanName = twSectorNameByCode[code] ?: rawName.ifBlank { code.uppercase() }
+            val cleanName = nameLookup[code] ?: rawName.ifBlank { code.uppercase() }
 
             val tStr = obj["t"]?.jsonPrimitive?.contentOrNull
             val tlong = obj["tlong"]?.jsonPrimitive?.longOrNull
@@ -5714,10 +5749,11 @@ internal data class TwRealtimeQuote(
         val sorted = items.sortedByDescending { it.percentChange }
         return MarketSectorsData(
             isTwMarket = true,
+            board = board,
             sectors = sorted,
             lastUpdated = latestTime,
             isLoading = false,
-            errorMessage = if (sorted.isEmpty()) "暫無類股漲跌資料" else null
+            errorMessage = if (sorted.isEmpty()) "暫無${boardLabel}類股漲跌資料" else null
         )
     }
 
@@ -5765,58 +5801,70 @@ internal data class TwRealtimeQuote(
     }
 
     suspend fun fetchMarketSectors(isTwMarket: Boolean, forceRefresh: Boolean = false): MarketSectorsData {
+        return fetchMarketSectors(
+            board = if (isTwMarket) SectorBoard.TW_LISTED else SectorBoard.US_SECTORS,
+            forceRefresh = forceRefresh
+        )
+    }
+
+    suspend fun fetchMarketSectors(board: SectorBoard, forceRefresh: Boolean = false): MarketSectorsData {
         val now = currentEpochSeconds()
-        val cached = if (isTwMarket) twSectorsCache else usSectorsCache
+        val cached = sectorsCache[board]
         if (!forceRefresh && cached != null && (now - cached.first) < sectorsCacheTtlSec && cached.second.sectors.isNotEmpty()) {
             return cached.second
         }
 
         return try {
-            val result = if (isTwMarket) {
-                val json = api.getTwseRealtime(twSectorExChQuery)
-                parseTwSectorsMisJson(json)
-            } else {
-                coroutineScope {
-                    val fetched = usSectorEtfs.map { (sym, name) ->
-                        async {
-                            try {
-                                val json = api.getChart(sym, range = "1d", interval = "1d")
-                                parseUsSectorChartItem(json, sym, name)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Throwable) {
-                                null
+            val result = when (board) {
+                SectorBoard.TW_LISTED -> {
+                    val json = api.getTwseRealtime(twSectorExChQuery)
+                    parseTwSectorsMisJson(json, board = SectorBoard.TW_LISTED)
+                }
+                SectorBoard.TW_OTC -> {
+                    val json = api.getTwseRealtime(twOtcSectorExChQuery)
+                    parseTwSectorsMisJson(json, board = SectorBoard.TW_OTC)
+                }
+                SectorBoard.US_SECTORS -> {
+                    coroutineScope {
+                        val fetched = usSectorEtfs.map { (sym, name) ->
+                            async {
+                                try {
+                                    val json = api.getChart(sym, range = "1d", interval = "1d")
+                                    parseUsSectorChartItem(json, sym, name)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    null
+                                }
                             }
-                        }
-                    }.awaitAll().filterNotNull()
+                        }.awaitAll().filterNotNull()
 
-                    val latestTime = fetched.map { it.second }.filter { it.isNotBlank() }.maxOrNull().orEmpty()
-                    val sorted = fetched.map { it.first }.sortedByDescending { it.percentChange }
-                    MarketSectorsData(
-                        isTwMarket = false,
-                        sectors = sorted,
-                        lastUpdated = latestTime,
-                        isLoading = false,
-                        errorMessage = if (sorted.isEmpty()) "暫時無法取得美股類股漲跌資料" else null
-                    )
+                        val latestTime = fetched.map { it.second }.filter { it.isNotBlank() }.maxOrNull().orEmpty()
+                        val sorted = fetched.map { it.first }.sortedByDescending { it.percentChange }
+                        MarketSectorsData(
+                            isTwMarket = false,
+                            board = SectorBoard.US_SECTORS,
+                            sectors = sorted,
+                            lastUpdated = latestTime,
+                            isLoading = false,
+                            errorMessage = if (sorted.isEmpty()) "暫時無法取得美股類股漲跌資料" else null
+                        )
+                    }
                 }
             }
 
             if (result.sectors.isNotEmpty()) {
-                if (isTwMarket) {
-                    twSectorsCache = now to result
-                } else {
-                    usSectorsCache = now to result
-                }
+                sectorsCache[board] = now to result
             }
             result
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
             cached?.second ?: MarketSectorsData(
-                isTwMarket = isTwMarket,
+                isTwMarket = board.isTwMarket,
+                board = board,
                 isLoading = false,
-                errorMessage = if (isTwMarket) "暫時無法取得台股類股漲跌資料" else "暫時無法取得美股類股漲跌資料"
+                errorMessage = "暫時無法取得${board.label}漲跌資料"
             )
         }
     }

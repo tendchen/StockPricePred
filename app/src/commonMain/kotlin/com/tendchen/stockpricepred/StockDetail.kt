@@ -332,6 +332,21 @@ data class AnalystInsightsData(
             recentRatings.isNotEmpty()
 }
 
+enum class SectorBoard(
+    val code: String,
+    val label: String,
+    val isTwMarket: Boolean
+) {
+    TW_LISTED("TW_LISTED", "上市類股", true),
+    TW_OTC("TW_OTC", "上櫃類股", true),
+    US_SECTORS("US_SECTORS", "美股類股", false);
+
+    companion object {
+        fun fromCode(code: String): SectorBoard =
+            entries.firstOrNull { it.code.equals(code.trim(), ignoreCase = true) } ?: TW_LISTED
+    }
+}
+
 data class SectorPerformanceItem(
     val code: String,
     val name: String,
@@ -342,6 +357,7 @@ data class SectorPerformanceItem(
 
 data class MarketSectorsData(
     val isTwMarket: Boolean,
+    val board: SectorBoard = if (isTwMarket) SectorBoard.TW_LISTED else SectorBoard.US_SECTORS,
     val sectors: List<SectorPerformanceItem> = emptyList(),
     val lastUpdated: String = "",
     val isLoading: Boolean = false,

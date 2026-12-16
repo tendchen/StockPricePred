@@ -111,7 +111,12 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val selectedTechnicalData by viewModel.selectedTechnicalData.collectAsState()
     val selectedFundamentalData by viewModel.selectedFundamentalData.collectAsState()
     val selectedAfterHoursData by viewModel.selectedAfterHoursData.collectAsState()
-    val marketSectorsData by viewModel.marketSectorsData.collectAsState()
+    val twListedSectors by viewModel.twListedSectors.collectAsState()
+    val twOtcSectors by viewModel.twOtcSectors.collectAsState()
+    val usSectors by viewModel.usSectors.collectAsState()
+    val selectedTwSectorBoard by viewModel.selectedTwSectorBoard.collectAsState()
+    val homeMarketOverviewExpanded by viewModel.homeMarketOverviewExpanded.collectAsState()
+    val homeMarketOverviewDetailed by viewModel.homeMarketOverviewDetailed.collectAsState()
     val selectedNewsData by viewModel.selectedNewsData.collectAsState()
     val selectedAnalystData by viewModel.selectedAnalystData.collectAsState()
     val activeNewsArticle by viewModel.activeNewsArticle.collectAsState()
@@ -325,8 +330,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 technicalData = selectedTechnicalData,
                 fundamentalData = selectedFundamentalData,
                 afterHoursData = selectedAfterHoursData,
-            marketSectorsData = marketSectorsData,
-            newsData = selectedNewsData,
+                newsData = selectedNewsData,
                 analystData = selectedAnalystData,
                 activeNewsArticle = activeNewsArticle,
                 onOpenNewsArticle = { viewModel.openNewsArticle(it) },
@@ -682,6 +686,25 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                     TaiexDisplayMode.HIDDEN -> Unit
                                 }
                             }
+                            val activeTwSectors = if (selectedTwSectorBoard == SectorBoard.TW_OTC) {
+                                twOtcSectors
+                            } else {
+                                twListedSectors
+                            }
+                            HomeMarketOverviewCard(
+                                isTwMarket = true,
+                                selectedBoard = selectedTwSectorBoard,
+                                sectorsData = activeTwSectors,
+                                twQuotes = twIndexQuotes,
+                                usQuotes = emptyMap(),
+                                isExpanded = homeMarketOverviewExpanded,
+                                isDetailed = homeMarketOverviewDetailed,
+                                onToggleExpanded = {
+                                    viewModel.setHomeMarketOverviewExpanded(!homeMarketOverviewExpanded)
+                                },
+                                onSetDetailed = { viewModel.setHomeMarketOverviewDetailed(it) },
+                                onSelectTwBoard = { viewModel.selectTwSectorBoard(it) }
+                            )
                         } else {
                             MarketIndicesModeSelectorBar(
                                 title = "美股指數",
@@ -720,6 +743,20 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                                     TaiexDisplayMode.HIDDEN -> Unit
                                 }
                             }
+                            HomeMarketOverviewCard(
+                                isTwMarket = false,
+                                selectedBoard = SectorBoard.US_SECTORS,
+                                sectorsData = usSectors,
+                                twQuotes = emptyMap(),
+                                usQuotes = usIndexQuotes,
+                                isExpanded = homeMarketOverviewExpanded,
+                                isDetailed = homeMarketOverviewDetailed,
+                                onToggleExpanded = {
+                                    viewModel.setHomeMarketOverviewExpanded(!homeMarketOverviewExpanded)
+                                },
+                                onSetDetailed = { viewModel.setHomeMarketOverviewDetailed(it) },
+                                onSelectTwBoard = {}
+                            )
                         }
                     }
                 }
