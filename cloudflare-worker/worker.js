@@ -291,7 +291,7 @@ export default {
     const resp = await fetch(targetUrl, {
       headers: {
         "User-Agent": isSecEdgar
-          ? "StockPricePredApp/1.0 (tendchen@github.com)"
+          ? "StockPricePred contact@stockpricepred.app"
           : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
       },
     });

@@ -148,7 +148,7 @@ actual suspend fun fetchSecEdgarJson(url: String): String? =
         try {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "StockPricePredApp/1.0 (tendchen@github.com)")
+                .header("User-Agent", "StockPricePred contact@stockpricepred.app")
                 .header("Accept", "application/json")
                 .get()
                 .build()
