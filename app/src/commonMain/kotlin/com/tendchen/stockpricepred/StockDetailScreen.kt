@@ -51,6 +51,8 @@ fun StockDetailScreen(
     onOpenPortfolio: () -> Unit = {},
     aiDiagnosis: AiDiagnosisResult? = null,
     geminiModelId: String = GeminiModelOption.AUTO.modelId,
+    aiDiagnosisNewsCount: Int = AI_DIAGNOSIS_MAX_NEWS_COUNT,
+    onSelectAiDiagnosisNewsCount: ((Int) -> Unit)? = null,
     hasUserGeminiApiKey: Boolean = false,
     onRequestAiDiagnosis: (TradeSignalReport?, Boolean) -> Unit = { _, _ -> },
     onOpenGeminiSettings: () -> Unit = {},
@@ -414,13 +416,14 @@ fun StockDetailScreen(
                         )
 
                         // 1.9 Gemini AI Deep Diagnosis (方案 B：結合新聞＋分析師觀點＋技術面之 AI 深度診斷)
-                        val aiNewsCount = ((newsData?.items?.size ?: 0) + (newsData?.analystArticles?.size ?: 0))
-                            .coerceAtMost(AI_DIAGNOSIS_MAX_NEWS_COUNT)
+                        val availableAiNewsCount = newsData?.items?.size ?: 0
                         DetailAiDiagnosisCard(
                             diagnosis = aiDiagnosis,
                             geminiModelId = geminiModelId,
                             hasUserApiKey = hasUserGeminiApiKey,
-                            newsCount = aiNewsCount,
+                            newsCount = availableAiNewsCount,
+                            maxNewsCount = aiDiagnosisNewsCount,
+                            onSelectMaxNewsCount = onSelectAiDiagnosisNewsCount,
                             hasHolding = !isMarketIndex && holdingPosition?.isOpen == true,
                             isExpanded = aiDiagnosisExpanded,
                             onToggleExpanded = {

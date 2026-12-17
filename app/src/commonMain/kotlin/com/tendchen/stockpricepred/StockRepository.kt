@@ -4942,6 +4942,7 @@ internal data class TwRealtimeQuote(
         holdingPosition: StockPositionSummary?,
         userApiKey: String,
         modelId: String,
+        maxNewsCount: Int = AI_DIAGNOSIS_MAX_NEWS_COUNT,
         onProgress: (modelUsed: String, statusMessage: String) -> Unit = { _, _ -> }
     ): AiDiagnosisResult {
         val cleanKey = userApiKey.trim()
@@ -4959,7 +4960,8 @@ internal data class TwRealtimeQuote(
             afterHoursData = afterHoursData,
             analystData = analystData,
             newsData = newsData,
-            holdingPosition = holdingPosition
+            holdingPosition = holdingPosition,
+            maxNewsCount = maxNewsCount
         )
 
         return try {

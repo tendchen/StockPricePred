@@ -280,6 +280,14 @@ class StockViewModel {
     )
     val geminiModel: StateFlow<String> = _geminiModel.asStateFlow()
 
+    private val _aiDiagnosisNewsCount = MutableStateFlow(
+        sanitizeAiDiagnosisNewsCount(
+            storage.getString("gemini_news_count", AI_DIAGNOSIS_MAX_NEWS_COUNT.toString())
+                .toIntOrNull() ?: AI_DIAGNOSIS_MAX_NEWS_COUNT
+        )
+    )
+    val aiDiagnosisNewsCount: StateFlow<Int> = _aiDiagnosisNewsCount.asStateFlow()
+
     private val _aiDiagnosisResult = MutableStateFlow<AiDiagnosisResult?>(null)
     val aiDiagnosisResult: StateFlow<AiDiagnosisResult?> = _aiDiagnosisResult.asStateFlow()
 
@@ -1306,17 +1314,32 @@ class StockViewModel {
         _aiDiagnosisResult.value = null
     }
 
-    fun updateGeminiSettings(apiKey: String, modelId: String) {
+    fun updateGeminiSettings(
+        apiKey: String,
+        modelId: String,
+        newsCount: Int = _aiDiagnosisNewsCount.value
+    ) {
         val cleanKey = apiKey.trim()
         val cleanModel = normalizeGeminiModelId(modelId)
+        val cleanNewsCount = sanitizeAiDiagnosisNewsCount(newsCount)
         _geminiApiKey.value = cleanKey
         _geminiModel.value = cleanModel
+        _aiDiagnosisNewsCount.value = cleanNewsCount
         storage.putString("gemini_api_key", cleanKey)
         storage.putString("gemini_model", cleanModel)
+        storage.putString("gemini_news_count", cleanNewsCount.toString())
         // Clear any stale "needsApiKeyConfig" error banner immediately when user saves a key
         val current = _aiDiagnosisResult.value
         if (current != null && current.needsApiKeyConfig && cleanKey.isNotEmpty()) {
             _aiDiagnosisResult.value = null
+        }
+    }
+
+    fun setAiDiagnosisNewsCount(newsCount: Int) {
+        val cleanNewsCount = sanitizeAiDiagnosisNewsCount(newsCount)
+        if (_aiDiagnosisNewsCount.value != cleanNewsCount) {
+            _aiDiagnosisNewsCount.value = cleanNewsCount
+            storage.putString("gemini_news_count", cleanNewsCount.toString())
         }
     }
 
@@ -1344,11 +1367,12 @@ class StockViewModel {
         if (target.isEmpty()) return
         val modelId = normalizeGeminiModelId(_geminiModel.value)
         val apiKey = _geminiApiKey.value
+        val newsLimit = sanitizeAiDiagnosisNewsCount(_aiDiagnosisNewsCount.value)
         val horizonKey = signalReport?.horizon?.code ?: "NONE"
         val holdingKey = if (holdingPosition != null && holdingPosition.isOpen) {
             "${holdingPosition.holdingShares.toLong()}_${holdingPosition.averageCost.toLong()}"
         } else "FLAT"
-        val cacheKey = "$target|$horizonKey|$modelId|${apiKey.isNotBlank()}|$holdingKey"
+        val cacheKey = "$target|$horizonKey|$modelId|${apiKey.isNotBlank()}|$holdingKey|n$newsLimit"
         val nowSec = currentEpochSeconds()
 
         if (!forceRefresh) {
@@ -1385,6 +1409,7 @@ class StockViewModel {
                 holdingPosition = holdingPosition,
                 userApiKey = apiKey,
                 modelId = modelId,
+                maxNewsCount = newsLimit,
                 onProgress = { activeModel, statusMsg ->
                     if (_selectedSymbol.value == target) {
                         _aiDiagnosisResult.update { current ->

@@ -136,6 +136,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val portfolioCostMethod by viewModel.portfolioCostMethod.collectAsState()
     val geminiApiKey by viewModel.geminiApiKey.collectAsState()
     val geminiModel by viewModel.geminiModel.collectAsState()
+    val aiDiagnosisNewsCount by viewModel.aiDiagnosisNewsCount.collectAsState()
     val aiDiagnosisResult by viewModel.aiDiagnosisResult.collectAsState()
     val availableGeminiModels by viewModel.availableGeminiModels.collectAsState()
     val isLoadingGeminiModels by viewModel.isLoadingGeminiModels.collectAsState()
@@ -204,13 +205,14 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
         GeminiConfigDialog(
             currentApiKey = geminiApiKey,
             currentModelId = geminiModel,
+            currentNewsCount = aiDiagnosisNewsCount,
             discoveredModels = availableGeminiModels,
             isDiscoveringModels = isLoadingGeminiModels,
             discoverError = geminiModelsError,
             onDiscoverModels = { key -> viewModel.discoverGeminiModels(key) },
             onDismiss = { showGeminiConfigDialog = false },
-            onSave = { key, modelId ->
-                viewModel.updateGeminiSettings(key, modelId)
+            onSave = { key, modelId, newsCount ->
+                viewModel.updateGeminiSettings(key, modelId, newsCount)
             }
         )
     }
@@ -353,6 +355,8 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 onSelectCostMethod = { viewModel.setPortfolioCostMethod(it) },
                 aiDiagnosis = aiDiagnosisResult?.takeIf { it.symbol == activeSymbol },
                 geminiModelId = geminiModel,
+                aiDiagnosisNewsCount = aiDiagnosisNewsCount,
+                onSelectAiDiagnosisNewsCount = { viewModel.setAiDiagnosisNewsCount(it) },
                 hasUserGeminiApiKey = geminiApiKey.isNotBlank(),
                 onRequestAiDiagnosis = { signalReport, forceRefresh ->
                     viewModel.requestAiDiagnosis(

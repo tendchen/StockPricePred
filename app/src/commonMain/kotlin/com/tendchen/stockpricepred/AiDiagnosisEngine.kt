@@ -16,8 +16,14 @@ import kotlinx.serialization.json.put
 import kotlin.math.roundToInt
 
 internal const val AI_DIAGNOSIS_MAX_NEWS_COUNT = 3
+internal const val AI_DIAGNOSIS_NEWS_COUNT_MIN = 0
+internal const val AI_DIAGNOSIS_NEWS_COUNT_MAX = 15
+internal val AI_DIAGNOSIS_NEWS_COUNT_OPTIONS = listOf(0, 1, 3, 5, 8, 10)
 internal const val AI_DIAGNOSIS_MAX_ANALYST_ARTICLES = 2
 internal const val GEMINI_API_KEY_SIGNUP_URL = "https://aistudio.google.com/apikey"
+
+internal fun sanitizeAiDiagnosisNewsCount(count: Int): Int =
+    count.coerceIn(AI_DIAGNOSIS_NEWS_COUNT_MIN, AI_DIAGNOSIS_NEWS_COUNT_MAX)
 
 internal fun extractGeminiApiKeyFromClipboard(raw: String): String? {
     val trimmed = raw.trim()
@@ -100,7 +106,8 @@ internal fun buildAiDiagnosisPrompt(
     afterHoursData: AfterHoursData?,
     analystData: AnalystInsightsData?,
     newsData: StockNewsData?,
-    holdingPosition: StockPositionSummary?
+    holdingPosition: StockPositionSummary?,
+    maxNewsCount: Int = AI_DIAGNOSIS_MAX_NEWS_COUNT
 ): String {
     val marketLabel = if (isTwMarket) "台股" else "美股"
     val isIndex = isMarketIndexSymbol(symbol)
@@ -297,18 +304,24 @@ internal fun buildAiDiagnosisPrompt(
         }
     }
 
-    val newsItems = newsData?.items.orEmpty().take(AI_DIAGNOSIS_MAX_NEWS_COUNT)
+    val safeNewsLimit = sanitizeAiDiagnosisNewsCount(maxNewsCount)
+    val newsItems = if (safeNewsLimit > 0) newsData?.items.orEmpty().take(safeNewsLimit) else emptyList()
     sb.appendLine()
-    sb.appendLine("【近期相關新聞（最新 ${newsItems.size} 則）】")
-    if (newsItems.isEmpty()) {
-        sb.appendLine("- 目前無抓取到最新相關新聞。")
+    if (safeNewsLimit == 0) {
+        sb.appendLine("【近期相關新聞（設定不帶入）】")
+        sb.appendLine("- 使用者設定本次分析不帶入新聞。")
     } else {
-        newsItems.forEachIndexed { idx, item ->
-            val meta = listOf(item.publishedAt, item.source).filter { it.isNotBlank() }.joinToString(" / ")
-            val shortSummary = item.summary.trim().take(80)
-            sb.appendLine("${idx + 1}. [$meta] ${item.title}")
-            if (shortSummary.isNotBlank() && shortSummary != item.title) {
-                sb.appendLine("   摘要：$shortSummary")
+        sb.appendLine("【近期相關新聞（最新 ${newsItems.size} 則）】")
+        if (newsItems.isEmpty()) {
+            sb.appendLine("- 目前無抓取到最新相關新聞。")
+        } else {
+            newsItems.forEachIndexed { idx, item ->
+                val meta = listOf(item.publishedAt, item.source).filter { it.isNotBlank() }.joinToString(" / ")
+                val shortSummary = item.summary.trim().take(80)
+                sb.appendLine("${idx + 1}. [$meta] ${item.title}")
+                if (shortSummary.isNotBlank() && shortSummary != item.title) {
+                    sb.appendLine("   摘要：$shortSummary")
+                }
             }
         }
     }

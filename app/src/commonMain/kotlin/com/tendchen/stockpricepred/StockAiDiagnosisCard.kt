@@ -3,6 +3,7 @@ package com.tendchen.stockpricepred
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +34,8 @@ internal fun DetailAiDiagnosisCard(
     geminiModelId: String,
     hasUserApiKey: Boolean,
     newsCount: Int,
+    maxNewsCount: Int = AI_DIAGNOSIS_MAX_NEWS_COUNT,
+    onSelectMaxNewsCount: ((Int) -> Unit)? = null,
     hasHolding: Boolean,
     isExpanded: Boolean,
     onToggleExpanded: () -> Unit,
@@ -41,7 +44,9 @@ internal fun DetailAiDiagnosisCard(
     modifier: Modifier = Modifier
 ) {
     val accentPurple = Color(0xFF6A1B9A)
-    val sentNewsCount = newsCount.coerceAtMost(AI_DIAGNOSIS_MAX_NEWS_COUNT)
+    val effectiveMaxNews = sanitizeAiDiagnosisNewsCount(maxNewsCount)
+    val sentNewsCount = if (effectiveMaxNews == 0) 0 else newsCount.coerceAtMost(effectiveMaxNews)
+    val newsSummaryPhrase = if (effectiveMaxNews == 0) "不帶入新聞" else "最新 $sentNewsCount 則新聞"
 
     val verdictColor = when {
         diagnosis == null || !diagnosis.hasContent -> accentPurple
@@ -138,6 +143,15 @@ internal fun DetailAiDiagnosisCard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (onSelectMaxNewsCount != null) {
+                        AiNewsCountSelectorRow(
+                            selectedCount = effectiveMaxNews,
+                            availableNewsCount = newsCount,
+                            accentColor = accentPurple,
+                            onSelectCount = onSelectMaxNewsCount
+                        )
+                    }
+
                     // Status / Action Strip
                     when {
                         diagnosis?.isLoading == true -> {
@@ -168,7 +182,7 @@ internal fun DetailAiDiagnosisCard(
                                             color = accentPurple
                                         )
                                         Text(
-                                            text = "目前模型：${activeLoadingModel ?: "自動偵測中…"} · 最新 $sentNewsCount 則新聞${if (hasHolding) "＋個人持股" else ""}",
+                                            text = "目前模型：${activeLoadingModel ?: "自動偵測中…"} · $newsSummaryPhrase${if (hasHolding) "＋個人持股" else ""}",
                                             fontSize = 11.sp,
                                             color = Color.Gray
                                         )
@@ -256,7 +270,7 @@ internal fun DetailAiDiagnosisCard(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "結合方案 A 買賣區間、K線技術面、基本面財報、籌碼／分析師共識、最新 $sentNewsCount 則新聞${if (hasHolding) "與你的持股成本" else ""}，由 Gemini 生成深度買賣策略與新聞利多空解讀。",
+                                        text = "結合方案 A 買賣區間、K線技術面、基本面財報、籌碼／分析師共識、$newsSummaryPhrase${if (hasHolding) "與你的持股成本" else ""}，由 Gemini 生成深度買賣策略與新聞利多空解讀。",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         lineHeight = 17.sp
@@ -531,17 +545,21 @@ private fun AiSectionBlock(
 internal fun GeminiConfigDialog(
     currentApiKey: String,
     currentModelId: String,
+    currentNewsCount: Int = AI_DIAGNOSIS_MAX_NEWS_COUNT,
     discoveredModels: List<String> = emptyList(),
     isDiscoveringModels: Boolean = false,
     discoverError: String? = null,
     onDiscoverModels: (apiKey: String) -> Unit = {},
     onDismiss: () -> Unit,
-    onSave: (apiKey: String, modelId: String) -> Unit
+    onSave: (apiKey: String, modelId: String, newsCount: Int) -> Unit
 ) {
     var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
     var showKeyPlain by remember { mutableStateOf(false) }
     var selectedModelId by remember(currentModelId) {
         mutableStateOf(normalizeGeminiModelId(currentModelId))
+    }
+    var selectedNewsCount by remember(currentNewsCount) {
+        mutableStateOf(sanitizeAiDiagnosisNewsCount(currentNewsCount))
     }
     var quickGuideNotice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     val uriHandler = LocalUriHandler.current
@@ -724,6 +742,29 @@ internal fun GeminiConfigDialog(
 
                 HorizontalDivider()
 
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "送出給 AI 的新聞則數（預設 $AI_DIAGNOSIS_MAX_NEWS_COUNT 則）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    AiNewsCountSelectorRow(
+                        selectedCount = selectedNewsCount,
+                        availableNewsCount = null,
+                        accentColor = accentPurple,
+                        showLabel = false,
+                        onSelectCount = { selectedNewsCount = it }
+                    )
+                    Text(
+                        text = "新聞則數愈少回應愈快且較不易逾時；設為 0 則可純做技術／基本面診斷。",
+                        fontSize = 11.sp,
+                        color = Color.Gray,
+                        lineHeight = 15.sp
+                    )
+                }
+
+                HorizontalDivider()
+
                 Text(
                     text = if (discoveredModels.isNotEmpty()) {
                         "選擇 Gemini 模型（已偵測到 ${discoveredModels.size} 個可用模型）"
@@ -775,7 +816,7 @@ internal fun GeminiConfigDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(apiKeyInput.trim(), selectedModelId)
+                    onSave(apiKeyInput.trim(), selectedModelId, selectedNewsCount)
                     onDismiss()
                 }
             ) {
@@ -832,6 +873,71 @@ private fun GeminiModelRadioRow(
                     fontSize = 11.sp,
                     color = Color.Gray
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiNewsCountSelectorRow(
+    selectedCount: Int,
+    availableNewsCount: Int?,
+    accentColor: Color,
+    showLabel: Boolean = true,
+    onSelectCount: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (showLabel) {
+            val actualHint = if (availableNewsCount != null) {
+                val willSend = if (selectedCount == 0) 0 else availableNewsCount.coerceAtMost(selectedCount)
+                "送出新聞 ($willSend)"
+            } else {
+                "送出新聞"
+            }
+            Text(
+                text = actualHint,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.Gray,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AI_DIAGNOSIS_NEWS_COUNT_OPTIONS.forEach { option ->
+                val isSelected = option == selectedCount
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (isSelected) {
+                        accentColor
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .clickable { onSelectCount(option) }
+                ) {
+                    val label = if (option == 0) "不帶" else "${option}則"
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }

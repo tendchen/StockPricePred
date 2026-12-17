@@ -358,4 +358,76 @@ class AiDiagnosisEngineTest {
         assertEquals("auto", normalizeGeminiModelId("gemini-2.5-flash"))
         assertEquals("gemini-3.6-flash", normalizeGeminiModelId("gemini-3.6-flash"))
     }
+
+    @Test
+    fun buildAiDiagnosisPrompt_respectsConfigurableNewsCountAndDefaultsToThree() {
+        val newsItems = (1..8).map { i ->
+            StockNewsItem(
+                title = "新聞標題 #$i",
+                link = "https://example.com/$i",
+                source = "財經媒體",
+                publishedAt = "2026-12-18 09:0$i",
+                summary = "新聞摘要內容 #$i"
+            )
+        }
+        val newsData = StockNewsData(symbol = "NVDA", items = newsItems, isLoading = false)
+
+        // Default = 3
+        val defaultPrompt = buildAiDiagnosisPrompt(
+            symbol = "NVDA",
+            displayName = "NVDA",
+            isTwMarket = false,
+            quote = null,
+            signalReport = null,
+            technicalData = null,
+            fundamentalData = null,
+            afterHoursData = null,
+            analystData = null,
+            newsData = newsData,
+            holdingPosition = null
+        )
+        assertTrue(defaultPrompt.contains("最新 3 則"))
+        assertTrue(defaultPrompt.contains("新聞標題 #3"))
+        assertFalse(defaultPrompt.contains("新聞標題 #4"))
+
+        // Custom = 5
+        val fivePrompt = buildAiDiagnosisPrompt(
+            symbol = "NVDA",
+            displayName = "NVDA",
+            isTwMarket = false,
+            quote = null,
+            signalReport = null,
+            technicalData = null,
+            fundamentalData = null,
+            afterHoursData = null,
+            analystData = null,
+            newsData = newsData,
+            holdingPosition = null,
+            maxNewsCount = 5
+        )
+        assertTrue(fivePrompt.contains("最新 5 則"))
+        assertTrue(fivePrompt.contains("新聞標題 #5"))
+        assertFalse(fivePrompt.contains("新聞標題 #6"))
+
+        // Custom = 0 (exclude news)
+        val zeroPrompt = buildAiDiagnosisPrompt(
+            symbol = "NVDA",
+            displayName = "NVDA",
+            isTwMarket = false,
+            quote = null,
+            signalReport = null,
+            technicalData = null,
+            fundamentalData = null,
+            afterHoursData = null,
+            analystData = null,
+            newsData = newsData,
+            holdingPosition = null,
+            maxNewsCount = 0
+        )
+        assertTrue(zeroPrompt.contains("設定不帶入"))
+        assertFalse(zeroPrompt.contains("新聞標題 #1"))
+
+        assertEquals(0, sanitizeAiDiagnosisNewsCount(-5))
+        assertEquals(AI_DIAGNOSIS_NEWS_COUNT_MAX, sanitizeAiDiagnosisNewsCount(99))
+    }
 }
