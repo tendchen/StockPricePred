@@ -45,6 +45,8 @@ fun StockDetailScreen(
     isTradingRefreshing: Boolean = false,
     onRefreshTrading: () -> Unit = {},
     holdingPosition: StockPositionSummary? = null,
+    costMethod: PortfolioCostMethod = PortfolioCostMethod.NET_BREAKEVEN,
+    onSelectCostMethod: ((PortfolioCostMethod) -> Unit)? = null,
     onAddTrade: (TradeType) -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
     aiDiagnosis: AiDiagnosisResult? = null,
@@ -380,6 +382,8 @@ fun StockDetailScreen(
                                 symbol = symbol,
                                 position = holdingPosition,
                                 isTwMarket = effectiveIsTw,
+                                costMethod = costMethod,
+                                onSelectCostMethod = onSelectCostMethod,
                                 isExpanded = holdingExpanded,
                                 onToggleExpanded = {
                                     val next = !holdingExpanded

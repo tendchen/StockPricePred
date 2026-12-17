@@ -13,6 +13,20 @@ enum class TradeType {
     SELL
 }
 
+enum class PortfolioCostMethod(val label: String, val shortLabel: String) {
+    NET_BREAKEVEN("淨投入／回本均價（攤平法）", "淨投入均價"),
+    WEIGHTED_AVERAGE("移動加權平均（券商帳面）", "加權均價")
+}
+
+data class SellTransactionOutcome(
+    val txId: String,
+    val sellQty: Double,
+    val avgCostAtSell: Double,
+    val proceeds: Double,
+    val realizedPnl: Double,
+    val realizedReturnPct: Double
+)
+
 @Serializable
 data class TradeTransaction(
     val id: String,
@@ -47,7 +61,10 @@ data class StockPositionSummary(
     val dailyPnl: Double,
     val dailyReturnPct: Double,
     val transactionCount: Int,
-    val weightPct: Double = 0.0
+    val weightPct: Double = 0.0,
+    val bookAverageCost: Double = averageCost,
+    val breakevenAverageCost: Double = averageCost,
+    val bookUnrealizedPnl: Double = unrealizedPnl
 ) {
     val isOpen: Boolean get() = holdingShares > PORTFOLIO_EPSILON
 }
@@ -67,7 +84,9 @@ data class PortfolioSummary(
     val openPositions: List<StockPositionSummary>,
     val closedPositions: List<StockPositionSummary>,
     val positionsBySymbol: Map<String, StockPositionSummary>,
-    val allQuotesLoaded: Boolean
+    val allQuotesLoaded: Boolean,
+    val costMethod: PortfolioCostMethod = PortfolioCostMethod.NET_BREAKEVEN,
+    val sellOutcomesByTxId: Map<String, SellTransactionOutcome> = emptyMap()
 ) {
     val hasAnyTransactions: Boolean get() = openPositions.isNotEmpty() || closedPositions.isNotEmpty()
 }
@@ -149,8 +168,9 @@ internal fun todayPortfolioDate(offsetDays: Int = 0): String {
 }
 
 /**
- * Calculates moving weighted average cost, unrealized/realized/cumulative P&L,
- * and exact intraday (daily) P&L for all symbols in a given market ("US" or "TW").
+ * Calculates position cost basis (supporting both Net-Cost Breakeven and Moving Weighted Average),
+ * per-sell realized P&L, unrealized/realized/cumulative P&L, and exact intraday (daily) P&L
+ * for all symbols in a given market ("US" or "TW").
  *
  * Daily P&L accounts for same-day buys & sells accurately:
  *   dailyPnl = (currentValue + todaySellProceeds) - (startOfDayShares * prevClose + todayBuyCost)
@@ -159,7 +179,8 @@ internal fun calculatePortfolioSummary(
     market: String,
     transactions: List<TradeTransaction>,
     quotes: Map<String, StockQuote?>,
-    todayDate: String
+    todayDate: String,
+    costMethod: PortfolioCostMethod = PortfolioCostMethod.NET_BREAKEVEN
 ): PortfolioSummary {
     val marketTxs = transactions.filter { it.market.equals(market, ignoreCase = true) }
     if (marketTxs.isEmpty()) {
@@ -178,12 +199,15 @@ internal fun calculatePortfolioSummary(
             openPositions = emptyList(),
             closedPositions = emptyList(),
             positionsBySymbol = emptyMap(),
-            allQuotesLoaded = true
+            allQuotesLoaded = true,
+            costMethod = costMethod,
+            sellOutcomesByTxId = emptyMap()
         )
     }
 
     val groupedBySymbol = marketTxs.groupBy { normalizePortfolioSymbol(it.symbol, market) }
     val rawPositions = mutableListOf<StockPositionSummary>()
+    val sellOutcomesByTxId = mutableMapOf<String, SellTransactionOutcome>()
     var totalDailyBase = 0.0
     var allQuotesLoaded = true
 
@@ -198,7 +222,9 @@ internal fun calculatePortfolioSummary(
         )
 
         var holdingShares = 0.0
-        var costBasis = 0.0
+        var bookCostBasis = 0.0
+        var cycleNetCost = 0.0
+        var cycleBoughtCost = 0.0
         var realizedPnl = 0.0
         var totalBoughtCost = 0.0
         var totalSoldProceeds = 0.0
@@ -220,7 +246,9 @@ internal fun calculatePortfolioSummary(
                 TradeType.BUY -> {
                     val txCost = qty * price + fee
                     holdingShares += qty
-                    costBasis += txCost
+                    bookCostBasis += txCost
+                    cycleNetCost += txCost
+                    cycleBoughtCost += txCost
                     totalBoughtCost += txCost
                     if (isBeforeToday) {
                         startOfDayShares += qty
@@ -232,16 +260,33 @@ internal fun calculatePortfolioSummary(
                 TradeType.SELL -> {
                     val sellQty = minOf(qty, holdingShares)
                     if (sellQty > PORTFOLIO_EPSILON) {
-                        val avgBeforeSell = if (holdingShares > PORTFOLIO_EPSILON) costBasis / holdingShares else 0.0
+                        val avgBeforeSell = if (holdingShares > PORTFOLIO_EPSILON) bookCostBasis / holdingShares else 0.0
                         val costRemoved = avgBeforeSell * sellQty
                         val proceeds = sellQty * price - fee
-                        realizedPnl += (proceeds - costRemoved)
+                        val txRealizedPnl = proceeds - costRemoved
+                        val txRealizedReturnPct = if (costRemoved > PORTFOLIO_EPSILON) {
+                            (txRealizedPnl / costRemoved) * 100.0
+                        } else {
+                            0.0
+                        }
+                        sellOutcomesByTxId[tx.id] = SellTransactionOutcome(
+                            txId = tx.id,
+                            sellQty = sellQty,
+                            avgCostAtSell = avgBeforeSell,
+                            proceeds = proceeds,
+                            realizedPnl = txRealizedPnl,
+                            realizedReturnPct = txRealizedReturnPct
+                        )
+                        realizedPnl += txRealizedPnl
                         holdingShares -= sellQty
                         if (holdingShares <= PORTFOLIO_EPSILON) {
                             holdingShares = 0.0
-                            costBasis = 0.0
+                            bookCostBasis = 0.0
+                            cycleNetCost = 0.0
+                            cycleBoughtCost = 0.0
                         } else {
-                            costBasis = (costBasis - costRemoved).coerceAtLeast(0.0)
+                            bookCostBasis = (bookCostBasis - costRemoved).coerceAtLeast(0.0)
+                            cycleNetCost -= proceeds
                         }
                         totalSoldProceeds += proceeds
                         if (isBeforeToday) {
@@ -254,14 +299,29 @@ internal fun calculatePortfolioSummary(
             }
         }
 
-        val averageCost = if (holdingShares > PORTFOLIO_EPSILON) costBasis / holdingShares else 0.0
+        val isOpen = holdingShares > PORTFOLIO_EPSILON
+        val bookAverageCost = if (isOpen) bookCostBasis / holdingShares else 0.0
+        val breakevenAverageCost = if (isOpen) cycleNetCost / holdingShares else 0.0
+        val averageCost = when (costMethod) {
+            PortfolioCostMethod.NET_BREAKEVEN -> breakevenAverageCost
+            PortfolioCostMethod.WEIGHTED_AVERAGE -> bookAverageCost
+        }
+        val investedCost = if (isOpen) {
+            when (costMethod) {
+                PortfolioCostMethod.NET_BREAKEVEN -> cycleNetCost
+                PortfolioCostMethod.WEIGHTED_AVERAGE -> bookCostBasis
+            }
+        } else {
+            0.0
+        }
+
         val quote = quotes[symbol]
         val hasLiveQuote = quote != null && quote.currentPrice > 0.0
-        if (holdingShares > PORTFOLIO_EPSILON && !hasLiveQuote) {
+        if (isOpen && !hasLiveQuote) {
             allQuotesLoaded = false
         }
 
-        val currentPrice = if (hasLiveQuote) quote.currentPrice else averageCost
+        val currentPrice = if (hasLiveQuote) quote.currentPrice else bookAverageCost
         val prevClose = when {
             hasLiveQuote && quote.previousClose > 0f -> quote.previousClose.toDouble()
             hasLiveQuote -> (quote.currentPrice - quote.change).takeIf { it > 0.0 } ?: quote.currentPrice
@@ -269,9 +329,22 @@ internal fun calculatePortfolioSummary(
         }
 
         val marketValue = holdingShares * currentPrice
-        val unrealizedPnl = if (holdingShares > PORTFOLIO_EPSILON) marketValue - costBasis else 0.0
-        val unrealizedReturnPct = if (costBasis > PORTFOLIO_EPSILON) (unrealizedPnl / costBasis) * 100.0 else 0.0
-        val cumulativePnl = unrealizedPnl + realizedPnl
+        val bookUnrealizedPnl = if (isOpen) marketValue - bookCostBasis else 0.0
+        val unrealizedPnl = if (isOpen) {
+            when (costMethod) {
+                PortfolioCostMethod.NET_BREAKEVEN -> marketValue - cycleNetCost
+                PortfolioCostMethod.WEIGHTED_AVERAGE -> bookUnrealizedPnl
+            }
+        } else {
+            0.0
+        }
+        val unrealizedReturnPct = if (isOpen) {
+            val denom = if (investedCost > PORTFOLIO_EPSILON) investedCost else cycleBoughtCost
+            if (denom > PORTFOLIO_EPSILON) (unrealizedPnl / denom) * 100.0 else 0.0
+        } else {
+            0.0
+        }
+        val cumulativePnl = bookUnrealizedPnl + realizedPnl
         val cumulativeReturnPct = if (totalBoughtCost > PORTFOLIO_EPSILON) (cumulativePnl / totalBoughtCost) * 100.0 else 0.0
 
         val dailyBase = startOfDayShares * prevClose + todayBuyCost
@@ -292,7 +365,7 @@ internal fun calculatePortfolioSummary(
                 market = market,
                 holdingShares = holdingShares,
                 averageCost = averageCost,
-                investedCost = costBasis,
+                investedCost = investedCost,
                 totalBoughtCost = totalBoughtCost,
                 totalSoldProceeds = totalSoldProceeds,
                 currentPrice = currentPrice,
@@ -306,7 +379,10 @@ internal fun calculatePortfolioSummary(
                 cumulativeReturnPct = cumulativeReturnPct,
                 dailyPnl = dailyPnl,
                 dailyReturnPct = dailyReturnPct,
-                transactionCount = ordered.size
+                transactionCount = ordered.size,
+                bookAverageCost = bookAverageCost,
+                breakevenAverageCost = breakevenAverageCost,
+                bookUnrealizedPnl = bookUnrealizedPnl
             )
         )
     }
@@ -330,14 +406,20 @@ internal fun calculatePortfolioSummary(
 
     val totalInvestedCost = openPositions.sumOf { it.investedCost }
     val totalCumulativeBoughtCost = positionsWithWeights.sumOf { it.totalBoughtCost }
+    val totalBookUnrealizedPnl = openPositions.sumOf { it.bookUnrealizedPnl }
     val totalUnrealizedPnl = openPositions.sumOf { it.unrealizedPnl }
-    val totalUnrealizedReturnPct = if (totalInvestedCost > PORTFOLIO_EPSILON) {
-        (totalUnrealizedPnl / totalInvestedCost) * 100.0
+    val totalUnrealizedDenom = if (totalInvestedCost > PORTFOLIO_EPSILON) {
+        totalInvestedCost
+    } else {
+        openPositions.sumOf { it.totalBoughtCost }
+    }
+    val totalUnrealizedReturnPct = if (totalUnrealizedDenom > PORTFOLIO_EPSILON) {
+        (totalUnrealizedPnl / totalUnrealizedDenom) * 100.0
     } else {
         0.0
     }
     val totalRealizedPnl = positionsWithWeights.sumOf { it.realizedPnl }
-    val totalCumulativePnl = totalUnrealizedPnl + totalRealizedPnl
+    val totalCumulativePnl = totalBookUnrealizedPnl + totalRealizedPnl
     val totalCumulativeReturnPct = if (totalCumulativeBoughtCost > PORTFOLIO_EPSILON) {
         (totalCumulativePnl / totalCumulativeBoughtCost) * 100.0
     } else {
@@ -365,7 +447,9 @@ internal fun calculatePortfolioSummary(
         openPositions = openPositions,
         closedPositions = closedPositions,
         positionsBySymbol = positionsWithWeights.associateBy { it.symbol },
-        allQuotesLoaded = allQuotesLoaded
+        allQuotesLoaded = allQuotesLoaded,
+        costMethod = costMethod,
+        sellOutcomesByTxId = sellOutcomesByTxId
     )
 }
 
@@ -417,6 +501,18 @@ internal fun formatPortfolioUnitPrice(price: Double, isTwMarket: Boolean): Strin
     if (!price.isFinite() || price <= 0.0) return "--"
     val prefix = if (isTwMarket) "" else "$"
     return "$prefix${formatWithCommas(price, 2)}"
+}
+
+internal fun formatPortfolioCostPrice(cost: Double, isTwMarket: Boolean): String {
+    if (!cost.isFinite()) return "--"
+    val prefix = if (isTwMarket) "" else "$"
+    val scaled = (abs(cost) * 100.0).roundToLong()
+    if (scaled == 0L) return "${prefix}0.00"
+    return if (cost < 0.0) {
+        "-${prefix}${formatWithCommas(abs(cost), 2)}"
+    } else {
+        "$prefix${formatWithCommas(cost, 2)}"
+    }
 }
 
 internal fun formatPortfolioShares(shares: Double): String {

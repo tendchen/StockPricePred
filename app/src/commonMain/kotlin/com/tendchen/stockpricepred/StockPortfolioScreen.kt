@@ -264,7 +264,12 @@ internal fun PortfolioOverviewCard(
     val cumColor = portfolioPnlColor(summary.totalCumulativePnl, isTwMarket)
     val dayColor = portfolioPnlColor(summary.totalDailyPnl, isTwMarket)
     val unrealColor = portfolioPnlColor(summary.totalUnrealizedPnl, isTwMarket)
+    val realizedColor = portfolioPnlColor(summary.totalRealizedPnl, isTwMarket)
     val hasRealized = abs(summary.totalRealizedPnl) >= (if (isTwMarket) 0.5 else 0.005)
+    val isNetCost = summary.costMethod == PortfolioCostMethod.NET_BREAKEVEN
+    val totalSoldProceeds = remember(summary) {
+        summary.positionsBySymbol.values.sumOf { it.totalSoldProceeds }
+    }
 
     Card(
         modifier = Modifier
@@ -293,6 +298,18 @@ internal fun PortfolioOverviewCard(
                             fontSize = 12.sp,
                             color = Color.Gray
                         )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        ) {
+                            Text(
+                                text = summary.costMethod.shortLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
                         if (!summary.allQuotesLoaded) {
                             Text(
                                 text = "報價更新中…",
@@ -326,13 +343,13 @@ internal fun PortfolioOverviewCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-            // 2x2 Key Metrics Grid
+            // Row 1: Invested Cost + Daily P&L
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 PortfolioMetricCell(
-                    label = "投資總金額（持倉成本）",
+                    label = if (isNetCost) "投資淨金額（攤平成本）" else "投資總金額（帳面成本）",
                     primaryValue = formatPortfolioCurrency(summary.totalInvestedCost, isTwMarket),
                     secondaryValue = if (abs(summary.totalCumulativeBoughtCost - summary.totalInvestedCost) >= 1.0) {
                         "累積買入 ${formatPortfolioCurrency(summary.totalCumulativeBoughtCost, isTwMarket)}"
@@ -352,27 +369,56 @@ internal fun PortfolioOverviewCard(
                 )
             }
 
+            // Row 2: Cumulative P&L + Holding Unrealized P&L
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 PortfolioMetricCell(
-                    label = "累積獲利／虧損",
+                    label = "累積總損益（含已實現）",
                     primaryValue = formatPortfolioCurrency(summary.totalCumulativePnl, isTwMarket, signed = true),
-                    secondaryValue = if (hasRealized) {
-                        "未實現 ${formatPortfolioCurrency(summary.totalUnrealizedPnl, isTwMarket, signed = true)}｜已實現 ${formatPortfolioCurrency(summary.totalRealizedPnl, isTwMarket, signed = true)}"
-                    } else {
-                        "全數為未實現持倉損益"
-                    },
+                    secondaryValue = "總報酬 ${formatPortfolioSignedPercent(summary.totalCumulativeReturnPct)}",
                     valueColor = cumColor,
+                    secondaryColor = cumColor,
                     modifier = Modifier.weight(1f)
                 )
                 PortfolioMetricCell(
-                    label = "持倉未實現報酬",
+                    label = if (isNetCost) "持倉損益（淨投入基準）" else "持倉未實現損益",
                     primaryValue = formatPortfolioCurrency(summary.totalUnrealizedPnl, isTwMarket, signed = true),
                     secondaryValue = formatPortfolioSignedPercent(summary.totalUnrealizedReturnPct),
                     valueColor = unrealColor,
                     secondaryColor = unrealColor,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Row 3: Dedicated Prominent Realized P&L Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PortfolioMetricCell(
+                    label = "已實現損益（賣出累計結算）",
+                    primaryValue = if (hasRealized) {
+                        formatPortfolioCurrency(summary.totalRealizedPnl, isTwMarket, signed = true)
+                    } else {
+                        formatPortfolioCurrency(0.0, isTwMarket)
+                    },
+                    secondaryValue = when {
+                        !hasRealized -> "尚無賣出已實現紀錄"
+                        isNetCost && summary.openPositions.any { it.totalSoldProceeds > PORTFOLIO_EPSILON } ->
+                            "部分賣出差額已攤入現有均價"
+                        else -> "已依賣出當下均價結算"
+                    },
+                    valueColor = if (hasRealized) realizedColor else Color.Gray,
+                    secondaryColor = Color.Gray,
+                    modifier = Modifier.weight(1f)
+                )
+                PortfolioMetricCell(
+                    label = "賣出總回收／已清倉",
+                    primaryValue = formatPortfolioCurrency(totalSoldProceeds, isTwMarket),
+                    secondaryValue = "持有 ${summary.openPositions.size} 檔｜已清倉 ${summary.closedPositions.size} 檔",
+                    valueColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -502,6 +548,13 @@ internal fun StockItemHoldingStrip(
 ) {
     val cumColor = portfolioPnlColor(position.cumulativePnl, isTwMarket)
     val dayColor = portfolioPnlColor(position.dailyPnl, isTwMarket)
+    val realizedColor = portfolioPnlColor(position.realizedPnl, isTwMarket)
+    val hasRealized = abs(position.realizedPnl) >= (if (isTwMarket) 0.5 else 0.005)
+    val costText = if (position.averageCost <= PORTFOLIO_EPSILON) {
+        "零成本 (${formatPortfolioCostPrice(position.averageCost, isTwMarket)})"
+    } else {
+        formatPortfolioCostPrice(position.averageCost, isTwMarket)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -517,13 +570,15 @@ internal fun StockItemHoldingStrip(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "持股 ${formatPortfolioShares(position.holdingShares)} 股｜均價 ${formatPortfolioUnitPrice(position.averageCost, isTwMarket)}",
+                text = "持股 ${formatPortfolioShares(position.holdingShares)} 股｜均價 $costText",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = "現值 ${formatPortfolioCurrency(position.marketValue, isTwMarket)}",
                 fontSize = 11.sp,
@@ -553,6 +608,15 @@ internal fun StockItemHoldingStrip(
                 maxLines = 1
             )
         }
+        if (hasRealized) {
+            Text(
+                text = "已實現 ${formatPortfolioCurrency(position.realizedPnl, isTwMarket, signed = true)}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = realizedColor,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -561,6 +625,8 @@ internal fun DetailTradingHoldingCard(
     symbol: String,
     position: StockPositionSummary?,
     isTwMarket: Boolean,
+    costMethod: PortfolioCostMethod = PortfolioCostMethod.NET_BREAKEVEN,
+    onSelectCostMethod: ((PortfolioCostMethod) -> Unit)? = null,
     isExpanded: Boolean = true,
     onToggleExpanded: () -> Unit = {},
     onAddTrade: (TradeType) -> Unit,
@@ -570,7 +636,9 @@ internal fun DetailTradingHoldingCard(
     val cumColor = if (hasRecord) portfolioPnlColor(position.cumulativePnl, isTwMarket) else Color.Gray
     val dayColor = if (hasRecord) portfolioPnlColor(position.dailyPnl, isTwMarket) else Color.Gray
     val unrealColor = if (hasRecord) portfolioPnlColor(position.unrealizedPnl, isTwMarket) else Color.Gray
+    val realizedColor = if (hasRecord) portfolioPnlColor(position.realizedPnl, isTwMarket) else Color.Gray
     val hasRealized = hasRecord && abs(position.realizedPnl) >= (if (isTwMarket) 0.5 else 0.005)
+    val isNetCost = costMethod == PortfolioCostMethod.NET_BREAKEVEN
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -671,9 +739,33 @@ internal fun DetailTradingHoldingCard(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (onSelectCostMethod != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
+                                    modifier = Modifier.clickable {
+                                        val next = if (costMethod == PortfolioCostMethod.NET_BREAKEVEN) {
+                                            PortfolioCostMethod.WEIGHTED_AVERAGE
+                                        } else {
+                                            PortfolioCostMethod.NET_BREAKEVEN
+                                        }
+                                        onSelectCostMethod(next)
+                                    }
+                                ) {
+                                    Text(
+                                        text = "${costMethod.shortLabel} ⇄",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(1.dp))
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
@@ -718,14 +810,33 @@ internal fun DetailTradingHoldingCard(
                             }
                         }
 
+                        val hasAltCostDiff = position.isOpen &&
+                            abs(position.breakevenAverageCost - position.bookAverageCost) >= 0.005
+                        val avgPrimary = when {
+                            !position.isOpen -> "--"
+                            position.averageCost <= PORTFOLIO_EPSILON -> "零成本 (${formatPortfolioCostPrice(position.averageCost, isTwMarket)})"
+                            else -> formatPortfolioCostPrice(position.averageCost, isTwMarket)
+                        }
+                        val avgSecondary = buildString {
+                            append(if (isNetCost) "淨投入 " else "成本 ")
+                            append(formatPortfolioCurrency(position.investedCost, isTwMarket))
+                            if (hasAltCostDiff) {
+                                if (isNetCost) {
+                                    append("｜帳面 ${formatPortfolioCostPrice(position.bookAverageCost, isTwMarket)}")
+                                } else {
+                                    append("｜回本 ${formatPortfolioCostPrice(position.breakevenAverageCost, isTwMarket)}")
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             PortfolioMetricCell(
-                                label = "平均成本 / 投入",
-                                primaryValue = if (position.isOpen) formatPortfolioUnitPrice(position.averageCost, isTwMarket) else "--",
-                                secondaryValue = "成本 ${formatPortfolioCurrency(position.investedCost, isTwMarket)}",
+                                label = if (isNetCost) "淨投入均價 / 成本" else "加權均價 / 成本",
+                                primaryValue = avgPrimary,
+                                secondaryValue = avgSecondary,
                                 valueColor = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
@@ -743,16 +854,11 @@ internal fun DetailTradingHoldingCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             PortfolioMetricCell(
-                                label = "累積獲利／報酬率",
+                                label = "累積總損益（含已實現）",
                                 primaryValue = formatPortfolioCurrency(position.cumulativePnl, isTwMarket, signed = true),
-                                secondaryValue = buildString {
-                                    append(formatPortfolioSignedPercent(position.cumulativeReturnPct))
-                                    if (hasRealized) {
-                                        append("｜已實現 ${formatPortfolioCurrency(position.realizedPnl, isTwMarket, signed = true)}")
-                                    }
-                                },
+                                secondaryValue = "總報酬 ${formatPortfolioSignedPercent(position.cumulativeReturnPct)}",
                                 valueColor = cumColor,
-                                secondaryColor = if (hasRealized) Color.Gray else unrealColor,
+                                secondaryColor = cumColor,
                                 modifier = Modifier.weight(1f)
                             )
                             PortfolioMetricCell(
@@ -761,6 +867,38 @@ internal fun DetailTradingHoldingCard(
                                 secondaryValue = formatPortfolioSignedPercent(position.dailyReturnPct),
                                 valueColor = dayColor,
                                 secondaryColor = dayColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PortfolioMetricCell(
+                                label = if (isNetCost) "持倉損益（淨投入）" else "持倉未實現損益",
+                                primaryValue = if (position.isOpen) {
+                                    formatPortfolioCurrency(position.unrealizedPnl, isTwMarket, signed = true)
+                                } else "--",
+                                secondaryValue = if (position.isOpen) {
+                                    formatPortfolioSignedPercent(position.unrealizedReturnPct)
+                                } else "已清倉",
+                                valueColor = if (position.isOpen) unrealColor else Color.Gray,
+                                secondaryColor = if (position.isOpen) unrealColor else Color.Gray,
+                                modifier = Modifier.weight(1f)
+                            )
+                            PortfolioMetricCell(
+                                label = "已實現損益",
+                                primaryValue = if (hasRealized) {
+                                    formatPortfolioCurrency(position.realizedPnl, isTwMarket, signed = true)
+                                } else formatPortfolioCurrency(0.0, isTwMarket),
+                                secondaryValue = when {
+                                    !hasRealized -> "尚無賣出紀錄"
+                                    isNetCost && position.isOpen -> "已攤入目前均價"
+                                    else -> "賣出累計結算"
+                                },
+                                valueColor = if (hasRealized) realizedColor else Color.Gray,
+                                secondaryColor = Color.Gray,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -780,6 +918,8 @@ internal fun StockPortfolioScreen(
     watchlistSymbols: List<String>,
     quotes: Map<String, StockQuote?>,
     isRefreshing: Boolean,
+    costMethod: PortfolioCostMethod = PortfolioCostMethod.NET_BREAKEVEN,
+    onSelectCostMethod: (PortfolioCostMethod) -> Unit = {},
     getDisplayName: (String) -> String,
     onRefresh: () -> Unit,
     onOpenStockDetail: (String) -> Unit,
@@ -980,6 +1120,13 @@ internal fun StockPortfolioScreen(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            item(key = "__cost_method_selector__") {
+                                CostMethodSelectorCard(
+                                    selectedMethod = costMethod,
+                                    onSelectMethod = onSelectCostMethod
+                                )
+                            }
+
                             item(key = "__portfolio_overview__") {
                                 if (summary.hasAnyTransactions) {
                                     PortfolioOverviewCard(
@@ -1015,6 +1162,7 @@ internal fun StockPortfolioScreen(
                                         displayName = getDisplayName(pos.symbol),
                                         companyName = quotes[pos.symbol]?.companyName,
                                         isTwMarket = isTwMarket,
+                                        costMethod = costMethod,
                                         onClick = { onOpenStockDetail(pos.symbol) },
                                         onQuickTrade = { type ->
                                             editingTransaction = null
@@ -1055,6 +1203,13 @@ internal fun StockPortfolioScreen(
                     }
 
                     PortfolioTab.TRANSACTIONS -> {
+                        val filteredSellOutcomes = remember(filteredTransactions, summary.sellOutcomesByTxId) {
+                            filteredTransactions.mapNotNull { summary.sellOutcomesByTxId[it.id] }
+                        }
+                        val filteredRealizedPnl = remember(filteredSellOutcomes) {
+                            filteredSellOutcomes.sumOf { it.realizedPnl }
+                        }
+
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(16.dp),
@@ -1090,6 +1245,46 @@ internal fun StockPortfolioScreen(
                                 }
                             }
 
+                            if (filteredSellOutcomes.isNotEmpty()) {
+                                item(key = "__tx_realized_summary__") {
+                                    val rColor = portfolioPnlColor(filteredRealizedPnl, isTwMarket)
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                        )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column {
+                                                Text(
+                                                    text = if (filterSymbol == null) "賣出累計已實現損益" else "${getDisplayName(filterSymbol!!)} 已實現損益",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = "共 ${filteredSellOutcomes.size} 筆賣出交易（依賣出當下加權均價結算）",
+                                                    fontSize = 10.sp,
+                                                    color = Color.Gray
+                                                )
+                                            }
+                                            Text(
+                                                text = formatPortfolioCurrency(filteredRealizedPnl, isTwMarket, signed = true),
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = rColor
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             if (filteredTransactions.isEmpty()) {
                                 item(key = "__tx_empty__") {
                                     EmptyPortfolioCard(
@@ -1108,6 +1303,7 @@ internal fun StockPortfolioScreen(
                                         tx = tx,
                                         displayName = getDisplayName(tx.symbol),
                                         isTwMarket = isTwMarket,
+                                        sellOutcome = summary.sellOutcomesByTxId[tx.id],
                                         onEdit = {
                                             editingTransaction = tx
                                             dialogInitialSymbol = tx.symbol
@@ -1122,6 +1318,69 @@ internal fun StockPortfolioScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CostMethodSelectorCard(
+    selectedMethod: PortfolioCostMethod,
+    onSelectMethod: (PortfolioCostMethod) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "成本計算方式",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PortfolioCostMethod.entries.forEach { method ->
+                        val selected = method == selectedMethod
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.clickable { onSelectMethod(method) }
+                        ) {
+                            Text(
+                                text = method.shortLabel,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = if (selectedMethod == PortfolioCostMethod.NET_BREAKEVEN) {
+                    "攤平／回本法：(買進總額 − 賣出回收) ÷ 剩餘股數，反映整體回本價；清倉後重算"
+                } else {
+                    "移動加權平均：券商帳面均價，部分賣出不變動剩餘均價，已實現損益獨立計算"
+                },
+                fontSize = 10.sp,
+                color = Color.Gray
+            )
         }
     }
 }
@@ -1149,7 +1408,7 @@ private fun EmptyPortfolioCard(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "新增你的買進或賣出紀錄，系統會自動以移動加權平均法計算投資總金額、平均成本、個股現值、累積損益與當日獲利／虧損。",
+                text = "新增你的買進或賣出紀錄，系統會自動計算淨投入均價（可切換移動加權平均）、個股現值、已實現／未實現損益與當日獲利／虧損。",
                 fontSize = 12.sp,
                 color = Color.Gray
             )
@@ -1169,13 +1428,22 @@ private fun HoldingPositionCard(
     displayName: String,
     companyName: String?,
     isTwMarket: Boolean,
+    costMethod: PortfolioCostMethod = PortfolioCostMethod.NET_BREAKEVEN,
     onClick: () -> Unit,
     onQuickTrade: (TradeType) -> Unit
 ) {
     val cumColor = portfolioPnlColor(position.cumulativePnl, isTwMarket)
     val dayColor = portfolioPnlColor(position.dailyPnl, isTwMarket)
     val unrealColor = portfolioPnlColor(position.unrealizedPnl, isTwMarket)
+    val realizedColor = portfolioPnlColor(position.realizedPnl, isTwMarket)
     val hasRealized = abs(position.realizedPnl) >= (if (isTwMarket) 0.5 else 0.005)
+    val isNetCost = costMethod == PortfolioCostMethod.NET_BREAKEVEN
+    val hasAltCostDiff = abs(position.breakevenAverageCost - position.bookAverageCost) >= 0.005
+    val costText = if (position.averageCost <= PORTFOLIO_EPSILON) {
+        "零成本 (${formatPortfolioCostPrice(position.averageCost, isTwMarket)})"
+    } else {
+        formatPortfolioCostPrice(position.averageCost, isTwMarket)
+    }
 
     Card(
         onClick = onClick,
@@ -1240,10 +1508,22 @@ private fun HoldingPositionCard(
                         color = if (position.hasLiveQuote) MaterialTheme.colorScheme.onSurface else Color.Gray
                     )
                     Text(
-                        text = "均價 ${formatPortfolioUnitPrice(position.averageCost, isTwMarket)}",
+                        text = "${if (isNetCost) "均價" else "帳面均價"} $costText",
                         fontSize = 11.sp,
-                        color = Color.Gray
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (hasAltCostDiff) {
+                        Text(
+                            text = if (isNetCost) {
+                                "帳面均價 ${formatPortfolioCostPrice(position.bookAverageCost, isTwMarket)}"
+                            } else {
+                                "回本均價 ${formatPortfolioCostPrice(position.breakevenAverageCost, isTwMarket)}"
+                            },
+                            fontSize = 10.sp,
+                            color = Color.Gray
+                        )
+                    }
                 }
             }
 
@@ -1255,7 +1535,7 @@ private fun HoldingPositionCard(
                 PortfolioMetricCell(
                     label = "個股總價值",
                     primaryValue = formatPortfolioCurrency(position.marketValue, isTwMarket),
-                    secondaryValue = "投入成本 ${formatPortfolioCurrency(position.investedCost, isTwMarket)}",
+                    secondaryValue = "${if (isNetCost) "淨投入成本" else "帳面成本"} ${formatPortfolioCurrency(position.investedCost, isTwMarket)}",
                     valueColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
@@ -1274,25 +1554,51 @@ private fun HoldingPositionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 PortfolioMetricCell(
-                    label = "個股累積獲利／虧損",
-                    primaryValue = formatPortfolioCurrency(position.cumulativePnl, isTwMarket, signed = true),
-                    secondaryValue = if (hasRealized) {
-                        "未實現 ${formatPortfolioCurrency(position.unrealizedPnl, isTwMarket, signed = true)}｜已實現 ${formatPortfolioCurrency(position.realizedPnl, isTwMarket, signed = true)}"
-                    } else {
-                        "累積報酬 ${formatPortfolioSignedPercent(position.cumulativeReturnPct)}"
-                    },
-                    valueColor = cumColor,
-                    secondaryColor = if (hasRealized) Color.Gray else cumColor,
-                    modifier = Modifier.weight(1f)
-                )
-                PortfolioMetricCell(
-                    label = "個股持倉報酬率",
-                    primaryValue = formatPortfolioSignedPercent(position.unrealizedReturnPct),
-                    secondaryValue = "未實現 ${formatPortfolioCurrency(position.unrealizedPnl, isTwMarket, signed = true)}",
+                    label = if (isNetCost) "持倉損益（淨投入基準）" else "個股持倉未實現",
+                    primaryValue = formatPortfolioCurrency(position.unrealizedPnl, isTwMarket, signed = true),
+                    secondaryValue = formatPortfolioSignedPercent(position.unrealizedReturnPct),
                     valueColor = unrealColor,
                     secondaryColor = unrealColor,
                     modifier = Modifier.weight(1f)
                 )
+                PortfolioMetricCell(
+                    label = "已實現損益",
+                    primaryValue = if (hasRealized) {
+                        formatPortfolioCurrency(position.realizedPnl, isTwMarket, signed = true)
+                    } else formatPortfolioCurrency(0.0, isTwMarket),
+                    secondaryValue = when {
+                        !hasRealized -> "尚無賣出紀錄"
+                        isNetCost -> "已攤入目前均價"
+                        else -> "賣出累計結算"
+                    },
+                    valueColor = if (hasRealized) realizedColor else Color.Gray,
+                    secondaryColor = Color.Gray,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (hasRealized) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "個股累積總損益（含已實現）",
+                        fontSize = 11.sp,
+                        color = Color.Gray
+                    )
+                    Text(
+                        text = "${formatPortfolioCurrency(position.cumulativePnl, isTwMarket, signed = true)} (${formatPortfolioSignedPercent(position.cumulativeReturnPct)})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = cumColor
+                    )
+                }
             }
 
             // Quick Buy / Sell actions
@@ -1384,6 +1690,7 @@ private fun TradeTransactionRowCard(
     tx: TradeTransaction,
     displayName: String,
     isTwMarket: Boolean,
+    sellOutcome: SellTransactionOutcome? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1451,6 +1758,17 @@ private fun TradeTransactionRowCard(
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (!isBuy && sellOutcome != null) {
+                    val outcomeColor = portfolioPnlColor(sellOutcome.realizedPnl, isTwMarket)
+                    Text(
+                        text = "已實現 ${formatPortfolioCurrency(sellOutcome.realizedPnl, isTwMarket, signed = true)} (${formatPortfolioSignedPercent(sellOutcome.realizedReturnPct)})｜賣出均價 ${formatPortfolioCostPrice(sellOutcome.avgCostAtSell, isTwMarket)}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = outcomeColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (tx.fee > 0.0 || tx.note.isNotBlank()) {
                     val extras = buildList {
                         if (tx.fee > 0.0) add("手續費/稅 ${formatPortfolioCurrency(tx.fee, isTwMarket)}")

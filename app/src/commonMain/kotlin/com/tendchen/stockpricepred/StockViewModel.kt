@@ -262,6 +262,14 @@ class StockViewModel {
     )
     val portfolioCardMode: StateFlow<TaiexDisplayMode> = _portfolioCardMode.asStateFlow()
 
+    private val _portfolioCostMethod = MutableStateFlow(
+        when (storage.getString("portfolio_cost_method", PortfolioCostMethod.NET_BREAKEVEN.name)) {
+            PortfolioCostMethod.WEIGHTED_AVERAGE.name -> PortfolioCostMethod.WEIGHTED_AVERAGE
+            else -> PortfolioCostMethod.NET_BREAKEVEN
+        }
+    )
+    val portfolioCostMethod: StateFlow<PortfolioCostMethod> = _portfolioCostMethod.asStateFlow()
+
     private val _geminiApiKey = MutableStateFlow(storage.getString("gemini_api_key", ""))
     val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
 
@@ -935,6 +943,13 @@ class StockViewModel {
         if (_portfolioCardMode.value != mode) {
             _portfolioCardMode.value = mode
             storage.putString("portfolio_card_mode", mode.code.toString())
+        }
+    }
+
+    fun setPortfolioCostMethod(method: PortfolioCostMethod) {
+        if (_portfolioCostMethod.value != method) {
+            _portfolioCostMethod.value = method
+            storage.putString("portfolio_cost_method", method.name)
         }
     }
 

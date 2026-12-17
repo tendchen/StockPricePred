@@ -44,7 +44,8 @@ class PortfolioEngineTest {
             market = "US",
             transactions = txs,
             quotes = mapOf("NVDA" to fakeQuote(price = 130.0, prevClose = 125.0)),
-            todayDate = "2026-12-15"
+            todayDate = "2026-12-15",
+            costMethod = PortfolioCostMethod.WEIGHTED_AVERAGE
         )
 
         val pos = summary.positionsBySymbol["NVDA"]
@@ -176,5 +177,98 @@ class PortfolioEngineTest {
         val decoded = deserializeTradeTransactions(encoded)
         assertEquals(original, decoded)
         assertTrue(deserializeTradeTransactions("invalid-json").isEmpty())
+    }
+
+    @Test
+    fun netBreakevenCost_nvdaPartialSell_computes160Point165AndMatchesCumulativePnl() {
+        val txs = listOf(
+            TradeTransaction("b1", "US", "NVDA", TradeType.BUY, "2026-10-01", 173.0, 23.0, createdAtEpochSec = 1),
+            TradeTransaction("b2", "US", "NVDA", TradeType.BUY, "2026-11-01", 126.8, 36.0, createdAtEpochSec = 2),
+            TradeTransaction("s1", "US", "NVDA", TradeType.SELL, "2026-12-01", 135.0, 36.0, createdAtEpochSec = 3)
+        )
+        val quotes = mapOf("NVDA" to fakeQuote(price = 155.0, prevClose = 150.0))
+
+        // Default mode is NET_BREAKEVEN
+        val netSummary = calculatePortfolioSummary(
+            market = "US",
+            transactions = txs,
+            quotes = quotes,
+            todayDate = "2026-12-18"
+        )
+        val waSummary = calculatePortfolioSummary(
+            market = "US",
+            transactions = txs,
+            quotes = quotes,
+            todayDate = "2026-12-18",
+            costMethod = PortfolioCostMethod.WEIGHTED_AVERAGE
+        )
+
+        val netPos = netSummary.positionsBySymbol["NVDA"]!!
+        val waPos = waSummary.positionsBySymbol["NVDA"]!!
+
+        assertEquals(PortfolioCostMethod.NET_BREAKEVEN, netSummary.costMethod)
+        assertEquals(23.0, netPos.holdingShares, 1e-6)
+        // (23*173 + 36*126.8 - 36*135) / 23 = 3683.8 / 23 = 160.165217...
+        assertEquals(3683.8 / 23.0, netPos.averageCost, 1e-4)
+        assertEquals(3683.8, netPos.investedCost, 1e-4)
+        assertEquals(8543.8 / 59.0, netPos.bookAverageCost, 1e-4)
+        assertEquals(8543.8 / 59.0, waPos.averageCost, 1e-4)
+
+        // Realized PnL from selling 36 @ 135 against book avg 144.810169...
+        val expectedRealized = (135.0 - 8543.8 / 59.0) * 36.0
+        assertEquals(expectedRealized, netPos.realizedPnl, 1e-4)
+        assertEquals(expectedRealized, waPos.realizedPnl, 1e-4)
+        assertEquals(expectedRealized, netSummary.totalRealizedPnl, 1e-4)
+
+        val sellOutcome = netSummary.sellOutcomesByTxId["s1"]
+        assertNotNull(sellOutcome)
+        assertEquals(expectedRealized, sellOutcome!!.realizedPnl, 1e-4)
+        assertEquals(8543.8 / 59.0, sellOutcome.avgCostAtSell, 1e-4)
+
+        // Cumulative PnL MUST be identical across both modes (zero double counting!): 23*155 - 3683.8 = -118.80
+        assertEquals(-118.8, netPos.unrealizedPnl, 1e-4)
+        assertEquals(-118.8, netPos.cumulativePnl, 1e-4)
+        assertEquals(-118.8, waPos.cumulativePnl, 1e-4)
+        assertEquals(-118.8, netSummary.totalCumulativePnl, 1e-4)
+        assertEquals(-118.8, waSummary.totalCumulativePnl, 1e-4)
+    }
+
+    @Test
+    fun netBreakevenCost_resetsAfterFullExitAndHandlesZeroCostHoldings() {
+        val txs = listOf(
+            // Cycle 1 (fully closed): Buy 10 @ 100, Sell 10 @ 150 -> realized +500
+            TradeTransaction("c1b", "US", "AAPL", TradeType.BUY, "2026-01-01", 100.0, 10.0, createdAtEpochSec = 1),
+            TradeTransaction("c1s", "US", "AAPL", TradeType.SELL, "2026-02-01", 150.0, 10.0, createdAtEpochSec = 2),
+            // Cycle 2 (fresh open position): Buy 10 @ 200 -> cycle resets to 200, NOT 150!
+            TradeTransaction("c2b", "US", "AAPL", TradeType.BUY, "2026-03-01", 200.0, 10.0, createdAtEpochSec = 3),
+            // Zero-cost / house-money holding: Buy 10 @ 100 (1000), Sell 6 @ 200 (1200) -> 4 shares, netCost = -200, avg = -50
+            TradeTransaction("z1", "US", "MSFT", TradeType.BUY, "2026-01-01", 100.0, 10.0, createdAtEpochSec = 4),
+            TradeTransaction("z2", "US", "MSFT", TradeType.SELL, "2026-02-01", 200.0, 6.0, createdAtEpochSec = 5)
+        )
+        val summary = calculatePortfolioSummary(
+            market = "US",
+            transactions = txs,
+            quotes = mapOf(
+                "AAPL" to fakeQuote(price = 210.0, prevClose = 205.0),
+                "MSFT" to fakeQuote(price = 220.0, prevClose = 215.0)
+            ),
+            todayDate = "2026-12-18",
+            costMethod = PortfolioCostMethod.NET_BREAKEVEN
+        )
+
+        val aapl = summary.positionsBySymbol["AAPL"]!!
+        assertEquals(200.0, aapl.averageCost, 1e-6)
+        assertEquals(500.0, aapl.realizedPnl, 1e-6)
+        assertEquals(100.0, aapl.unrealizedPnl, 1e-6)
+        assertEquals(600.0, aapl.cumulativePnl, 1e-6)
+
+        val msft = summary.positionsBySymbol["MSFT"]!!
+        assertEquals(4.0, msft.holdingShares, 1e-6)
+        assertEquals(-50.0, msft.averageCost, 1e-6)
+        assertEquals(-200.0, msft.investedCost, 1e-6)
+        assertEquals(1080.0, msft.unrealizedPnl, 1e-6) // 4*220 - (-200) = 1080
+        assertEquals(1080.0, msft.cumulativePnl, 1e-6) // bookUnrealized(480) + realized(600) = 1080
+        assertTrue(msft.unrealizedReturnPct > 0.0)
+        assertEquals("-$50.00", formatPortfolioCostPrice(msft.averageCost, isTwMarket = false))
     }
 }

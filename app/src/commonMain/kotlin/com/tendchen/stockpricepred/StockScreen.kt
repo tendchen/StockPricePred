@@ -133,6 +133,7 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val isTradingRefreshing by viewModel.isTradingRefreshing.collectAsState()
     val tradeTransactions by viewModel.tradeTransactions.collectAsState()
     val portfolioCardMode by viewModel.portfolioCardMode.collectAsState()
+    val portfolioCostMethod by viewModel.portfolioCostMethod.collectAsState()
     val geminiApiKey by viewModel.geminiApiKey.collectAsState()
     val geminiModel by viewModel.geminiModel.collectAsState()
     val aiDiagnosisResult by viewModel.aiDiagnosisResult.collectAsState()
@@ -140,12 +141,13 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     val isLoadingGeminiModels by viewModel.isLoadingGeminiModels.collectAsState()
     val geminiModelsError by viewModel.geminiModelsError.collectAsState()
 
-    val portfolioSummary = remember(market, tradeTransactions, uiState) {
+    val portfolioSummary = remember(market, tradeTransactions, uiState, portfolioCostMethod) {
         calculatePortfolioSummary(
             market = market,
             transactions = tradeTransactions,
             quotes = uiState,
-            todayDate = todayPortfolioDate()
+            todayDate = todayPortfolioDate(),
+            costMethod = portfolioCostMethod
         )
     }
 
@@ -347,6 +349,8 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 isTradingRefreshing = isTradingRefreshing,
                 onRefreshTrading = { viewModel.refreshTradingDetail() },
                 holdingPosition = if (activeIsMarketIndex) null else portfolioSummary.positionsBySymbol[activeSymbol],
+                costMethod = portfolioCostMethod,
+                onSelectCostMethod = { viewModel.setPortfolioCostMethod(it) },
                 aiDiagnosis = aiDiagnosisResult?.takeIf { it.symbol == activeSymbol },
                 geminiModelId = geminiModel,
                 hasUserGeminiApiKey = geminiApiKey.isNotBlank(),
@@ -390,6 +394,8 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 watchlistSymbols = symbols,
                 quotes = uiState,
                 isRefreshing = isRefreshing,
+                costMethod = portfolioCostMethod,
+                onSelectCostMethod = { viewModel.setPortfolioCostMethod(it) },
                 getDisplayName = { viewModel.getDisplayName(it, 12) },
                 onRefresh = { viewModel.refreshNow() },
                 onOpenStockDetail = { sym -> viewModel.openStockDetail(sym) },
