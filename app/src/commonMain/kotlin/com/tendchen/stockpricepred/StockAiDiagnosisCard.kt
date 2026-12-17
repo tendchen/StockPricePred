@@ -1,12 +1,14 @@
 package com.tendchen.stockpricepred
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -18,12 +20,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -886,59 +893,188 @@ private fun AiNewsCountSelectorRow(
     showLabel: Boolean = true,
     onSelectCount: (Int) -> Unit
 ) {
+    val safeSelected = sanitizeAiDiagnosisNewsCount(selectedCount)
+    var textValue by remember { mutableStateOf(safeSelected.toString()) }
+    var isFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(safeSelected, isFocused) {
+        if (!isFocused) {
+            textValue = safeSelected.toString()
+        } else if (textValue.isNotEmpty() && textValue.toIntOrNull() != safeSelected) {
+            textValue = safeSelected.toString()
+        }
+    }
+
+    val canDecrement = safeSelected > AI_DIAGNOSIS_NEWS_COUNT_MIN
+    val canIncrement = safeSelected < AI_DIAGNOSIS_NEWS_COUNT_MAX
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = if (showLabel) Arrangement.SpaceBetween else Arrangement.spacedBy(10.dp)
     ) {
         if (showLabel) {
-            val actualHint = if (availableNewsCount != null) {
-                val willSend = if (selectedCount == 0) 0 else availableNewsCount.coerceAtMost(selectedCount)
-                "送出新聞 ($willSend)"
-            } else {
-                "送出新聞"
+            val hintText = when {
+                safeSelected == 0 -> "不帶入新聞"
+                availableNewsCount != null -> "實送 ${availableNewsCount.coerceAtMost(safeSelected)} 則"
+                else -> "0~$AI_DIAGNOSIS_NEWS_COUNT_MAX 則"
             }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = "送出新聞則數",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = onSurfaceColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "($hintText)",
+                    fontSize = 10.5.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Decrement (-) button
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = if (canDecrement) {
+                    accentColor.copy(alpha = 0.14f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                },
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable(enabled = canDecrement) {
+                        val next = sanitizeAiDiagnosisNewsCount(safeSelected - 1)
+                        textValue = next.toString()
+                        onSelectCount(next)
+                    }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "−",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (canDecrement) accentColor else Color.Gray
+                    )
+                }
+            }
+
+            // Direct numeric input field
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isFocused) accentColor else MaterialTheme.colorScheme.outlineVariant
+                ),
+                modifier = Modifier
+                    .width(48.dp)
+                    .height(30.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    BasicTextField(
+                        value = textValue,
+                        onValueChange = { raw ->
+                            val digits = raw.filter { it.isDigit() }.take(2)
+                            textValue = digits
+                            val parsed = digits.toIntOrNull()
+                            if (parsed != null) {
+                                val clamped = sanitizeAiDiagnosisNewsCount(parsed)
+                                if (clamped != parsed) {
+                                    textValue = clamped.toString()
+                                }
+                                onSelectCount(clamped)
+                            }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = TextStyle(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = onSurfaceColor,
+                            textAlign = TextAlign.Center
+                        ),
+                        cursorBrush = SolidColor(accentColor),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .onFocusChanged { state ->
+                                isFocused = state.isFocused
+                                if (!state.isFocused) {
+                                    val parsed = textValue.toIntOrNull()
+                                    val finalVal = sanitizeAiDiagnosisNewsCount(parsed ?: safeSelected)
+                                    textValue = finalVal.toString()
+                                    if (finalVal != safeSelected) {
+                                        onSelectCount(finalVal)
+                                    }
+                                }
+                            }
+                    )
+                }
+            }
+
+            // Increment (+) button
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = if (canIncrement) {
+                    accentColor.copy(alpha = 0.14f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                },
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable(enabled = canIncrement) {
+                        val next = sanitizeAiDiagnosisNewsCount(safeSelected + 1)
+                        textValue = next.toString()
+                        onSelectCount(next)
+                    }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "+",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (canIncrement) accentColor else Color.Gray
+                    )
+                }
+            }
+
             Text(
-                text = actualHint,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
+                text = "則",
+                fontSize = 12.sp,
                 color = Color.Gray,
                 maxLines = 1,
                 softWrap = false
             )
         }
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AI_DIAGNOSIS_NEWS_COUNT_OPTIONS.forEach { option ->
-                val isSelected = option == selectedCount
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = if (isSelected) {
-                        accentColor
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                    },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .clickable { onSelectCount(option) }
-                ) {
-                    val label = if (option == 0) "不帶" else "${option}則"
-                    Text(
-                        text = label,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
+
+        if (!showLabel) {
+            Text(
+                text = "(0~$AI_DIAGNOSIS_NEWS_COUNT_MAX)",
+                fontSize = 11.sp,
+                color = Color.Gray,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

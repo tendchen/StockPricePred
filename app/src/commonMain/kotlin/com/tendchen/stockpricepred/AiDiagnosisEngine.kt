@@ -17,8 +17,7 @@ import kotlin.math.roundToInt
 
 internal const val AI_DIAGNOSIS_MAX_NEWS_COUNT = 3
 internal const val AI_DIAGNOSIS_NEWS_COUNT_MIN = 0
-internal const val AI_DIAGNOSIS_NEWS_COUNT_MAX = 15
-internal val AI_DIAGNOSIS_NEWS_COUNT_OPTIONS = listOf(0, 1, 3, 5, 8, 10)
+internal const val AI_DIAGNOSIS_NEWS_COUNT_MAX = 30
 internal const val AI_DIAGNOSIS_MAX_ANALYST_ARTICLES = 2
 internal const val GEMINI_API_KEY_SIGNUP_URL = "https://aistudio.google.com/apikey"
 
