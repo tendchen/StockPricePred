@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,7 +24,7 @@ enum class TradingAnalysisTab(val title: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StockTradingAnalysisDetailScreen(
+internal fun StockTradingAnalysisDetailScreen(
     symbol: String,
     displayName: String,
     quote: StockQuote?,
@@ -37,6 +38,20 @@ fun StockTradingAnalysisDetailScreen(
     onSelectSignalHorizon: (TradeSignalHorizon) -> Unit,
     dayTradeReport: DayTradeReport?,
     isDayTradeLoading: Boolean,
+    detail: StockDetail? = null,
+    referencePrice: Double? = null,
+    monthlyAvgVolume: Long? = null,
+    srSummary: SupportResistanceSummary? = null,
+    nearestSupport: NearestSrLevel? = null,
+    nearestResistance: NearestSrLevel? = null,
+    intradaySrMode: IntradaySrDisplayMode = IntradaySrDisplayMode.NEAR,
+    onSelectIntradaySrMode: (IntradaySrDisplayMode) -> Unit = {},
+    usIntradayMode: UsIntradaySessionMode = UsIntradaySessionMode.ALL,
+    onSelectUsIntradayMode: (UsIntradaySessionMode) -> Unit = {},
+    recentTradesLimit: Int = 10,
+    onSelectRecentTradesLimit: (Int) -> Unit = {},
+    isTradingRefreshing: Boolean = false,
+    onRefreshTrading: () -> Unit = {},
     aiDiagnosis: AiDiagnosisResult?,
     geminiModelId: String,
     hasUserGeminiApiKey: Boolean,
@@ -172,51 +187,83 @@ fun StockTradingAnalysisDetailScreen(
                 }
             }
 
-            val activeScrollState = when (effectiveTab) {
-                TradingAnalysisTab.TRADE_SIGNAL -> signalScrollState
-                TradingAnalysisTab.DAY_TRADE -> dayTradeScrollState
-                TradingAnalysisTab.AI_DIAGNOSIS -> aiScrollState
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(activeScrollState)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                when (effectiveTab) {
-                    TradingAnalysisTab.TRADE_SIGNAL -> {
-                        TradeSignalDetailTabContent(
-                            report = tradeSignalReport,
-                            isLoading = isTradeSignalLoading,
-                            isTwMarket = isTwMarket,
-                            horizon = signalHorizon,
-                            onSelectHorizon = onSelectSignalHorizon
-                        )
-                    }
-
-                    TradingAnalysisTab.DAY_TRADE -> {
+            if (effectiveTab == TradingAnalysisTab.DAY_TRADE) {
+                PullToRefreshBox(
+                    isRefreshing = isTradingRefreshing,
+                    onRefresh = onRefreshTrading,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(dayTradeScrollState)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
                         DayTradeDetailTabContent(
+                            symbol = symbol,
+                            quote = quote,
+                            detail = detail,
+                            referencePrice = referencePrice,
+                            monthlyAvgVolume = monthlyAvgVolume,
+                            srSummary = srSummary,
+                            nearestSupport = nearestSupport,
+                            nearestResistance = nearestResistance,
+                            intradaySrMode = intradaySrMode,
+                            onSelectIntradaySrMode = onSelectIntradaySrMode,
+                            usIntradayMode = usIntradayMode,
+                            onSelectUsIntradayMode = onSelectUsIntradayMode,
+                            recentTradesLimit = recentTradesLimit,
+                            onSelectRecentTradesLimit = onSelectRecentTradesLimit,
                             report = dayTradeReport,
                             isLoading = isDayTradeLoading,
                             isTwMarket = isTwMarket
                         )
                     }
+                }
+            } else {
+                val activeScrollState = when (effectiveTab) {
+                    TradingAnalysisTab.TRADE_SIGNAL -> signalScrollState
+                    TradingAnalysisTab.AI_DIAGNOSIS -> aiScrollState
+                    TradingAnalysisTab.DAY_TRADE -> dayTradeScrollState
+                }
 
-                    TradingAnalysisTab.AI_DIAGNOSIS -> {
-                        AiDiagnosisDetailTabContent(
-                            diagnosis = aiDiagnosis,
-                            geminiModelId = geminiModelId,
-                            hasUserApiKey = hasUserGeminiApiKey,
-                            newsCount = availableAiNewsCount,
-                            maxNewsCount = aiDiagnosisNewsCount,
-                            onSelectMaxNewsCount = onSelectAiDiagnosisNewsCount,
-                            hasHolding = hasHolding,
-                            onRunDiagnosis = onRunAiDiagnosis,
-                            onOpenGeminiSettings = onOpenGeminiSettings
-                        )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(activeScrollState)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    when (effectiveTab) {
+                        TradingAnalysisTab.TRADE_SIGNAL -> {
+                            TradeSignalDetailTabContent(
+                                report = tradeSignalReport,
+                                isLoading = isTradeSignalLoading,
+                                isTwMarket = isTwMarket,
+                                horizon = signalHorizon,
+                                onSelectHorizon = onSelectSignalHorizon
+                            )
+                        }
+
+                        TradingAnalysisTab.AI_DIAGNOSIS -> {
+                            AiDiagnosisDetailTabContent(
+                                diagnosis = aiDiagnosis,
+                                geminiModelId = geminiModelId,
+                                hasUserApiKey = hasUserGeminiApiKey,
+                                newsCount = availableAiNewsCount,
+                                maxNewsCount = aiDiagnosisNewsCount,
+                                onSelectMaxNewsCount = onSelectAiDiagnosisNewsCount,
+                                hasHolding = hasHolding,
+                                onRunDiagnosis = onRunAiDiagnosis,
+                                onOpenGeminiSettings = onOpenGeminiSettings
+                            )
+                        }
+
+                        TradingAnalysisTab.DAY_TRADE -> Unit
                     }
                 }
             }

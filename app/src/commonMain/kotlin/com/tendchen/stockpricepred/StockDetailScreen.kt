@@ -234,6 +234,29 @@ fun StockDetailScreen(
             },
             dayTradeReport = dayTradeReport,
             isDayTradeLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
+            detail = detail,
+            referencePrice = referencePrice,
+            monthlyAvgVolume = monthlyAvgVolume,
+            srSummary = tradingSrSummary,
+            nearestSupport = nearestSupportLevel,
+            nearestResistance = nearestResistanceLevel,
+            intradaySrMode = intradaySrMode,
+            onSelectIntradaySrMode = { mode ->
+                intradaySrMode = mode
+                settingsStorage.putString("trading_intraday_sr_mode", mode.code)
+            },
+            usIntradayMode = usIntradayMode,
+            onSelectUsIntradayMode = { mode ->
+                usIntradayMode = mode
+                settingsStorage.putString("trading_us_intraday_mode", mode.code)
+            },
+            recentTradesLimit = recentTradesLimit,
+            onSelectRecentTradesLimit = { limit ->
+                recentTradesLimit = limit
+                settingsStorage.putString("trading_recent_trades_limit", limit.toString())
+            },
+            isTradingRefreshing = isTradingRefreshing,
+            onRefreshTrading = onRefreshTrading,
             aiDiagnosis = aiDiagnosis,
             geminiModelId = geminiModelId,
             hasUserGeminiApiKey = hasUserGeminiApiKey,
@@ -1055,7 +1078,7 @@ private fun SummaryMetricCell(
     }
 }
 
-private fun formatPercent2Decimals(percent: Double): String {
+internal fun formatPercent2Decimals(percent: Double): String {
     val scaled = (percent * 100.0).roundToLong()
     val whole = scaled / 100
     val frac = abs(scaled % 100)
@@ -1063,7 +1086,7 @@ private fun formatPercent2Decimals(percent: Double): String {
     return "$whole.$fracStr%"
 }
 
-private fun formatCompactShares(shares: Long): String {
+internal fun formatCompactShares(shares: Long): String {
     return when {
         shares >= 1_000_000L -> {
             val scaled = ((shares / 1_000_000.0) * 100.0).roundToLong()
@@ -1132,7 +1155,7 @@ internal fun CollapsibleSectionHeader(
 }
 
 @Composable
-private fun TwOrderBookCard(
+internal fun TwOrderBookCard(
     orderBook: TwOrderBook?,
     referencePrice: Double?,
     isLoading: Boolean,
@@ -1351,7 +1374,7 @@ private fun TwOrderBookCard(
 }
 
 @Composable
-private fun TwPriceVolumeCard(
+internal fun TwPriceVolumeCard(
     symbol: String,
     priceVolumes: List<PriceVolumeLevel>,
     currentPrice: Double?,
@@ -1589,13 +1612,13 @@ private fun TwPriceVolumeCard(
     }
 }
 
-private fun formatPercentText(percent: Double): String {
+internal fun formatPercentText(percent: Double): String {
     val tenths = (percent.coerceAtLeast(0.0) * 10.0).roundToLong()
     return "${tenths / 10}.${tenths % 10}%"
 }
 
 @Composable
-private fun RecentTradesCard(
+internal fun RecentTradesCard(
     trades: List<TradeTick>,
     referencePrice: Double?,
     isTwMarket: Boolean,
@@ -1793,7 +1816,7 @@ internal fun trendColor(isPositive: Boolean, isTwMarket: Boolean): Color {
 }
 
 @Composable
-private fun priceColorAgainstRef(price: Double?, referencePrice: Double?, isTwMarket: Boolean): Color {
+internal fun priceColorAgainstRef(price: Double?, referencePrice: Double?, isTwMarket: Boolean): Color {
     if (price == null || referencePrice == null || referencePrice <= 0.0) {
         return MaterialTheme.colorScheme.onSurface
     }
