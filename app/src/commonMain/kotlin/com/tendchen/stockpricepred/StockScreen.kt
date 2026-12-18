@@ -668,6 +668,21 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                 contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                item(key = if (isTwMarket) "__tw_portfolio_section__" else "__us_portfolio_section__") {
+                    HomePortfolioSection(
+                        summary = portfolioSummary,
+                        isTwMarket = isTwMarket,
+                        mode = portfolioCardMode,
+                        onSelectMode = { viewModel.setPortfolioCardMode(it) },
+                        onOpenPortfolio = { showPortfolioScreen = true },
+                        onAddTrade = {
+                            quickTradeSymbol = symbols.firstOrNull().orEmpty()
+                            quickTradeType = TradeType.BUY
+                            showQuickTradeDialog = true
+                        }
+                    )
+                }
+
                 item(key = if (isTwMarket) "__tw_indices_section__" else "__us_indices_section__") {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -795,21 +810,6 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
                             }
                         }
                     }
-                }
-
-                item(key = if (isTwMarket) "__tw_portfolio_section__" else "__us_portfolio_section__") {
-                    HomePortfolioSection(
-                        summary = portfolioSummary,
-                        isTwMarket = isTwMarket,
-                        mode = portfolioCardMode,
-                        onSelectMode = { viewModel.setPortfolioCardMode(it) },
-                        onOpenPortfolio = { showPortfolioScreen = true },
-                        onAddTrade = {
-                            quickTradeSymbol = symbols.firstOrNull().orEmpty()
-                            quickTradeType = TradeType.BUY
-                            showQuickTradeDialog = true
-                        }
-                    )
                 }
 
                 if (dragDropState.displaySymbols.isNotEmpty()) {

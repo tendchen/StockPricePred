@@ -359,26 +359,7 @@ fun StockDetailScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // 1. Price Summary Card (精簡 / 詳細，詳細模式含月平均量、最近支撐／壓力價位與短中長標註)
-                        if (quote != null && quote.currentPrice >= 0.0) {
-                            PriceSummaryCard(
-                                quote = quote,
-                                detail = detail,
-                                referencePrice = referencePrice,
-                                monthlyAvgVolume = monthlyAvgVolume,
-                                nearestSupport = nearestSupportLevel,
-                                nearestResistance = nearestResistanceLevel,
-                                isTwMarket = effectiveIsTw,
-                                isMarketIndex = isMarketIndex,
-                                isDetailed = showDetailedSummary,
-                                onSetDetailed = { detailed ->
-                                    showDetailedSummary = detailed
-                                    settingsStorage.putString("trading_summary_detailed", detailed.toString())
-                                }
-                            )
-                        }
-
-                        // 1.5 User Holding Summary (stocks only)
+                        // 1. User Holding Summary (stocks only, placed at top and scrolls with content)
                         if (!isMarketIndex) {
                             DetailTradingHoldingCard(
                                 symbol = symbol,
@@ -397,47 +378,26 @@ fun StockDetailScreen(
                             )
                         }
 
-                        // 1.8 Buy/Sell Zone & Risk-Reward Signal Engine (方案 A：免 Key 多因子買賣點＋道氏／波浪推斷)
-                        DetailTradeSignalCard(
-                            report = tradeSignalReport,
-                            isLoading = technicalData?.isLoading == true && tradeSignalReport == null,
-                            isTwMarket = effectiveIsTw,
-                            horizon = signalHorizon,
-                            onSelectHorizon = { nextHorizon ->
-                                signalHorizon = nextHorizon
-                                settingsStorage.putString("trading_signal_horizon", nextHorizon.code)
-                            },
-                            isExpanded = signalExpanded,
-                            onToggleExpanded = {
-                                val next = !signalExpanded
-                                signalExpanded = next
-                                settingsStorage.putString("trading_signal_expanded", next.toString())
-                            }
-                        )
+                        // 2. Price Summary Card (精簡含內外盤／詳細含月平均量與最近支撐壓力)
+                        if (quote != null && quote.currentPrice >= 0.0) {
+                            PriceSummaryCard(
+                                quote = quote,
+                                detail = detail,
+                                referencePrice = referencePrice,
+                                monthlyAvgVolume = monthlyAvgVolume,
+                                nearestSupport = nearestSupportLevel,
+                                nearestResistance = nearestResistanceLevel,
+                                isTwMarket = effectiveIsTw,
+                                isMarketIndex = isMarketIndex,
+                                isDetailed = showDetailedSummary,
+                                onSetDetailed = { detailed ->
+                                    showDetailedSummary = detailed
+                                    settingsStorage.putString("trading_summary_detailed", detailed.toString())
+                                }
+                            )
+                        }
 
-                        // 1.9 Gemini AI Deep Diagnosis (方案 B：結合新聞＋分析師觀點＋技術面之 AI 深度診斷)
-                        val availableAiNewsCount = newsData?.items?.size ?: 0
-                        DetailAiDiagnosisCard(
-                            diagnosis = aiDiagnosis,
-                            geminiModelId = geminiModelId,
-                            hasUserApiKey = hasUserGeminiApiKey,
-                            newsCount = availableAiNewsCount,
-                            maxNewsCount = aiDiagnosisNewsCount,
-                            onSelectMaxNewsCount = onSelectAiDiagnosisNewsCount,
-                            hasHolding = !isMarketIndex && holdingPosition?.isOpen == true,
-                            isExpanded = aiDiagnosisExpanded,
-                            onToggleExpanded = {
-                                val next = !aiDiagnosisExpanded
-                                aiDiagnosisExpanded = next
-                                settingsStorage.putString("trading_ai_diagnosis_expanded", next.toString())
-                            },
-                            onRunDiagnosis = { forceRefresh ->
-                                onRequestAiDiagnosis(tradeSignalReport, forceRefresh)
-                            },
-                            onOpenGeminiSettings = onOpenGeminiSettings
-                        )
-
-                        // 2. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價，含平盤線、支撐壓力與美股盤前後/夜盤)
+                        // 3. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價)
                         val effectiveExtLabel = detail?.extendedSessionLabel ?: quote?.afterHoursLabel
                         val effectiveExtPrice = detail?.extendedPrice ?: quote?.afterHoursPrice
                         val effectiveExtChange = detail?.extendedChange ?: quote?.afterHoursChange
@@ -508,7 +468,67 @@ fun StockDetailScreen(
                                 onSelectTwBoard = onSelectTwSectorBoard
                             )
                         } else {
-                            // 2.5 Day-Trading / Short-Term Intraday Radar (當沖／短線雷達：VWAP/ORB/RVOL/ATR/POC/Pivot/損益兩平與日內RR)
+                            // 4. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
+                            if (effectiveIsTw) {
+                                TwOrderBookCard(
+                                    orderBook = detail?.orderBook,
+                                    referencePrice = referencePrice,
+                                    isLoading = detail?.isLoading == true,
+                                    isExpanded = orderBookExpanded,
+                                    onToggleExpanded = { orderBookExpanded = !orderBookExpanded }
+                                )
+                            }
+
+                            // 5. Recent Trades (前五筆 / 前十筆成交明細)
+                            RecentTradesCard(
+                                trades = detail?.recentTrades.orEmpty(),
+                                referencePrice = referencePrice,
+                                isTwMarket = effectiveIsTw,
+                                isLoading = detail?.isLoading == true,
+                                errorMessage = detail?.errorMessage,
+                                isExpanded = recentTradesExpanded,
+                                onToggleExpanded = { recentTradesExpanded = !recentTradesExpanded },
+                                tradeLimit = recentTradesLimit,
+                                onSelectTradeLimit = { limit ->
+                                    recentTradesLimit = limit
+                                    settingsStorage.putString("trading_recent_trades_limit", limit.toString())
+                                }
+                            )
+
+                            // 6. TW Intraday Price-Volume Distribution (分價量表) - Only for TW Market
+                            if (effectiveIsTw) {
+                                TwPriceVolumeCard(
+                                    symbol = symbol,
+                                    priceVolumes = detail?.priceVolumes.orEmpty(),
+                                    currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
+                                    referencePrice = referencePrice,
+                                    isLoading = detail?.isLoading == true,
+                                    isExpanded = priceVolumeExpanded,
+                                    onToggleExpanded = { priceVolumeExpanded = !priceVolumeExpanded }
+                                )
+                            }
+                        }
+
+                        // 7. Buy/Sell Zone & Risk-Reward Signal Engine (買賣點與風報比)
+                        DetailTradeSignalCard(
+                            report = tradeSignalReport,
+                            isLoading = technicalData?.isLoading == true && tradeSignalReport == null,
+                            isTwMarket = effectiveIsTw,
+                            horizon = signalHorizon,
+                            onSelectHorizon = { nextHorizon ->
+                                signalHorizon = nextHorizon
+                                settingsStorage.putString("trading_signal_horizon", nextHorizon.code)
+                            },
+                            isExpanded = signalExpanded,
+                            onToggleExpanded = {
+                                val next = !signalExpanded
+                                signalExpanded = next
+                                settingsStorage.putString("trading_signal_expanded", next.toString())
+                            }
+                        )
+
+                        // 8. Day-Trading / Short-Term Intraday Radar (當沖／短線雷達) - stocks only
+                        if (!isMarketIndex) {
                             DetailDayTradeCard(
                                 report = dayTradeReport,
                                 isLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
@@ -525,48 +545,32 @@ fun StockDetailScreen(
                                     settingsStorage.putString("trading_day_trade_detailed", detailed.toString())
                                 }
                             )
+                        }
 
-                            // 3. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
-                            if (effectiveIsTw) {
-                                TwOrderBookCard(
-                                    orderBook = detail?.orderBook,
-                                    referencePrice = referencePrice,
-                                    isLoading = detail?.isLoading == true,
-                                    isExpanded = orderBookExpanded,
-                                    onToggleExpanded = { orderBookExpanded = !orderBookExpanded }
-                                )
-                            }
+                        // 9. Gemini AI Deep Diagnosis (Gemini AI 深度診斷)
+                        val availableAiNewsCount = newsData?.items?.size ?: 0
+                        DetailAiDiagnosisCard(
+                            diagnosis = aiDiagnosis,
+                            geminiModelId = geminiModelId,
+                            hasUserApiKey = hasUserGeminiApiKey,
+                            newsCount = availableAiNewsCount,
+                            maxNewsCount = aiDiagnosisNewsCount,
+                            onSelectMaxNewsCount = onSelectAiDiagnosisNewsCount,
+                            hasHolding = !isMarketIndex && holdingPosition?.isOpen == true,
+                            isExpanded = aiDiagnosisExpanded,
+                            onToggleExpanded = {
+                                val next = !aiDiagnosisExpanded
+                                aiDiagnosisExpanded = next
+                                settingsStorage.putString("trading_ai_diagnosis_expanded", next.toString())
+                            },
+                            onRunDiagnosis = { forceRefresh ->
+                                onRequestAiDiagnosis(tradeSignalReport, forceRefresh)
+                            },
+                            onOpenGeminiSettings = onOpenGeminiSettings
+                        )
 
-                            // 4. Recent Trades (前五筆 / 前十筆成交明細) - Placed right below 5-level order book
-                            RecentTradesCard(
-                                trades = detail?.recentTrades.orEmpty(),
-                                referencePrice = referencePrice,
-                                isTwMarket = effectiveIsTw,
-                                isLoading = detail?.isLoading == true,
-                                errorMessage = detail?.errorMessage,
-                                isExpanded = recentTradesExpanded,
-                                onToggleExpanded = { recentTradesExpanded = !recentTradesExpanded },
-                                tradeLimit = recentTradesLimit,
-                                onSelectTradeLimit = { limit ->
-                                    recentTradesLimit = limit
-                                    settingsStorage.putString("trading_recent_trades_limit", limit.toString())
-                                }
-                            )
-
-                            // 5. TW Intraday Price-Volume Distribution (分價量表) - Only for TW Market
-                            if (effectiveIsTw) {
-                                TwPriceVolumeCard(
-                                    symbol = symbol,
-                                    priceVolumes = detail?.priceVolumes.orEmpty(),
-                                    currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
-                                    referencePrice = referencePrice,
-                                    isLoading = detail?.isLoading == true,
-                                    isExpanded = priceVolumeExpanded,
-                                    onToggleExpanded = { priceVolumeExpanded = !priceVolumeExpanded }
-                                )
-                            }
-
-                            // 6. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
+                        if (!isMarketIndex) {
+                            // 10. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
                             if (effectiveIsTw) {
                                 TwAfterHoursCard(
                                     afterHoursData = afterHoursData,
@@ -775,6 +779,87 @@ private fun PriceSummaryCard(
                 }
             }
 
+            // Compact Section: 內盤量 / 外盤量 & 比例條 (台股個股或具內外盤量資料時直接顯示於精簡模式)
+            if ((!isMarketIndex && isTwMarket) || detail?.innerVolume != null || detail?.outerVolume != null) {
+                val innerVol = detail?.innerVolume
+                val outerVol = detail?.outerVolume
+                val innerPct = detail?.innerPercent
+                val outerPct = detail?.outerPercent
+                val innerColor = Color(0xFF2E7D32)
+                val outerColor = Color(0xFFE53935)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val innerPctSuffix = innerPct?.let { " (${formatPercentText(it)})" }.orEmpty()
+                        val outerPctSuffix = outerPct?.let { " (${formatPercentText(it)})" }.orEmpty()
+                        Text(
+                            text = if (innerVol != null) {
+                                "內盤 ${formatWithCommas(innerVol)}張$innerPctSuffix"
+                            } else {
+                                "內盤量: -"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (innerVol != null) innerColor else Color.Gray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = if (outerVol != null) {
+                                "外盤 ${formatWithCommas(outerVol)}張$outerPctSuffix"
+                            } else {
+                                "外盤量: -"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (outerVol != null) outerColor else Color.Gray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    val inRatio = when {
+                        innerPct != null && outerPct != null && (innerPct + outerPct) > 0.0 ->
+                            (innerPct / (innerPct + outerPct)).toFloat().coerceIn(0.02f, 0.98f)
+                        innerVol != null && outerVol != null && (innerVol + outerVol) > 0L ->
+                            (innerVol.toFloat() / (innerVol + outerVol).toFloat()).coerceIn(0.02f, 0.98f)
+                        else -> null
+                    }
+                    if (inRatio != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(inRatio)
+                                    .fillMaxHeight()
+                                    .background(innerColor)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f - inRatio)
+                                    .fillMaxHeight()
+                                    .background(outerColor)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Detailed Section (expandable via 精簡 / 詳細 toggle)
             AnimatedVisibility(visible = isDetailed) {
                 Column(
@@ -894,87 +979,6 @@ private fun PriceSummaryCard(
                             valueColor = if (nearestResistance != null) Color(0xFFD84315) else Color.Gray,
                             modifier = Modifier.weight(1f)
                         )
-                    }
-
-                    // Row 4: 內盤量 / 外盤量 & 比例條 (台股)
-                    if (isTwMarket || detail?.innerVolume != null || detail?.outerVolume != null) {
-                        val innerVol = detail?.innerVolume
-                        val outerVol = detail?.outerVolume
-                        val innerPct = detail?.innerPercent
-                        val outerPct = detail?.outerPercent
-                        val innerColor = Color(0xFF2E7D32)
-                        val outerColor = Color(0xFFE53935)
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val innerPctSuffix = innerPct?.let { " (${formatPercentText(it)})" }.orEmpty()
-                                val outerPctSuffix = outerPct?.let { " (${formatPercentText(it)})" }.orEmpty()
-                                Text(
-                                    text = if (innerVol != null) {
-                                        "內盤 ${formatWithCommas(innerVol)}張$innerPctSuffix"
-                                    } else {
-                                        "內盤量: -"
-                                    },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (innerVol != null) innerColor else Color.Gray,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                Text(
-                                    text = if (outerVol != null) {
-                                        "外盤 ${formatWithCommas(outerVol)}張$outerPctSuffix"
-                                    } else {
-                                        "外盤量: -"
-                                    },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (outerVol != null) outerColor else Color.Gray,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-
-                            val inRatio = when {
-                                innerPct != null && outerPct != null && (innerPct + outerPct) > 0.0 ->
-                                    (innerPct / (innerPct + outerPct)).toFloat().coerceIn(0.02f, 0.98f)
-                                innerVol != null && outerVol != null && (innerVol + outerVol) > 0L ->
-                                    (innerVol.toFloat() / (innerVol + outerVol).toFloat()).coerceIn(0.02f, 0.98f)
-                                else -> null
-                            }
-                            if (inRatio != null) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(inRatio)
-                                            .fillMaxHeight()
-                                            .background(innerColor)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f - inRatio)
-                                            .fillMaxHeight()
-                                            .background(outerColor)
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
