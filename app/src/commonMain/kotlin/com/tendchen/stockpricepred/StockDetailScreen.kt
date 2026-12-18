@@ -102,24 +102,12 @@ fun StockDetailScreen(
     var holdingExpanded by remember {
         mutableStateOf(settingsStorage.getString("trading_holding_expanded", "true") != "false")
     }
-    var signalExpanded by remember {
-        mutableStateOf(settingsStorage.getString("trading_signal_expanded", "true") != "false")
-    }
     var signalHorizon by remember {
         mutableStateOf(
             TradeSignalHorizon.fromCode(
                 settingsStorage.getString("trading_signal_horizon", TradeSignalHorizon.SHORT.code)
             )
         )
-    }
-    var aiDiagnosisExpanded by remember {
-        mutableStateOf(settingsStorage.getString("trading_ai_diagnosis_expanded", "true") != "false")
-    }
-    var dayTradeExpanded by remember {
-        mutableStateOf(settingsStorage.getString("trading_day_trade_expanded", "true") != "false")
-    }
-    var dayTradeDetailed by remember {
-        mutableStateOf(settingsStorage.getString("trading_day_trade_detailed", "false") == "true")
     }
     var showIntradayDayTradeOverlay by remember {
         mutableStateOf(settingsStorage.getString("trading_intraday_day_trade_overlay", "false") == "true")
@@ -133,6 +121,7 @@ fun StockDetailScreen(
     var recentTradesExpanded by remember { mutableStateOf(true) }
     var afterHoursExpanded by remember { mutableStateOf(true) }
     var activeAfterHoursDetail by remember(symbol) { mutableStateOf<AfterHoursDetailType?>(null) }
+    var activeAnalysisTab by remember(symbol) { mutableStateOf<TradingAnalysisTab?>(null) }
 
     val tradingSrSummary = remember(technicalData?.points, quote?.currentPrice) {
         val pts = technicalData?.points.orEmpty()
@@ -221,6 +210,42 @@ fun StockDetailScreen(
             detailType = detailView,
             afterHoursData = afterHoursData,
             onBack = { activeAfterHoursDetail = null },
+            modifier = modifier
+        )
+        return
+    }
+
+    val analysisTab = activeAnalysisTab
+    if (analysisTab != null) {
+        StockTradingAnalysisDetailScreen(
+            symbol = symbol,
+            displayName = displayName,
+            quote = quote,
+            isTwMarket = effectiveIsTw,
+            isMarketIndex = isMarketIndex,
+            selectedTab = analysisTab,
+            onSelectTab = { activeAnalysisTab = it },
+            tradeSignalReport = tradeSignalReport,
+            isTradeSignalLoading = technicalData?.isLoading == true && tradeSignalReport == null,
+            signalHorizon = signalHorizon,
+            onSelectSignalHorizon = { nextHorizon ->
+                signalHorizon = nextHorizon
+                settingsStorage.putString("trading_signal_horizon", nextHorizon.code)
+            },
+            dayTradeReport = dayTradeReport,
+            isDayTradeLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
+            aiDiagnosis = aiDiagnosis,
+            geminiModelId = geminiModelId,
+            hasUserGeminiApiKey = hasUserGeminiApiKey,
+            availableAiNewsCount = newsData?.items?.size ?: 0,
+            aiDiagnosisNewsCount = aiDiagnosisNewsCount,
+            onSelectAiDiagnosisNewsCount = onSelectAiDiagnosisNewsCount,
+            hasHolding = !isMarketIndex && holdingPosition?.isOpen == true,
+            onRunAiDiagnosis = { forceRefresh ->
+                onRequestAiDiagnosis(tradeSignalReport, forceRefresh)
+            },
+            onOpenGeminiSettings = onOpenGeminiSettings,
+            onBack = { activeAnalysisTab = null },
             modifier = modifier
         )
         return
@@ -509,64 +534,36 @@ fun StockDetailScreen(
                             }
                         }
 
-                        // 7. Buy/Sell Zone & Risk-Reward Signal Engine (買賣點與風報比)
-                        DetailTradeSignalCard(
+                        // 7. Buy/Sell Zone & Risk-Reward Signal Summary (買賣點與風報比 — 重點資訊，點擊進入三頁籤詳細頁)
+                        DetailTradeSignalSummaryCard(
                             report = tradeSignalReport,
                             isLoading = technicalData?.isLoading == true && tradeSignalReport == null,
                             isTwMarket = effectiveIsTw,
                             horizon = signalHorizon,
-                            onSelectHorizon = { nextHorizon ->
-                                signalHorizon = nextHorizon
-                                settingsStorage.putString("trading_signal_horizon", nextHorizon.code)
-                            },
-                            isExpanded = signalExpanded,
-                            onToggleExpanded = {
-                                val next = !signalExpanded
-                                signalExpanded = next
-                                settingsStorage.putString("trading_signal_expanded", next.toString())
-                            }
+                            onOpenDetail = { activeAnalysisTab = TradingAnalysisTab.TRADE_SIGNAL }
                         )
 
-                        // 8. Day-Trading / Short-Term Intraday Radar (當沖／短線雷達) - stocks only
+                        // 8. Day-Trading / Short-Term Intraday Radar Summary (當沖／短線雷達 — 重點資訊，點擊進入三頁籤詳細頁)
                         if (!isMarketIndex) {
-                            DetailDayTradeCard(
+                            DetailDayTradeSummaryCard(
                                 report = dayTradeReport,
                                 isLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
                                 isTwMarket = effectiveIsTw,
-                                isExpanded = dayTradeExpanded,
-                                isDetailed = dayTradeDetailed,
-                                onToggleExpanded = {
-                                    val next = !dayTradeExpanded
-                                    dayTradeExpanded = next
-                                    settingsStorage.putString("trading_day_trade_expanded", next.toString())
-                                },
-                                onSetDetailed = { detailed ->
-                                    dayTradeDetailed = detailed
-                                    settingsStorage.putString("trading_day_trade_detailed", detailed.toString())
-                                }
+                                onOpenDetail = { activeAnalysisTab = TradingAnalysisTab.DAY_TRADE }
                             )
                         }
 
-                        // 9. Gemini AI Deep Diagnosis (Gemini AI 深度診斷)
+                        // 9. Gemini AI Deep Diagnosis Summary (Gemini AI 深度診斷 — 重點資訊，點擊進入三頁籤詳細頁)
                         val availableAiNewsCount = newsData?.items?.size ?: 0
-                        DetailAiDiagnosisCard(
+                        DetailAiDiagnosisSummaryCard(
                             diagnosis = aiDiagnosis,
-                            geminiModelId = geminiModelId,
-                            hasUserApiKey = hasUserGeminiApiKey,
                             newsCount = availableAiNewsCount,
                             maxNewsCount = aiDiagnosisNewsCount,
-                            onSelectMaxNewsCount = onSelectAiDiagnosisNewsCount,
                             hasHolding = !isMarketIndex && holdingPosition?.isOpen == true,
-                            isExpanded = aiDiagnosisExpanded,
-                            onToggleExpanded = {
-                                val next = !aiDiagnosisExpanded
-                                aiDiagnosisExpanded = next
-                                settingsStorage.putString("trading_ai_diagnosis_expanded", next.toString())
-                            },
                             onRunDiagnosis = { forceRefresh ->
                                 onRequestAiDiagnosis(tradeSignalReport, forceRefresh)
                             },
-                            onOpenGeminiSettings = onOpenGeminiSettings
+                            onOpenDetail = { activeAnalysisTab = TradingAnalysisTab.AI_DIAGNOSIS }
                         )
 
                         if (!isMarketIndex) {
