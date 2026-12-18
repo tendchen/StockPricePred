@@ -1,13 +1,16 @@
 package com.tendchen.stockpricepred
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -304,11 +307,18 @@ internal fun DayTradeDetailTabContent(
         null -> Color.Gray
     }
 
-    Card(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Collapsible Day-Trade Line Guide (ORB15 / POC / VWAP), persisted in SettingsStorage
+        DayTradeLineGuideCard(isTwMarket = isTwMarket)
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -636,6 +646,291 @@ internal fun DayTradeDetailTabContent(
                 )
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun DayTradeLineGuideCard(
+    isTwMarket: Boolean
+) {
+    val settingsStorage = remember { SettingsStorage() }
+    var isExpanded by remember {
+        mutableStateOf(settingsStorage.getString("day_trade_line_guide_expanded", "false") == "true")
+    }
+    val orbBlue = Color(0xFF0288D1)
+    val pocPurple = Color(0xFF8E24AA)
+    val vwapAmber = Color(0xFFEF6C00)
+    val goodColor = Color(0xFF00796B)
+    val warnColor = Color(0xFFC62828)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        val next = !isExpanded
+                        isExpanded = next
+                        settingsStorage.putString("day_trade_line_guide_expanded", next.toString())
+                    }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = orbBlue.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "指南",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = orbBlue,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Text(
+                        text = "當沖線操作說明（ORB15 / POC / VWAP）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = if (isExpanded) "收合" else "展開",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isExpanded) "收合當沖線操作說明" else "展開當沖線操作說明",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    // 1. Line definitions
+                    DayTradeGuideSection(
+                        title = "1. 圖上三條關鍵線怎麼看",
+                        accentColor = orbBlue
+                    ) {
+                        DayTradeGuideBullet(
+                            tag = "ORB15",
+                            tagColor = orbBlue,
+                            text = "藍色區間帶＋上下虛線：開盤前 15 分鐘高低點，上緣為短線多方突破門檻、下緣為轉弱門檻。"
+                        )
+                        DayTradeGuideBullet(
+                            tag = "POC",
+                            tagColor = pocPurple,
+                            text = "紫色虛線：今日成交量最密集、最多人換手的成本價位，常形成強力磁吸與支撐／壓力。"
+                        )
+                        DayTradeGuideBullet(
+                            tag = "VWAP",
+                            tagColor = vwapAmber,
+                            text = "均價線：今日市場加權平均成本；股價站上代表買方平均獲利（偏多），跌破則平均套牢（偏空）。"
+                        )
+                    }
+
+                    // 2. ORB15 tactics
+                    DayTradeGuideSection(
+                        title = "2. 遇到 ORB15（藍色區間）操作策略",
+                        accentColor = orbBlue
+                    ) {
+                        Text(
+                            text = "• 帶量向上突破上緣：順勢偏多，優先等回測上緣或 VWAP 不破再進場；跌回上緣或 VWAP 下方即停損。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• 帶量向下跌破下緣：順勢偏空／多單減碼，反彈測下緣或 VWAP 過不去偏空；重新站回上緣即停損。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• 假突破迅速跌回區間內：多頭力竭訊號，原多單立即停損不硬拗；一直在區間內震盪時宜觀望少做。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    // 3. POC tactics
+                    DayTradeGuideSection(
+                        title = "3. 遇到 POC（紫色最大量線）操作策略",
+                        accentColor = pocPurple
+                    ) {
+                        Text(
+                            text = "• 由下往上接近 POC：常遇解套賣壓；若帶量站上且外盤轉強，代表換手成功，壓力轉支撐。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• 由上往下回測 POC：常有支撐買盤；若跌破且反彈站不回，最大量區轉套牢壓，易加速走弱。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• POC 與 VWAP 重疊附近：支撐／壓力效力加倍，有效突破或跌破時走勢通常較乾脆。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    // 4. 4-point pre-trade checklist
+                    DayTradeGuideSection(
+                        title = "4. 下單前 4 項過濾檢查（避免假突破被巴）",
+                        accentColor = goodColor
+                    ) {
+                        Text(
+                            text = "• 量比 RVOL：突破 ORB15／POC 時建議 RVOL ≥ 1.2x 且外盤大於內盤；縮量突破易假破。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• ATR 波幅消耗：若已消耗 ≥ 80% 代表日內空間所剩無幾，突破追價風險高，寧可放棄。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (isTwMarket) {
+                                "• 淨風報比與稅費：台股當沖成本約 0.32%（證交稅減半＋手續費），確認淨 RR ≥ 1.5 再出手。"
+                            } else {
+                                "• 淨風報比：扣除點差與滑價後，確認淨風報比至少 ≥ 1.5 再出手。"
+                            },
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (isTwMarket) {
+                            Text(
+                                text = "• 隔日沖分點風險：若隔日沖風險偏高，開盤 15–30 分鐘常先拉高倒貨，勿追早盤第一根急拉，等 ORB15 成形消化賣壓再評估。",
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = warnColor.copy(alpha = 0.08f)
+                    ) {
+                        Text(
+                            text = "⚠ 紀律原則：進場前先設定停損位（如 ORB 邊界或 POC 破位），觸及即執行，切忌當沖虧損硬拗成留倉。本說明僅供研究參考，非投資建議。",
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = warnColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DayTradeGuideSection(
+    title: String,
+    accentColor: Color,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = accentColor.copy(alpha = 0.06f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = accentColor
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun DayTradeGuideBullet(
+    tag: String,
+    tagColor: Color,
+    text: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Surface(
+            shape = RoundedCornerShape(4.dp),
+            color = tagColor.copy(alpha = 0.16f),
+            modifier = Modifier.padding(top = 1.dp)
+        ) {
+            Text(
+                text = tag,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = tagColor,
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        Text(
+            text = text,
+            fontSize = 11.5.sp,
+            lineHeight = 17.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
