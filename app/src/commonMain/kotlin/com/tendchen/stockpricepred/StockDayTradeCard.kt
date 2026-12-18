@@ -1188,7 +1188,7 @@ private fun DayTradeOverviewCell(
 }
 
 @Composable
-private fun DayTradeSupportResistanceCard(
+internal fun DayTradeSupportResistanceCard(
     srSummary: SupportResistanceSummary?,
     nearestSupport: NearestSrLevel?,
     nearestResistance: NearestSrLevel?,

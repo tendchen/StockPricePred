@@ -237,9 +237,17 @@ fun StockDetailScreen(
             detail = detail,
             referencePrice = referencePrice,
             monthlyAvgVolume = monthlyAvgVolume,
+            technicalPoints = technicalData?.points.orEmpty(),
             srSummary = tradingSrSummary,
             nearestSupport = nearestSupportLevel,
             nearestResistance = nearestResistanceLevel,
+            afterHoursData = afterHoursData,
+            analystData = analystData,
+            holdingPosition = holdingPosition,
+            costMethod = costMethod,
+            onSelectCostMethod = onSelectCostMethod,
+            onAddTrade = onAddTrade,
+            onOpenPortfolio = onOpenPortfolio,
             intradaySrMode = intradaySrMode,
             onSelectIntradaySrMode = { mode ->
                 intradaySrMode = mode

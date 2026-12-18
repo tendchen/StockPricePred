@@ -19,10 +19,17 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Compact key-info summary card displayed in the Trading tab.
@@ -267,6 +274,22 @@ private fun TradeSignalMiniMetric(
  */
 @Composable
 internal fun TradeSignalDetailTabContent(
+    symbol: String,
+    isMarketIndex: Boolean,
+    quote: StockQuote?,
+    detail: StockDetail?,
+    monthlyAvgVolume: Long?,
+    technicalPoints: List<TechnicalPoint>,
+    srSummary: SupportResistanceSummary?,
+    nearestSupport: NearestSrLevel?,
+    nearestResistance: NearestSrLevel?,
+    afterHoursData: AfterHoursData?,
+    analystData: AnalystInsightsData?,
+    holdingPosition: StockPositionSummary?,
+    costMethod: PortfolioCostMethod,
+    onSelectCostMethod: ((PortfolioCostMethod) -> Unit)?,
+    onAddTrade: (TradeType) -> Unit,
+    onOpenPortfolio: () -> Unit,
     report: TradeSignalReport?,
     isLoading: Boolean,
     isTwMarket: Boolean,
@@ -274,7 +297,11 @@ internal fun TradeSignalDetailTabContent(
     onSelectHorizon: (TradeSignalHorizon) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val settingsStorage = remember { SettingsStorage() }
     var showFactorDetails by remember { mutableStateOf(true) }
+    var holdingExpanded by remember {
+        mutableStateOf(settingsStorage.getString("trade_signal_holding_expanded", "true") != "false")
+    }
 
     val buyColor = Color(0xFF00897B)
     val sellColor = Color(0xFFD84315)
@@ -290,11 +317,38 @@ internal fun TradeSignalDetailTabContent(
         null -> Color.Gray
     }
 
-    Card(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 1. Collapsible Buy/Sell Operation Guide (persisted in SettingsStorage)
+        TradeSignalGuideCard()
+
+        // 2. Holding Summary Card (stocks only — compare cost basis directly with buy/sell levels)
+        if (!isMarketIndex) {
+            DetailTradingHoldingCard(
+                symbol = symbol,
+                position = holdingPosition,
+                isTwMarket = isTwMarket,
+                costMethod = costMethod,
+                onSelectCostMethod = onSelectCostMethod,
+                isExpanded = holdingExpanded,
+                onToggleExpanded = {
+                    val next = !holdingExpanded
+                    holdingExpanded = next
+                    settingsStorage.putString("trade_signal_holding_expanded", next.toString())
+                },
+                onAddTrade = onAddTrade,
+                onOpenPortfolio = onOpenPortfolio
+            )
+        }
+
+        // 3. Core Buy/Sell Zone & Risk-Reward Analysis Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -591,6 +645,999 @@ internal fun TradeSignalDetailTabContent(
                     lineHeight = 14.sp
                 )
             }
+        }
+        }
+
+        // 4. Recent Daily Trend Chart with Buy Zone, Target 1/2, Stop-Loss & Holding Cost Overlay
+        if (technicalPoints.size >= 5) {
+            TradeSignalPriceChartCard(
+                points = technicalPoints,
+                plan = report?.pricePlan,
+                horizon = horizon,
+                holdingCost = if (!isMarketIndex && holdingPosition?.isOpen == true) {
+                    holdingPosition.averageCost.takeIf { it > 0.0 }
+                } else {
+                    null
+                },
+                isTwMarket = isTwMarket
+            )
+        }
+
+        // 5. Technical Indicators (MA5/20, RSI, KD, 52W Range, Volume) + Chips / Analyst Consensus
+        TradeSignalContextCard(
+            quote = quote,
+            detail = detail,
+            monthlyAvgVolume = monthlyAvgVolume,
+            technicalPoints = technicalPoints,
+            afterHoursData = if (isMarketIndex) null else afterHoursData,
+            analystData = if (isMarketIndex) null else analystData,
+            isTwMarket = isTwMarket
+        )
+
+        // 6. Support & Resistance Quick Reference (Short / Medium / Long)
+        DayTradeSupportResistanceCard(
+            srSummary = srSummary,
+            nearestSupport = nearestSupport,
+            nearestResistance = nearestResistance,
+            isTwMarket = isTwMarket
+        )
+    }
+}
+
+@Composable
+private fun TradeSignalGuideCard() {
+    val settingsStorage = remember { SettingsStorage() }
+    var isExpanded by remember {
+        mutableStateOf(settingsStorage.getString("trade_signal_guide_expanded", "false") == "true")
+    }
+    val buyColor = Color(0xFF00897B)
+    val blueColor = Color(0xFF1E88E5)
+    val purpleColor = Color(0xFF6A1B9A)
+    val warnColor = Color(0xFFC62828)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        val next = !isExpanded
+                        isExpanded = next
+                        settingsStorage.putString("trade_signal_guide_expanded", next.toString())
+                    }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = buyColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "指南",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = buyColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Text(
+                        text = "買賣點與風報比操作說明",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = if (isExpanded) "收合" else "展開",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isExpanded) "收合買賣點操作說明" else "展開買賣點操作說明",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    TradeGuideSection(
+                        title = "1. 先切對操作週期：短線 vs 波段",
+                        accentColor = blueColor
+                    ) {
+                        Text(
+                            text = "• 短線：採用近 30 日支撐壓力＋較緊停損（0.65×ATR14），適合數日～2 週操作。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• 波段：採用近 120 日支撐壓力＋較寬停損（1.0×ATR14），適合數週～數月佈局，不易被短線雜訊洗掉。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    TradeGuideSection(
+                        title = "2. 看懂四大價位與風報比 (R/R)",
+                        accentColor = buyColor
+                    ) {
+                        Text(
+                            text = "• 買進觀察區：貼近下方支撐帶，現價回測落入區間時進場勝率與成本優勢最高，未落入時寧等拉回、少追高。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• 目標 1／目標 2：對應上方壓力帶，可採分批停利（到目標 1 先出部分，其餘拉高移動停利拚目標 2）。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• 防守／停損參考：跌破代表原支撐結構破壞，應嚴守紀律停損控險。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• 現價風報比：≥ 2.0x 具明顯進場優勢、1.3x–2.0x 可分批試單、< 1.3x 追價不划算（請參考副標「拉回買區可達幾倍」）。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    TradeGuideSection(
+                        title = "3. 確認結構、籌碼與多維度共鳴",
+                        accentColor = purpleColor
+                    ) {
+                        Text(
+                            text = "• 道氏／波浪結構：優先順著多頭結構（高點更高、低點更高）於回檔承接，避免在明確空頭結構盲目抄底。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• 六維度評分＋佐證：檢視位階、均線、RSI/KD、52 週高低位階與法人籌碼／分析師目標價是否同向支持。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = warnColor.copy(alpha = 0.08f)
+                    ) {
+                        Text(
+                            text = "⚠ 紀律原則：對照上方「我的持股」成本與移動停利建議，分批進出場並於進場前設定好防守停損。本說明僅供研究參考，非投資建議。",
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = warnColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TradeGuideSection(
+    title: String,
+    accentColor: Color,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = accentColor.copy(alpha = 0.06f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = accentColor
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun TradeSignalPriceChartCard(
+    points: List<TechnicalPoint>,
+    plan: TradePricePlan?,
+    horizon: TradeSignalHorizon,
+    holdingCost: Double?,
+    isTwMarket: Boolean
+) {
+    var isExpanded by remember { mutableStateOf(true) }
+    val lookback = if (horizon == TradeSignalHorizon.SHORT) 60 else 120
+    val visible = remember(points, lookback) { points.takeLast(lookback) }
+    if (visible.size < 5) return
+
+    val priceColor = MaterialTheme.colorScheme.primary
+    val ma5Color = Color(0xFFFB8C00)
+    val ma20Color = Color(0xFF7E57C2)
+    val buyColor = Color(0xFF00897B)
+    val targetColor = Color(0xFFD84315)
+    val stopColor = Color(0xFFC62828)
+    val costColor = Color(0xFF8E24AA)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val fmt: (Double) -> String = { p -> formatPortfolioUnitPrice(p, isTwMarket) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { isExpanded = !isExpanded }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "日線走勢與買賣區間圖",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    ) {
+                        Text(
+                            text = "近${visible.size}交易日",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (isExpanded) "收合走勢圖" else "展開走勢圖",
+                    tint = Color.Gray,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Legend row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ChartLegendDot("收盤", priceColor)
+                        ChartLegendDot("MA5", ma5Color)
+                        ChartLegendDot("MA20", ma20Color)
+                        if (plan != null) {
+                            ChartLegendDot("買區", buyColor)
+                            ChartLegendDot("目標", targetColor)
+                            ChartLegendDot("停損", stopColor)
+                        }
+                        if (holdingCost != null) {
+                            ChartLegendDot("成本", costColor)
+                        }
+                    }
+
+                    // Price bounds (include price curve + plan levels + holding cost if reasonable)
+                    val curveMin = visible.minOf { min(it.low, it.close) }
+                    val curveMax = visible.maxOf { max(it.high, it.close) }
+                    var minY = curveMin
+                    var maxY = curveMax
+                    if (plan != null) {
+                        minY = min(minY, min(plan.stopLoss, plan.buyZoneLow))
+                        maxY = max(maxY, plan.target1)
+                        if (plan.target2 <= curveMax * 1.35) {
+                            maxY = max(maxY, plan.target2)
+                        }
+                    }
+                    if (holdingCost != null && holdingCost in (curveMin * 0.65)..(curveMax * 1.35)) {
+                        minY = min(minY, holdingCost)
+                        maxY = max(maxY, holdingCost)
+                    }
+                    val span = (maxY - minY).coerceAtLeast(curveMax * 0.02)
+                    val paddedMin = minY - span * 0.06
+                    val paddedMax = maxY + span * 0.06
+                    val paddedSpan = (paddedMax - paddedMin).coerceAtLeast(0.01)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(170.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Canvas(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        ) {
+                            val w = size.width
+                            val h = size.height
+                            fun mapX(i: Int): Float = if (visible.size <= 1) w / 2f else (i.toFloat() / (visible.size - 1)) * w
+                            fun mapY(v: Double): Float = h - (((v - paddedMin) / paddedSpan).toFloat().coerceIn(0f, 1f) * h)
+
+                            // Horizontal grid lines
+                            for (g in 0..3) {
+                                val gy = h * (g / 3f)
+                                drawLine(
+                                    color = gridColor,
+                                    start = Offset(0f, gy),
+                                    end = Offset(w, gy),
+                                    strokeWidth = 0.8.dp.toPx()
+                                )
+                            }
+
+                            val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+
+                            // Buy Zone band + Target1/Target2 + StopLoss
+                            if (plan != null) {
+                                val buyTopY = mapY(plan.buyZoneHigh)
+                                val buyBotY = mapY(plan.buyZoneLow)
+                                drawRect(
+                                    color = buyColor.copy(alpha = 0.14f),
+                                    topLeft = Offset(0f, buyTopY),
+                                    size = Size(w, (buyBotY - buyTopY).coerceAtLeast(2f))
+                                )
+                                drawLine(
+                                    color = buyColor.copy(alpha = 0.7f),
+                                    start = Offset(0f, buyTopY),
+                                    end = Offset(w, buyTopY),
+                                    strokeWidth = 1.dp.toPx(),
+                                    pathEffect = dash
+                                )
+
+                                val t1Y = mapY(plan.target1)
+                                drawLine(
+                                    color = targetColor.copy(alpha = 0.85f),
+                                    start = Offset(0f, t1Y),
+                                    end = Offset(w, t1Y),
+                                    strokeWidth = 1.2.dp.toPx(),
+                                    pathEffect = dash
+                                )
+
+                                if (plan.target2 <= paddedMax) {
+                                    val t2Y = mapY(plan.target2)
+                                    drawLine(
+                                        color = targetColor.copy(alpha = 0.45f),
+                                        start = Offset(0f, t2Y),
+                                        end = Offset(w, t2Y),
+                                        strokeWidth = 1.dp.toPx(),
+                                        pathEffect = dash
+                                    )
+                                }
+
+                                val stopY = mapY(plan.stopLoss)
+                                drawLine(
+                                    color = stopColor.copy(alpha = 0.85f),
+                                    start = Offset(0f, stopY),
+                                    end = Offset(w, stopY),
+                                    strokeWidth = 1.2.dp.toPx(),
+                                    pathEffect = dash
+                                )
+                            }
+
+                            // Holding cost line
+                            if (holdingCost != null && holdingCost in paddedMin..paddedMax) {
+                                val cY = mapY(holdingCost)
+                                drawLine(
+                                    color = costColor.copy(alpha = 0.85f),
+                                    start = Offset(0f, cY),
+                                    end = Offset(w, cY),
+                                    strokeWidth = 1.3.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f)
+                                )
+                            }
+
+                            // MA20 path
+                            val ma20Path = Path()
+                            var ma20Started = false
+                            visible.forEachIndexed { idx, pt ->
+                                val v = pt.ma20 ?: return@forEachIndexed
+                                val x = mapX(idx)
+                                val y = mapY(v)
+                                if (!ma20Started) {
+                                    ma20Path.moveTo(x, y)
+                                    ma20Started = true
+                                } else {
+                                    ma20Path.lineTo(x, y)
+                                }
+                            }
+                            if (ma20Started) {
+                                drawPath(
+                                    path = ma20Path,
+                                    color = ma20Color.copy(alpha = 0.78f),
+                                    style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                )
+                            }
+
+                            // MA5 path
+                            val ma5Path = Path()
+                            var ma5Started = false
+                            visible.forEachIndexed { idx, pt ->
+                                val v = pt.ma5 ?: return@forEachIndexed
+                                val x = mapX(idx)
+                                val y = mapY(v)
+                                if (!ma5Started) {
+                                    ma5Path.moveTo(x, y)
+                                    ma5Started = true
+                                } else {
+                                    ma5Path.lineTo(x, y)
+                                }
+                            }
+                            if (ma5Started) {
+                                drawPath(
+                                    path = ma5Path,
+                                    color = ma5Color.copy(alpha = 0.82f),
+                                    style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                )
+                            }
+
+                            // Close price line
+                            val closePath = Path()
+                            visible.forEachIndexed { idx, pt ->
+                                val x = mapX(idx)
+                                val y = mapY(pt.close)
+                                if (idx == 0) closePath.moveTo(x, y) else closePath.lineTo(x, y)
+                            }
+                            drawPath(
+                                path = closePath,
+                                color = priceColor,
+                                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            )
+
+                            // Last close dot
+                            val lastPt = visible.last()
+                            drawCircle(
+                                color = priceColor,
+                                radius = 3.5.dp.toPx(),
+                                center = Offset(mapX(visible.lastIndex), mapY(lastPt.close))
+                            )
+                        }
+
+                        // Right Y-axis labels
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(start = 6.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                            horizontalAlignment = Alignment.End
+                        ) {
+                            Text(fmt(paddedMax), fontSize = 9.5.sp, color = Color.Gray, maxLines = 1, softWrap = false)
+                            Text(fmt((paddedMax + paddedMin) / 2.0), fontSize = 9.5.sp, color = Color.Gray, maxLines = 1, softWrap = false)
+                            Text(fmt(paddedMin), fontSize = 9.5.sp, color = Color.Gray, maxLines = 1, softWrap = false)
+                        }
+                    }
+
+                    // Date span + key reference footer
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(visible.first().date, fontSize = 10.sp, color = Color.Gray)
+                        if (holdingCost != null) {
+                            Text(
+                                text = "持股成本 ${fmt(holdingCost)}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = costColor
+                            )
+                        }
+                        Text(visible.last().date, fontSize = 10.sp, color = Color.Gray)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChartLegendDot(label: String, color: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(color)
+        )
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = Color.Gray,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun TradeSignalContextCard(
+    quote: StockQuote?,
+    detail: StockDetail?,
+    monthlyAvgVolume: Long?,
+    technicalPoints: List<TechnicalPoint>,
+    afterHoursData: AfterHoursData?,
+    analystData: AnalystInsightsData?,
+    isTwMarket: Boolean
+) {
+    var isExpanded by remember { mutableStateOf(true) }
+    val goodColor = Color(0xFF00796B)
+    val warnColor = Color(0xFFEF6C00)
+    val dangerColor = Color(0xFFC62828)
+    val neutralColor = Color(0xFF546E7A)
+
+    val lastPt = technicalPoints.lastOrNull()
+    val currentPrice = quote?.currentPrice?.takeIf { it > 0.0 } ?: lastPt?.close
+    val fmt: (Double) -> String = { p -> formatPortfolioUnitPrice(p, isTwMarket) }
+    fun fmtVol(vol: Long): String = if (isTwMarket) "${formatWithCommas(vol)} 張" else formatCompactShares(vol)
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { isExpanded = !isExpanded }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isTwMarket) "技術指標、量能與法人籌碼佐證" else "技術指標、量能與分析師共識",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (isExpanded) "收合佐證指標" else "展開佐證指標",
+                    tint = Color.Gray,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // 1. Technical Indicators: MA5 / MA20 / RSI14 / KD9
+                    if (lastPt != null) {
+                        val ma5 = lastPt.ma5
+                        val ma20 = lastPt.ma20
+                        val ma5Bias = if (currentPrice != null && ma5 != null && ma5 > 0.0) ((currentPrice - ma5) / ma5) * 100.0 else null
+                        val ma20Bias = if (currentPrice != null && ma20 != null && ma20 > 0.0) ((currentPrice - ma20) / ma20) * 100.0 else null
+                        val rsi = lastPt.rsi14
+                        val k9 = lastPt.k9
+                        val d9 = lastPt.d9
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TradeContextTile(
+                                title = "5日線 MA5",
+                                value = ma5?.let { fmt(it) } ?: "-",
+                                subText = ma5Bias?.let {
+                                    val sign = if (it >= 0.0) "+" else ""
+                                    "乖離 $sign${formatOneDecimal(it)}%"
+                                } ?: "無資料",
+                                accentColor = when {
+                                    ma5Bias == null -> neutralColor
+                                    ma5Bias >= 0.0 -> goodColor
+                                    else -> dangerColor
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            TradeContextTile(
+                                title = "20日線 MA20",
+                                value = ma20?.let { fmt(it) } ?: "-",
+                                subText = ma20Bias?.let {
+                                    val sign = if (it >= 0.0) "+" else ""
+                                    "乖離 $sign${formatOneDecimal(it)}%"
+                                } ?: "無資料",
+                                accentColor = when {
+                                    ma20Bias == null -> neutralColor
+                                    ma20Bias >= 0.0 -> goodColor
+                                    else -> dangerColor
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val rsiColor = when {
+                                rsi == null -> neutralColor
+                                rsi >= 70.0 -> dangerColor
+                                rsi <= 30.0 -> goodColor
+                                rsi >= 55.0 -> Color(0xFF1E88E5)
+                                else -> neutralColor
+                            }
+                            val rsiLabel = when {
+                                rsi == null -> "無資料"
+                                rsi >= 75.0 -> "高檔過熱留意回檔"
+                                rsi >= 70.0 -> "偏熱超買區"
+                                rsi <= 25.0 -> "深度超賣區"
+                                rsi <= 30.0 -> "低檔超賣區"
+                                rsi >= 50.0 -> "偏多動能"
+                                else -> "偏弱整理"
+                            }
+                            TradeContextTile(
+                                title = "14日 RSI",
+                                value = rsi?.let { formatOneDecimal(it) } ?: "-",
+                                subText = rsiLabel,
+                                accentColor = rsiColor,
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            val kdColor = when {
+                                k9 == null || d9 == null -> neutralColor
+                                k9 >= 80.0 -> warnColor
+                                k9 <= 20.0 -> goodColor
+                                k9 >= d9 -> goodColor
+                                else -> dangerColor
+                            }
+                            val kdSub = when {
+                                k9 == null || d9 == null -> "無資料"
+                                k9 >= 80.0 && k9 < d9 -> "高檔死叉警訊"
+                                k9 <= 20.0 && k9 >= d9 -> "低檔金叉轉強"
+                                k9 >= d9 -> "K > D 偏多"
+                                else -> "K < D 偏弱"
+                            }
+                            TradeContextTile(
+                                title = "9日 KD",
+                                value = if (k9 != null && d9 != null) "${formatOneDecimal(k9)} / ${formatOneDecimal(d9)}" else "-",
+                                subText = kdSub,
+                                accentColor = kdColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // 2. 52-Week (Last 250 trading days) Position Bar
+                    if (technicalPoints.size >= 20 && currentPrice != null) {
+                        val yearSlice = technicalPoints.takeLast(250)
+                        val low52 = yearSlice.minOf { min(it.low, it.close) }
+                        val high52 = yearSlice.maxOf { max(it.high, it.close) }
+                        val span52 = (high52 - low52).coerceAtLeast(0.01)
+                        val posPct = (((currentPrice - low52) / span52) * 100.0).coerceIn(0.0, 100.0)
+                        val posColor = when {
+                            posPct >= 80.0 -> dangerColor
+                            posPct <= 25.0 -> goodColor
+                            else -> Color(0xFF1E88E5)
+                        }
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "近一年高低位階（${yearSlice.size}日）",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "位處 ${formatOneDecimal(posPct)}%",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = posColor
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth((posPct / 100.0).toFloat().coerceIn(0.03f, 1f))
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(posColor)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("低 ${fmt(low52)}", fontSize = 10.5.sp, color = Color.Gray)
+                                    Text("現價 ${fmt(currentPrice)}", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = posColor)
+                                    Text("高 ${fmt(high52)}", fontSize = 10.5.sp, color = Color.Gray)
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Today Volume vs 20-Day Average Volume
+                    val todayVol = detail?.totalVolume
+                    if (todayVol != null || monthlyAvgVolume != null) {
+                        val ratioPct = if (todayVol != null && monthlyAvgVolume != null && monthlyAvgVolume > 0L) {
+                            (todayVol.toDouble() / monthlyAvgVolume.toDouble()) * 100.0
+                        } else null
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "今日量 ${todayVol?.let { fmtVol(it) } ?: "-"}  /  月均量 ${monthlyAvgVolume?.let { fmtVol(it) } ?: "-"}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (ratioPct != null) {
+                                Text(
+                                    text = "${formatOneDecimal(ratioPct)}%",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (ratioPct >= 100.0) goodColor else neutralColor
+                                )
+                            }
+                        }
+                    }
+
+                    // 4A. TW Institutional & Main Force Chips Summary
+                    if (isTwMarket && afterHoursData != null && afterHoursData.institutionalDays.isNotEmpty()) {
+                        val recent5 = afterHoursData.institutionalDays.take(5)
+                        val foreign5 = recent5.sumOf { it.foreignNetLots }
+                        val trust5 = recent5.sumOf { it.trustNetLots }
+                        val dealer5 = recent5.sumOf { it.dealerNetLots }
+                        val total5 = recent5.sumOf { it.totalNetLots }
+                        val main20 = afterHoursData.mainForce20DaySum
+
+                        fun signedLots(v: Long): String = "${if (v > 0L) "+" else ""}${formatWithCommas(v)}張"
+                        fun lotsColor(v: Long): Color = when {
+                            v > 0L -> Color(0xFFD32F2F)
+                            v < 0L -> Color(0xFF2E7D32)
+                            else -> Color.Gray
+                        }
+
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("近${recent5.size}日三大法人累計", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = signedLots(total5),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = lotsColor(total5)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("外資 ${signedLots(foreign5)}", fontSize = 11.sp, color = lotsColor(foreign5))
+                                    Text("投信 ${signedLots(trust5)}", fontSize = 11.sp, color = lotsColor(trust5))
+                                    Text("自營 ${signedLots(dealer5)}", fontSize = 11.sp, color = lotsColor(dealer5))
+                                }
+                                if (afterHoursData.mainForceDays.isNotEmpty()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("近20日主力累計進出", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            text = signedLots(main20),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = lotsColor(main20)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4B. US Analyst Target & Consensus Summary
+                    if (!isTwMarket && analystData != null && analystData.hasAnyData) {
+                        val target = analystData.targetSummary
+                        val latestTrend = analystData.trendPeriods.firstOrNull { it.total > 0 }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "華爾街分析師目標價${target?.numberOfAnalysts?.let { "（${it}位）" }.orEmpty()}",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    val meanTarget = target?.targetMean
+                                    if (meanTarget != null && currentPrice != null && currentPrice > 0.0) {
+                                        val impliedPct = ((meanTarget - currentPrice) / currentPrice) * 100.0
+                                        val sign = if (impliedPct >= 0.0) "+" else ""
+                                        Text(
+                                            text = "均價 ${fmt(meanTarget)} ($sign${formatOneDecimal(impliedPct)}%)",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (impliedPct >= 0.0) goodColor else dangerColor
+                                        )
+                                    }
+                                }
+                                if (target != null && (target.targetLow != null || target.targetHigh != null)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("低標 ${target.targetLow?.let { fmt(it) } ?: "-"}", fontSize = 11.sp, color = Color.Gray)
+                                        Text("中位 ${target.targetMedian?.let { fmt(it) } ?: "-"}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("高標 ${target.targetHigh?.let { fmt(it) } ?: "-"}", fontSize = 11.sp, color = Color.Gray)
+                                    }
+                                }
+                                if (latestTrend != null) {
+                                    val bullCount = latestTrend.strongBuy + latestTrend.buy
+                                    val bearCount = latestTrend.sell + latestTrend.strongSell
+                                    Text(
+                                        text = "評級共識：買進 $bullCount · 持有 ${latestTrend.hold} · 賣出 $bearCount（共 ${latestTrend.total} 位）",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TradeContextTile(
+    title: String,
+    value: String,
+    subText: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = accentColor.copy(alpha = 0.08f)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(title, fontSize = 10.5.sp, color = Color.Gray, maxLines = 1, softWrap = false)
+            Text(
+                text = value,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subText,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
