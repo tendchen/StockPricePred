@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,12 +26,15 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Compact key-info summary card displayed in the Trading tab.
@@ -899,6 +904,24 @@ private fun TradeSignalPriceChartCard(
     val visible = remember(points, lookback) { points.takeLast(lookback) }
     if (visible.size < 5) return
 
+    val lastDateKey = visible.lastOrNull()?.date.orEmpty()
+    var selectedIndex by remember(horizon, visible.size, lastDateKey) { mutableStateOf<Int?>(null) }
+    var chartWidthPx by remember { mutableStateOf(1f) }
+    val pointCountState = rememberUpdatedState(visible.size)
+
+    fun mapTouchXToIndex(x: Float, widthPx: Float, count: Int): Int {
+        if (count <= 1 || widthPx <= 0f) return 0
+        val ratio = (x / widthPx).coerceIn(0f, 1f)
+        return (ratio * (count - 1)).roundToInt().coerceIn(0, count - 1)
+    }
+
+    val activeIndex = (selectedIndex ?: visible.lastIndex).coerceIn(0, visible.lastIndex)
+    val activePoint = visible[activeIndex]
+    val prevClose = visible.getOrNull(activeIndex - 1)?.close
+    val dayChangePct = if (prevClose != null && prevClose > 0.0) {
+        ((activePoint.close - prevClose) / prevClose) * 100.0
+    } else null
+
     val priceColor = MaterialTheme.colorScheme.primary
     val ma5Color = Color(0xFFFB8C00)
     val ma20Color = Color(0xFF7E57C2)
@@ -907,6 +930,8 @@ private fun TradeSignalPriceChartCard(
     val stopColor = Color(0xFFC62828)
     val costColor = Color(0xFF8E24AA)
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val crosshairColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+    val surfaceColor = MaterialTheme.colorScheme.surface
     val fmt: (Double) -> String = { p -> formatPortfolioUnitPrice(p, isTwMarket) }
 
     Card(
@@ -963,8 +988,175 @@ private fun TradeSignalPriceChartCard(
             AnimatedVisibility(visible = isExpanded) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
+                    // Interactive Readout Box (updates live when tapping or sliding horizontally)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            // Top row: Selected date + daily change% + zone status + reset chip
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = activePoint.date,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    if (dayChangePct != null) {
+                                        val chgColor = when {
+                                            dayChangePct > 0.0 -> trendColor(isPositive = true, isTwMarket = isTwMarket)
+                                            dayChangePct < 0.0 -> trendColor(isPositive = false, isTwMarket = isTwMarket)
+                                            else -> Color.Gray
+                                        }
+                                        val sign = if (dayChangePct > 0.0) "+" else ""
+                                        Text(
+                                            text = "$sign${formatOneDecimal(dayChangePct)}%",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = chgColor,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    if (plan != null) {
+                                        val zoneTag: Pair<String, Color>? = when {
+                                            activePoint.close <= plan.stopLoss -> "破停損" to stopColor
+                                            activePoint.close in plan.buyZoneLow..plan.buyZoneHigh -> "買區內" to buyColor
+                                            activePoint.close >= plan.target2 -> "達目標2" to targetColor
+                                            activePoint.close >= plan.target1 -> "達目標1" to targetColor
+                                            else -> null
+                                        }
+                                        if (zoneTag != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = zoneTag.second.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = zoneTag.first,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = zoneTag.second,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (selectedIndex != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { selectedIndex = null }
+                                    ) {
+                                        Text(
+                                            text = "回最新",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "點擊或左右滑動查價",
+                                        fontSize = 10.sp,
+                                        color = Color.Gray,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            // Row 1: 收盤 / 5MA / 20MA (+ OHLC compact line)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ChartReadoutItem(
+                                    label = "收盤",
+                                    value = fmt(activePoint.close),
+                                    color = priceColor,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ChartReadoutItem(
+                                    label = "5MA",
+                                    value = activePoint.ma5?.let { fmt(it) } ?: "-",
+                                    color = ma5Color,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ChartReadoutItem(
+                                    label = "20MA",
+                                    value = activePoint.ma20?.let { fmt(it) } ?: "-",
+                                    color = ma20Color,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Text(
+                                text = "開 ${fmt(activePoint.open)}  高 ${fmt(activePoint.high)}  低 ${fmt(activePoint.low)}" +
+                                    (holdingCost?.let { "  ·  成本 ${fmt(it)}" }.orEmpty()),
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            // Row 2: 買區 / 目標 / 停損 exact prices & range
+                            if (plan != null) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ChartReadoutItem(
+                                        label = "買區",
+                                        value = formatSignalPriceRange(plan.buyZoneLow, plan.buyZoneHigh, isTwMarket),
+                                        color = buyColor,
+                                        modifier = Modifier.weight(1.25f)
+                                    )
+                                    ChartReadoutItem(
+                                        label = "目標 1 / 2",
+                                        value = "${fmt(plan.target1)} / ${fmt(plan.target2)}",
+                                        color = targetColor,
+                                        modifier = Modifier.weight(1.3f)
+                                    )
+                                    ChartReadoutItem(
+                                        label = "停損",
+                                        value = fmt(plan.stopLoss),
+                                        color = stopColor,
+                                        modifier = Modifier.weight(0.85f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Legend row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -972,8 +1164,8 @@ private fun TradeSignalPriceChartCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ChartLegendDot("收盤", priceColor)
-                        ChartLegendDot("MA5", ma5Color)
-                        ChartLegendDot("MA20", ma20Color)
+                        ChartLegendDot("5MA", ma5Color)
+                        ChartLegendDot("20MA", ma20Color)
                         if (plan != null) {
                             ChartLegendDot("買區", buyColor)
                             ChartLegendDot("目標", targetColor)
@@ -1008,13 +1200,32 @@ private fun TradeSignalPriceChartCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(170.dp),
+                            .height(195.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Canvas(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .onSizeChanged { size ->
+                                    if (size.width > 0) chartWidthPx = size.width.toFloat()
+                                }
+                                .pointerInput(horizon, lastDateKey) {
+                                    detectTapGestures { offset ->
+                                        selectedIndex = mapTouchXToIndex(offset.x, chartWidthPx, pointCountState.value)
+                                    }
+                                }
+                                .pointerInput(horizon, lastDateKey) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { offset ->
+                                            selectedIndex = mapTouchXToIndex(offset.x, chartWidthPx, pointCountState.value)
+                                        },
+                                        onHorizontalDrag = { change, _ ->
+                                            change.consume()
+                                            selectedIndex = mapTouchXToIndex(change.position.x, chartWidthPx, pointCountState.value)
+                                        }
+                                    )
+                                }
                         ) {
                             val w = size.width
                             val h = size.height
@@ -1150,13 +1361,42 @@ private fun TradeSignalPriceChartCard(
                                 style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                             )
 
-                            // Last close dot
-                            val lastPt = visible.last()
-                            drawCircle(
-                                color = priceColor,
-                                radius = 3.5.dp.toPx(),
-                                center = Offset(mapX(visible.lastIndex), mapY(lastPt.close))
+                            // Interactive crosshair + highlighted dots for selected date
+                            val cx = mapX(activeIndex)
+                            val closeY = mapY(activePoint.close)
+                            val crossDash = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
+                            drawLine(
+                                color = crosshairColor,
+                                start = Offset(cx, 0f),
+                                end = Offset(cx, h),
+                                strokeWidth = 1.dp.toPx(),
+                                pathEffect = crossDash
                             )
+                            if (selectedIndex != null) {
+                                drawLine(
+                                    color = crosshairColor.copy(alpha = 0.35f),
+                                    start = Offset(0f, closeY),
+                                    end = Offset(w, closeY),
+                                    strokeWidth = 0.8.dp.toPx(),
+                                    pathEffect = crossDash
+                                )
+                            }
+
+                            // Highlight MA20 dot
+                            activePoint.ma20?.let { v ->
+                                val y = mapY(v)
+                                drawCircle(color = surfaceColor, radius = 4.dp.toPx(), center = Offset(cx, y))
+                                drawCircle(color = ma20Color, radius = 2.8.dp.toPx(), center = Offset(cx, y))
+                            }
+                            // Highlight MA5 dot
+                            activePoint.ma5?.let { v ->
+                                val y = mapY(v)
+                                drawCircle(color = surfaceColor, radius = 4.dp.toPx(), center = Offset(cx, y))
+                                drawCircle(color = ma5Color, radius = 2.8.dp.toPx(), center = Offset(cx, y))
+                            }
+                            // Highlight Close dot
+                            drawCircle(color = surfaceColor, radius = 5.5.dp.toPx(), center = Offset(cx, closeY))
+                            drawCircle(color = priceColor, radius = 3.8.dp.toPx(), center = Offset(cx, closeY))
                         }
 
                         // Right Y-axis labels
@@ -1173,25 +1413,52 @@ private fun TradeSignalPriceChartCard(
                         }
                     }
 
-                    // Date span + key reference footer
+                    // Date span footer
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(visible.first().date, fontSize = 10.sp, color = Color.Gray)
-                        if (holdingCost != null) {
-                            Text(
-                                text = "持股成本 ${fmt(holdingCost)}",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = costColor
-                            )
-                        }
+                        Text(
+                            text = "選取：${activePoint.date}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selectedIndex != null) priceColor else Color.Gray
+                        )
                         Text(visible.last().date, fontSize = 10.sp, color = Color.Gray)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChartReadoutItem(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = Color.Gray,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = value,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
