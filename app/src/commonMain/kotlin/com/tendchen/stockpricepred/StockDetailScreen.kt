@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,8 +121,14 @@ fun StockDetailScreen(
     var priceVolumeExpanded by remember { mutableStateOf(true) }
     var recentTradesExpanded by remember { mutableStateOf(true) }
     var afterHoursExpanded by remember { mutableStateOf(true) }
-    var activeAfterHoursDetail by remember(symbol) { mutableStateOf<AfterHoursDetailType?>(null) }
-    var activeAnalysisTab by remember(symbol) { mutableStateOf<TradingAnalysisTab?>(null) }
+    var activeAfterHoursDetailName by rememberSaveable(symbol) { mutableStateOf<String?>(null) }
+    var activeAnalysisTabName by rememberSaveable(symbol) { mutableStateOf<String?>(null) }
+    val activeAfterHoursDetail = activeAfterHoursDetailName?.let { name ->
+        AfterHoursDetailType.entries.firstOrNull { it.name == name }
+    }
+    val activeAnalysisTab = activeAnalysisTabName?.let { name ->
+        TradingAnalysisTab.entries.firstOrNull { it.name == name }
+    }
 
     val tradingSrSummary = remember(technicalData?.points, quote?.currentPrice) {
         val pts = technicalData?.points.orEmpty()
@@ -209,7 +216,7 @@ fun StockDetailScreen(
             displayName = displayName,
             detailType = detailView,
             afterHoursData = afterHoursData,
-            onBack = { activeAfterHoursDetail = null },
+            onBack = { activeAfterHoursDetailName = null },
             modifier = modifier
         )
         return
@@ -224,7 +231,7 @@ fun StockDetailScreen(
             isTwMarket = effectiveIsTw,
             isMarketIndex = isMarketIndex,
             selectedTab = analysisTab,
-            onSelectTab = { activeAnalysisTab = it },
+            onSelectTab = { activeAnalysisTabName = it.name },
             tradeSignalReport = tradeSignalReport,
             isTradeSignalLoading = technicalData?.isLoading == true && tradeSignalReport == null,
             signalHorizon = signalHorizon,
@@ -276,7 +283,7 @@ fun StockDetailScreen(
                 onRequestAiDiagnosis(tradeSignalReport, forceRefresh)
             },
             onOpenGeminiSettings = onOpenGeminiSettings,
-            onBack = { activeAnalysisTab = null },
+            onBack = { activeAnalysisTabName = null },
             modifier = modifier
         )
         return
@@ -571,7 +578,7 @@ fun StockDetailScreen(
                             isLoading = technicalData?.isLoading == true && tradeSignalReport == null,
                             isTwMarket = effectiveIsTw,
                             horizon = signalHorizon,
-                            onOpenDetail = { activeAnalysisTab = TradingAnalysisTab.TRADE_SIGNAL }
+                            onOpenDetail = { activeAnalysisTabName = TradingAnalysisTab.TRADE_SIGNAL.name }
                         )
 
                         // 8. Day-Trading / Short-Term Intraday Radar Summary (當沖／短線雷達 — 重點資訊，點擊進入三頁籤詳細頁)
@@ -580,7 +587,7 @@ fun StockDetailScreen(
                                 report = dayTradeReport,
                                 isLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
                                 isTwMarket = effectiveIsTw,
-                                onOpenDetail = { activeAnalysisTab = TradingAnalysisTab.DAY_TRADE }
+                                onOpenDetail = { activeAnalysisTabName = TradingAnalysisTab.DAY_TRADE.name }
                             )
                         }
 
@@ -594,7 +601,7 @@ fun StockDetailScreen(
                             onRunDiagnosis = { forceRefresh ->
                                 onRequestAiDiagnosis(tradeSignalReport, forceRefresh)
                             },
-                            onOpenDetail = { activeAnalysisTab = TradingAnalysisTab.AI_DIAGNOSIS }
+                            onOpenDetail = { activeAnalysisTabName = TradingAnalysisTab.AI_DIAGNOSIS.name }
                         )
 
                         if (!isMarketIndex) {
@@ -604,7 +611,7 @@ fun StockDetailScreen(
                                     afterHoursData = afterHoursData,
                                     isExpanded = afterHoursExpanded,
                                     onToggleExpanded = { afterHoursExpanded = !afterHoursExpanded },
-                                    onOpenDetail = { activeAfterHoursDetail = it }
+                                    onOpenDetail = { activeAfterHoursDetailName = it.name }
                                 )
                             }
                         }

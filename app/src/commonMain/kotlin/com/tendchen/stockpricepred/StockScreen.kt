@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -60,7 +61,11 @@ import androidx.compose.ui.text.TextStyle
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun StockScreen(modifier: Modifier = Modifier, viewModel: StockViewModel = remember { StockViewModel() }) {
+fun StockScreen(
+    modifier: Modifier = Modifier,
+    viewModel: StockViewModel = remember { StockViewModel() },
+    manageViewModelLifecycle: Boolean = true
+) {
     val cjkFont = FontFamily(Font(Res.font.noto_sans_tc))
     val cjkTypography = Typography(
         displayLarge = TextStyle(fontFamily = cjkFont),
@@ -81,19 +86,31 @@ fun StockScreen(modifier: Modifier = Modifier, viewModel: StockViewModel = remem
     )
 
     MaterialTheme(typography = cjkTypography) {
-        StockScreenContent(modifier = modifier, viewModel = viewModel, cjkFont = cjkFont)
+        StockScreenContent(
+            modifier = modifier,
+            viewModel = viewModel,
+            manageViewModelLifecycle = manageViewModelLifecycle,
+            cjkFont = cjkFont
+        )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cjkFont: FontFamily) {
+private fun StockScreenContent(
+    modifier: Modifier,
+    viewModel: StockViewModel,
+    manageViewModelLifecycle: Boolean,
+    cjkFont: FontFamily
+) {
     val cjkTextStyle = TextStyle(fontFamily = cjkFont)
 
     CompositionLocalProvider(LocalTextStyle provides cjkTextStyle) {
-        DisposableEffect(viewModel) {
-            onDispose {
-                viewModel.onCleared()
+        if (manageViewModelLifecycle) {
+            DisposableEffect(viewModel) {
+                onDispose {
+                    viewModel.onCleared()
+                }
             }
         }
 
@@ -157,8 +174,8 @@ private fun StockScreenContent(modifier: Modifier, viewModel: StockViewModel, cj
     var showNoResults by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showGeminiConfigDialog by remember { mutableStateOf(false) }
-    var showInfoScreen by remember { mutableStateOf(false) }
-    var showPortfolioScreen by remember { mutableStateOf(false) }
+    var showInfoScreen by rememberSaveable { mutableStateOf(false) }
+    var showPortfolioScreen by rememberSaveable { mutableStateOf(false) }
     var showQuickTradeDialog by remember { mutableStateOf(false) }
     var quickTradeSymbol by remember { mutableStateOf("") }
     var quickTradeType by remember { mutableStateOf(TradeType.BUY) }
