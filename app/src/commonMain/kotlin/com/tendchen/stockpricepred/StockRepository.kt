@@ -1908,6 +1908,7 @@ internal data class TwRealtimeQuote(
                 val regularMarketPrice = metaObj?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull
                 val regularMarketTime = metaObj?.get("regularMarketTime")?.jsonPrimitive?.longOrNull
                 val chartPreviousClose = metaObj?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull
+                val metaPreviousClose = metaObj?.get("previousClose")?.jsonPrimitive?.doubleOrNull
                 val regularMarketDayHigh = metaObj?.get("regularMarketDayHigh")?.jsonPrimitive?.doubleOrNull ?: intradayHighFallback
                 val regularMarketDayLow = metaObj?.get("regularMarketDayLow")?.jsonPrimitive?.doubleOrNull ?: intradayLowFallback
 
@@ -1989,7 +1990,13 @@ internal data class TwRealtimeQuote(
                     } else {
                         regularMarketPrice ?: realtimeTw?.price ?: filteredHistoryCloses.lastOrNull() ?: 0.0
                     }
-                    val prevClose = realtimeTw?.prevClose ?: (if (filteredHistoryCloses.size >= 2) filteredHistoryCloses[filteredHistoryCloses.size - 2] else (chartPreviousClose ?: regPrice))
+                    val prevClose = resolveQuotePreviousClose(
+                        realtimeTwPrevClose = realtimeTw?.prevClose,
+                        metaPreviousClose = metaPreviousClose,
+                        metaChartPreviousClose = chartPreviousClose,
+                        filteredHistoryCloses = filteredHistoryCloses,
+                        regularPrice = regPrice
+                    )
                     val regChange = regPrice - prevClose
                     val regPercentChange = if (prevClose != 0.0) (regChange / prevClose) * 100 else 0.0
                     val finalDayHigh = realtimeTw?.high ?: regularMarketDayHigh
@@ -2047,8 +2054,8 @@ internal data class TwRealtimeQuote(
 
                     val quote = StockQuote(
                         currentPrice = regPrice,
-                        change = ((regChange * 100).toInt() / 100.0),
-                        percentChange = ((regPercentChange * 100).toInt() / 100.0),
+                        change = round(regChange * 100.0) / 100.0,
+                        percentChange = round(regPercentChange * 100.0) / 100.0,
                         dayHigh = finalDayHigh,
                         dayLow = finalDayLow,
                         afterHoursPrice = resolvedExt?.price,
@@ -2871,6 +2878,26 @@ internal data class TwRealtimeQuote(
 
         // 3. Before Regular open (Pre-market / Overnight): show overnight + pre-market
         return preAndOvernightSeries()
+    }
+
+    /**
+     * Resolves yesterday's official closing price for daily change & sparkline baseline.
+     * Prefers TWSE MIS official previous close (TW) and Yahoo 1d meta `previousClose` / `chartPreviousClose`
+     * over `filteredHistoryCloses[size - 2]`, because Yahoo's `1d` daily history array can omit/null out
+     * the previous trading day's bar (or not yet include today's bar), which would shift `size - 2` back by a day.
+     */
+    internal fun resolveQuotePreviousClose(
+        realtimeTwPrevClose: Double?,
+        metaPreviousClose: Double?,
+        metaChartPreviousClose: Double?,
+        filteredHistoryCloses: List<Double>,
+        regularPrice: Double
+    ): Double {
+        return realtimeTwPrevClose?.takeIf { it.isFinite() && it > 0.0 }
+            ?: metaPreviousClose?.takeIf { it.isFinite() && it > 0.0 }
+            ?: metaChartPreviousClose?.takeIf { it.isFinite() && it > 0.0 }
+            ?: (if (filteredHistoryCloses.size >= 2) filteredHistoryCloses[filteredHistoryCloses.size - 2].takeIf { it.isFinite() && it > 0.0 } else null)
+            ?: regularPrice
     }
 
     internal fun mergeUsOvernightIntoParsedChart(

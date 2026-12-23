@@ -2441,4 +2441,47 @@ class StockDetailTest {
         assertEquals(postEnd + 300, overnightRes.overnightStartTs)
         assertEquals(postEnd + 300, overnightRes.overnightEndTs)
     }
+
+    @Test
+    fun resolveQuotePreviousClose_prefersMetaPreviousCloseOverHistoryFallback() {
+        // When Yahoo 1d history drops yesterday's null bar, history[size - 2] is 2 days ago (141.44),
+        // while meta.previousClose / chartPreviousClose has the real previous close (134.93).
+        val prev = repository.resolveQuotePreviousClose(
+            realtimeTwPrevClose = null,
+            metaPreviousClose = 134.93,
+            metaChartPreviousClose = 134.93,
+            filteredHistoryCloses = listOf(137.77, 141.22, 141.44, 136.52),
+            regularPrice = 136.52
+        )
+        assertEquals(134.93, prev, 0.0001)
+
+        // TWSE MIS official prevClose takes top priority when available
+        val twPrev = repository.resolveQuotePreviousClose(
+            realtimeTwPrevClose = 2145.0,
+            metaPreviousClose = 2140.0,
+            metaChartPreviousClose = 2140.0,
+            filteredHistoryCloses = listOf(2100.0, 2065.0),
+            regularPrice = 2065.0
+        )
+        assertEquals(2145.0, twPrev, 0.0001)
+
+        // Falls back to chartPreviousClose, then history[size - 2], then regularPrice
+        val chartFallback = repository.resolveQuotePreviousClose(
+            realtimeTwPrevClose = null,
+            metaPreviousClose = null,
+            metaChartPreviousClose = 341.54,
+            filteredHistoryCloses = listOf(330.0, 342.28),
+            regularPrice = 342.28
+        )
+        assertEquals(341.54, chartFallback, 0.0001)
+
+        val historyFallback = repository.resolveQuotePreviousClose(
+            realtimeTwPrevClose = null,
+            metaPreviousClose = null,
+            metaChartPreviousClose = null,
+            filteredHistoryCloses = listOf(100.0, 105.0, 108.0),
+            regularPrice = 108.0
+        )
+        assertEquals(105.0, historyFallback, 0.0001)
+    }
 }
