@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.TimeSource
@@ -300,6 +301,19 @@ class StockViewModel {
     private val _geminiModelsError = MutableStateFlow<String?>(null)
     val geminiModelsError: StateFlow<String?> = _geminiModelsError.asStateFlow()
 
+    private val _signalRadar = MutableStateFlow(SignalRadarSnapshot(market = _market.value))
+    val signalRadar: StateFlow<SignalRadarSnapshot> = _signalRadar.asStateFlow()
+
+    private val _radarNotificationsEnabled = MutableStateFlow(
+        storage.getString(PREF_RADAR_NOTIFICATIONS_ENABLED, "false") == "true"
+    )
+    val radarNotificationsEnabled: StateFlow<Boolean> = _radarNotificationsEnabled.asStateFlow()
+
+    private val _radarIncludeHotStocks = MutableStateFlow(
+        storage.getString(PREF_RADAR_INCLUDE_HOT_STOCKS, "true") != "false"
+    )
+    val radarIncludeHotStocks: StateFlow<Boolean> = _radarIncludeHotStocks.asStateFlow()
+
     private var txSeqCounter = 0L
     private var searchJob: Job? = null
     private var detailJob: Job? = null
@@ -318,10 +332,13 @@ class StockViewModel {
     private var visitJob: Job? = null
     private var visitHeartbeatJob: Job? = null
     private var quoteSchedulerJob: Job? = null
+    private var radarJob: Job? = null
+    private var radarAutoLoopJob: Job? = null
     private val schedulerWakeChannel = Channel<Unit>(Channel.CONFLATED)
     private val monotonicClockStart = TimeSource.Monotonic.markNow()
     private val newsArticleCache = mutableMapOf<String, NewsArticleContent>()
     private val aiDiagnosisCache = mutableMapOf<String, Pair<Long, AiDiagnosisResult>>()
+    private val signalRadarCache = mutableMapOf<String, SignalRadarSnapshot>()
 
     init {
         viewModelScope.launch {
@@ -333,6 +350,8 @@ class StockViewModel {
         syncUsIndicesPolling()
         refreshHomeMarketSectors(forceRefresh = false)
         restartQuoteScheduler()
+        syncBackgroundRadarWorker(_radarNotificationsEnabled.value)
+        startRadarAutoScanLoop()
     }
 
     private fun nowElapsedMs(): Long = monotonicClockStart.elapsedNow().inWholeMilliseconds
@@ -770,6 +789,13 @@ class StockViewModel {
             syncUsIndicesPolling()
             refreshHomeMarketSectors(forceRefresh = false)
             restartQuoteScheduler()
+            val cachedRadar = signalRadarCache[newMarket]
+            if (cachedRadar != null && (currentEpochSeconds() - cachedRadar.scannedAtEpochSec) <= 600L) {
+                _signalRadar.value = cachedRadar
+            } else {
+                _signalRadar.value = SignalRadarSnapshot(market = newMarket)
+                scanSignalRadar(forceRefresh = false)
+            }
         }
     }
 
@@ -1486,6 +1512,158 @@ class StockViewModel {
         }
     }
 
+    private fun startRadarAutoScanLoop() {
+        radarAutoLoopJob?.cancel()
+        radarAutoLoopJob = viewModelScope.launch {
+            delay(5_000L)
+            while (isActive) {
+                scanSignalRadar(forceRefresh = false, dispatchNotifications = true)
+                delay(15L * 60L * 1000L)
+            }
+        }
+    }
+
+    fun setRadarNotificationsEnabled(enabled: Boolean) {
+        _radarNotificationsEnabled.value = enabled
+        storage.putString(PREF_RADAR_NOTIFICATIONS_ENABLED, enabled.toString())
+        syncBackgroundRadarWorker(enabled)
+        if (enabled && hasSystemNotificationPermission()) {
+            val currentAlerts = _signalRadar.value.triggeredAlerts
+            if (currentAlerts.isNotEmpty()) {
+                dispatchRadarNotifications(currentAlerts, _signalRadar.value.market, ignoreCooldown = false)
+            } else {
+                scanSignalRadar(forceRefresh = false, dispatchNotifications = true)
+            }
+        }
+    }
+
+    fun setRadarIncludeHotStocks(include: Boolean) {
+        if (_radarIncludeHotStocks.value != include) {
+            _radarIncludeHotStocks.value = include
+            storage.putString(PREF_RADAR_INCLUDE_HOT_STOCKS, include.toString())
+            scanSignalRadar(forceRefresh = true, dispatchNotifications = true)
+        }
+    }
+
+    fun scanSignalRadar(
+        forceRefresh: Boolean = false,
+        dispatchNotifications: Boolean = true
+    ) {
+        val targetMarket = _market.value
+        val nowSec = currentEpochSeconds()
+        val cached = signalRadarCache[targetMarket]
+        if (!forceRefresh && cached != null && !cached.isLoading && (nowSec - cached.scannedAtEpochSec) <= 600L) {
+            _signalRadar.value = cached
+            if (dispatchNotifications && _radarNotificationsEnabled.value) {
+                dispatchRadarNotifications(cached.triggeredAlerts, targetMarket, ignoreCooldown = false)
+            }
+            return
+        }
+
+        radarJob?.cancel()
+        val existing = signalRadarCache[targetMarket] ?: _signalRadar.value.takeIf { it.market == targetMarket }
+        _signalRadar.value = (existing ?: SignalRadarSnapshot(market = targetMarket)).copy(
+            market = targetMarket,
+            isLoading = true,
+            progressText = "準備掃描名片清單與熱門股…",
+            errorMessage = null
+        )
+
+        radarJob = viewModelScope.launch {
+            val horizon = TradeSignalHorizon.fromCode(
+                storage.getString("trading_signal_horizon", TradeSignalHorizon.SHORT.code)
+            )
+            val riskProfile = PositionRiskProfile.fromCode(
+                storage.getString("trading_position_risk_profile", PositionRiskProfile.BALANCED.code)
+            )
+            val currentPortfolio = calculatePortfolioSummary(
+                market = targetMarket,
+                transactions = _tradeTransactions.value,
+                quotes = _uiState.value,
+                todayDate = todayPortfolioDate(if (targetMarket == "TW") 8 else -5),
+                costMethod = _portfolioCostMethod.value
+            )
+            val snapshot = repository.scanSignalRadar(
+                market = targetMarket,
+                watchlistSymbols = _symbols.value,
+                existingQuotes = _uiState.value,
+                positionsBySymbol = currentPortfolio.positionsBySymbol,
+                includeHotStocks = _radarIncludeHotStocks.value,
+                horizon = horizon,
+                riskProfile = riskProfile,
+                forceRefreshHotList = forceRefresh,
+                onProgress = { msg ->
+                    if (_market.value == targetMarket) {
+                        _signalRadar.update { cur -> cur.copy(progressText = msg) }
+                    }
+                }
+            )
+            signalRadarCache[targetMarket] = snapshot
+            if (_market.value == targetMarket) {
+                _signalRadar.value = snapshot
+            }
+            if (dispatchNotifications && _radarNotificationsEnabled.value) {
+                dispatchRadarNotifications(snapshot.triggeredAlerts, targetMarket, ignoreCooldown = false)
+            }
+        }
+    }
+
+    fun notifyTriggeredAlertsNow(): Int {
+        if (!hasSystemNotificationPermission()) return 0
+        val snap = _signalRadar.value
+        return dispatchRadarNotifications(snap.triggeredAlerts, snap.market, ignoreCooldown = true)
+    }
+
+    private fun dispatchRadarNotifications(
+        triggeredAlerts: List<RadarScanItem>,
+        marketCode: String,
+        ignoreCooldown: Boolean
+    ): Int {
+        if (!areSystemNotificationsSupported() || !hasSystemNotificationPermission()) return 0
+        if (triggeredAlerts.isEmpty()) return 0
+
+        val nowSec = currentEpochSeconds()
+        val cooldownMap = deserializeAlertCooldownMap(
+            storage.getString(PREF_RADAR_ALERT_COOLDOWNS, ""),
+            nowSec
+        )
+        val toSend = if (ignoreCooldown) {
+            triggeredAlerts.take(4)
+        } else {
+            filterNewlyTriggeredAlerts(triggeredAlerts, cooldownMap, nowSec).take(4)
+        }
+        if (toSend.isEmpty()) return 0
+
+        toSend.forEach { item ->
+            val (title, body) = buildTradeNotificationContent(item)
+            val notifId = ("${item.symbol}_${item.alertType.name}".hashCode() and 0x7FFFFFFF)
+            showTradeAlertNotification(
+                notificationId = notifId,
+                symbol = item.symbol,
+                market = marketCode,
+                title = title,
+                body = body
+            )
+            cooldownMap[buildAlertCooldownKey(item.symbol, item.alertType)] = nowSec
+        }
+        storage.putString(PREF_RADAR_ALERT_COOLDOWNS, serializeAlertCooldownMap(cooldownMap, nowSec))
+        return toSend.size
+    }
+
+    fun openSymbolFromNotification(symbol: String, market: String? = null) {
+        val cleanSymbol = symbol.uppercase().trim()
+        if (cleanSymbol.isBlank()) return
+        val inferredMarket = when {
+            market != null && (market.equals("TW", ignoreCase = true) || market.equals("US", ignoreCase = true)) -> market.uppercase()
+            cleanSymbol.endsWith(".TW") || cleanSymbol.endsWith(".TWO") -> "TW"
+            else -> "US"
+        }
+        if (_market.value != inferredMarket) {
+            setMarket(inferredMarket)
+        }
+        openStockDetail(cleanSymbol)
+    }
+
     fun onCleared() {
         detailJob?.cancel()
         tradingRefreshJob?.cancel()
@@ -1503,6 +1681,8 @@ class StockViewModel {
         visitJob?.cancel()
         visitHeartbeatJob?.cancel()
         quoteSchedulerJob?.cancel()
+        radarJob?.cancel()
+        radarAutoLoopJob?.cancel()
         schedulerWakeChannel.close()
         _isRefreshing.value = false
         _isTradingRefreshing.value = false

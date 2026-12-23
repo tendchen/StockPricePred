@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
@@ -158,6 +160,9 @@ private fun StockScreenContent(
     val availableGeminiModels by viewModel.availableGeminiModels.collectAsState()
     val isLoadingGeminiModels by viewModel.isLoadingGeminiModels.collectAsState()
     val geminiModelsError by viewModel.geminiModelsError.collectAsState()
+    val signalRadar by viewModel.signalRadar.collectAsState()
+    val radarNotificationsEnabled by viewModel.radarNotificationsEnabled.collectAsState()
+    val radarIncludeHotStocks by viewModel.radarIncludeHotStocks.collectAsState()
 
     val portfolioSummary = remember(market, tradeTransactions, uiState, portfolioCostMethod) {
         calculatePortfolioSummary(
@@ -176,7 +181,14 @@ private fun StockScreenContent(
     var showGeminiConfigDialog by remember { mutableStateOf(false) }
     var showInfoScreen by rememberSaveable { mutableStateOf(false) }
     var showPortfolioScreen by rememberSaveable { mutableStateOf(false) }
+    var showSignalRadarScreen by rememberSaveable { mutableStateOf(false) }
     var showQuickTradeDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedSymbol) {
+        if (selectedSymbol != null) {
+            showInfoScreen = false
+        }
+    }
     var quickTradeSymbol by remember { mutableStateOf("") }
     var quickTradeType by remember { mutableStateOf(TradeType.BUY) }
     val coroutineScope = rememberCoroutineScope()
@@ -427,6 +439,21 @@ private fun StockScreenContent(
                 onDeleteTrade = { id -> viewModel.deleteTradeTransaction(id) },
                 onBack = { showPortfolioScreen = false }
             )
+        } else if (showSignalRadarScreen) {
+            StockSignalRadarScreen(
+                snapshot = signalRadar,
+                isTwMarket = isTwMarket,
+                watchlistSymbols = symbols,
+                notificationsEnabled = radarNotificationsEnabled,
+                includeHotStocks = radarIncludeHotStocks,
+                onSetNotificationsEnabled = { viewModel.setRadarNotificationsEnabled(it) },
+                onSetIncludeHotStocks = { viewModel.setRadarIncludeHotStocks(it) },
+                onRescan = { viewModel.scanSignalRadar(forceRefresh = true) },
+                onNotifyNow = { viewModel.notifyTriggeredAlertsNow() },
+                onOpenStock = { sym -> viewModel.openStockDetail(sym) },
+                onAddToWatchlist = { sym -> viewModel.addSymbol(sym) },
+                onBack = { showSignalRadarScreen = false }
+            )
         } else {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -618,6 +645,50 @@ private fun StockScreenContent(
 
                 Spacer(modifier = Modifier.width(2.dp))
 
+                val triggeredAlertCount = signalRadar.triggeredAlerts.size
+                val hasStopAlert = signalRadar.triggeredAlerts.any { it.alertType == RadarAlertType.STOP_TRIGGERED }
+                Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                    IconButton(
+                        onClick = {
+                            showSignalRadarScreen = true
+                            viewModel.scanSignalRadar(forceRefresh = false)
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Notifications,
+                            contentDescription = "買賣點雷達與通知",
+                            tint = when {
+                                hasStopAlert -> Color(0xFFC62828)
+                                triggeredAlertCount > 0 -> Color(0xFF00796B)
+                                radarNotificationsEnabled -> MaterialTheme.colorScheme.primary
+                                else -> Color.Gray
+                            },
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    if (triggeredAlertCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 2.dp, end = 1.dp)
+                                .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
+                                .clip(CircleShape)
+                                .background(if (hasStopAlert) Color(0xFFC62828) else Color(0xFFE65100))
+                                .padding(horizontal = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (triggeredAlertCount > 9) "9+" else "$triggeredAlertCount",
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 10.sp
+                            )
+                        }
+                    }
+                }
+
                 IconButton(onClick = { showSettingsDialog = true }, modifier = Modifier.size(34.dp)) {
                     Icon(
                         imageVector = Icons.Default.Settings,
@@ -697,6 +768,18 @@ private fun StockScreenContent(
                             quickTradeType = TradeType.BUY
                             showQuickTradeDialog = true
                         }
+                    )
+                }
+
+                item(key = if (isTwMarket) "__tw_signal_radar_banner__" else "__us_signal_radar_banner__") {
+                    HomeSignalRadarBannerCard(
+                        snapshot = signalRadar,
+                        notificationsEnabled = radarNotificationsEnabled,
+                        onOpenRadar = {
+                            showSignalRadarScreen = true
+                            viewModel.scanSignalRadar(forceRefresh = false)
+                        },
+                        onOpenStock = { sym -> viewModel.openStockDetail(sym) }
                     )
                 }
 

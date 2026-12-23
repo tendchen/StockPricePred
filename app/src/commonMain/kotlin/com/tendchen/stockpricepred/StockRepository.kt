@@ -7253,4 +7253,340 @@ internal data class TwRealtimeQuote(
             )
         }
     }
+
+    private val hotStocksCache = mutableMapOf<Boolean, Pair<Long, List<HotStockCandidate>>>()
+
+    suspend fun fetchHotStocks(
+        isTwMarket: Boolean,
+        limit: Int = 12,
+        forceRefresh: Boolean = false
+    ): List<HotStockCandidate> {
+        val now = currentEpochSeconds()
+        val cached = hotStocksCache[isTwMarket]
+        if (!forceRefresh && cached != null && (now - cached.first) <= 900L && cached.second.isNotEmpty()) {
+            return cached.second.take(limit)
+        }
+
+        val merged = coroutineScope {
+            if (isTwMarket) {
+                val twseDeferred = async {
+                    try {
+                        parseTwseTopVolumeStocks(api.getTwseTopVolumeStocks())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                }
+                val trendingDeferred = async {
+                    try {
+                        parseYahooTrendingSymbols(api.getYahooTrending("TW", count = 18), isTwMarket = true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                }
+                mergeHotStockCandidates(
+                    primary = twseDeferred.await(),
+                    secondary = trendingDeferred.await(),
+                    isTwMarket = true,
+                    limit = limit
+                )
+            } else {
+                val activesDeferred = async {
+                    try {
+                        parseYahooMostActivesSymbols(api.getYahooMostActives(count = 18))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                }
+                val trendingDeferred = async {
+                    try {
+                        parseYahooTrendingSymbols(api.getYahooTrending("US", count = 18), isTwMarket = false)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                }
+                mergeHotStockCandidates(
+                    primary = activesDeferred.await(),
+                    secondary = trendingDeferred.await(),
+                    isTwMarket = false,
+                    limit = limit
+                )
+            }
+        }
+        if (merged.isNotEmpty()) {
+            hotStocksCache[isTwMarket] = now to merged
+        }
+        return merged.take(limit)
+    }
+
+    private suspend fun fetchRadarItemForSymbol(
+        symbol: String,
+        isTwMarket: Boolean,
+        existingQuote: StockQuote?,
+        fallbackName: String?,
+        sources: Set<RadarSource>,
+        hotReason: String?,
+        holdingPosition: StockPositionSummary?,
+        horizon: TradeSignalHorizon,
+        riskProfile: PositionRiskProfile
+    ): RadarScanItem? {
+        return try {
+            val jsonStr = api.getChart(symbol, range = "6mo", interval = "1d")
+            val result = safeParseJson(jsonStr)?.jsonObject
+                ?.get("chart")?.jsonObject
+                ?.get("result")?.jsonArray
+                ?.firstOrNull()?.jsonObject
+                ?: return null
+            val meta = result["meta"]?.jsonObject
+            val tzOffset = meta?.get("gmtoffset")?.jsonPrimitive?.longOrNull
+                ?: if (isTwMarket) 28800L else -18000L
+
+            val timestampsArr = result["timestamp"]?.jsonArray ?: emptyList()
+            val quoteObj = result["indicators"]?.jsonObject
+                ?.get("quote")?.jsonArray
+                ?.firstOrNull()?.jsonObject
+            val openArr = quoteObj?.get("open")?.jsonArray ?: emptyList()
+            val highArr = quoteObj?.get("high")?.jsonArray ?: emptyList()
+            val lowArr = quoteObj?.get("low")?.jsonArray ?: emptyList()
+            val closeArr = quoteObj?.get("close")?.jsonArray ?: emptyList()
+            val volumeArr = quoteObj?.get("volume")?.jsonArray ?: emptyList()
+
+            val timestamps = mutableListOf<Long>()
+            val opens = mutableListOf<Double>()
+            val highs = mutableListOf<Double>()
+            val lows = mutableListOf<Double>()
+            val closes = mutableListOf<Double>()
+            val volumes = mutableListOf<Double>()
+
+            val count = minOf(timestampsArr.size, closeArr.size)
+            for (i in 0 until count) {
+                val ts = timestampsArr[i].jsonPrimitive.longOrNull ?: continue
+                val close = closeArr[i].jsonPrimitive.doubleOrNull ?: continue
+                if (!close.isFinite() || close <= 0.0) continue
+                val open = if (i < openArr.size) openArr[i].jsonPrimitive.doubleOrNull?.takeIf { it > 0.0 } ?: close else close
+                val high = if (i < highArr.size) highArr[i].jsonPrimitive.doubleOrNull?.takeIf { it > 0.0 } ?: close else close
+                val low = if (i < lowArr.size) lowArr[i].jsonPrimitive.doubleOrNull?.takeIf { it > 0.0 } ?: close else close
+                val vol = if (i < volumeArr.size) volumeArr[i].jsonPrimitive.doubleOrNull ?: 0.0 else 0.0
+                timestamps.add(ts)
+                opens.add(open)
+                highs.add(maxOf(high, open, close))
+                lows.add(minOf(low, open, close))
+                closes.add(close)
+                volumes.add(vol)
+            }
+
+            val techPoints = computeTechnicalPoints(
+                timestamps = timestamps,
+                closes = closes,
+                volumes = volumes,
+                isTwMarket = isTwMarket,
+                tzOffsetSec = tzOffset,
+                opens = opens,
+                highs = highs,
+                lows = lows
+            )
+            if (techPoints.size < 10) return null
+
+            val metaPrice = meta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+            val metaPrev = meta?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+                ?: meta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+            val metaName = meta?.get("shortName")?.jsonPrimitive?.contentOrNull
+                ?: meta?.get("longName")?.jsonPrimitive?.contentOrNull
+
+            val effectiveQuote = existingQuote?.takeIf { it.currentPrice > 0.0 } ?: run {
+                val regPrice = metaPrice ?: closes.lastOrNull() ?: return null
+                val prevClose = resolveQuotePreviousClose(
+                    realtimeTwPrevClose = null,
+                    metaPreviousClose = metaPrev,
+                    metaChartPreviousClose = metaPrev,
+                    filteredHistoryCloses = closes,
+                    regularPrice = regPrice
+                )
+                val diff = regPrice - prevClose
+                val pct = if (prevClose > 0.0) (diff / prevClose) * 100.0 else 0.0
+                StockQuote(
+                    currentPrice = regPrice,
+                    change = round(diff * 100.0) / 100.0,
+                    percentChange = round(pct * 100.0) / 100.0,
+                    dayHigh = null,
+                    dayLow = null,
+                    afterHoursPrice = null,
+                    afterHoursChange = null,
+                    afterHoursPercentChange = null,
+                    afterHoursTime = null,
+                    lastUpdated = "",
+                    chartPoints = emptyList(),
+                    chartTimestamps = emptyList(),
+                    chartVolumes = emptyList(),
+                    previousClose = prevClose.toFloat(),
+                    backtestProbability = 0.5f,
+                    backtestReturn = 0f,
+                    hasBacktestData = false,
+                    companyName = fallbackName ?: metaName
+                )
+            }
+
+            val resolvedName = when {
+                isTwMarket -> {
+                    val twName = getTwNameMap(8)[symbol.uppercase().trim()]
+                    if (!twName.isNullOrBlank()) twName
+                    else fallbackName?.takeIf { it.isNotBlank() }
+                        ?: effectiveQuote.companyName?.takeIf { it.isNotBlank() }
+                        ?: symbol
+                }
+                else -> fallbackName?.takeIf { it.isNotBlank() }
+                    ?: usCompanyNameMap[symbol.uppercase().trim()]
+                    ?: effectiveQuote.companyName?.takeIf { it.isNotBlank() }
+                    ?: metaName?.takeIf { it.isNotBlank() }
+                    ?: symbol
+            }
+
+            evaluateRadarScanItem(
+                symbol = symbol,
+                displayName = resolvedName,
+                isTwMarket = isTwMarket,
+                quote = effectiveQuote,
+                technicalPoints = techPoints,
+                sources = sources,
+                hotReason = hotReason,
+                holdingPosition = holdingPosition,
+                horizon = horizon,
+                riskProfile = riskProfile
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    suspend fun scanSignalRadar(
+        market: String,
+        watchlistSymbols: List<String>,
+        existingQuotes: Map<String, StockQuote?> = emptyMap(),
+        positionsBySymbol: Map<String, StockPositionSummary> = emptyMap(),
+        includeHotStocks: Boolean = true,
+        horizon: TradeSignalHorizon = TradeSignalHorizon.SHORT,
+        riskProfile: PositionRiskProfile = PositionRiskProfile.BALANCED,
+        forceRefreshHotList: Boolean = false,
+        onProgress: (String) -> Unit = {}
+    ): SignalRadarSnapshot {
+        val isTw = market.equals("TW", ignoreCase = true)
+        onProgress(if (includeHotStocks) "正在取得${if (isTw) "台股" else "美股"}熱門股清單…" else "正在準備名片清單掃描…")
+
+        val hotCandidates = if (includeHotStocks) {
+            fetchHotStocks(isTwMarket = isTw, limit = 12, forceRefresh = forceRefreshHotList)
+        } else {
+            emptyList()
+        }
+
+        data class ScanTarget(
+            val symbol: String,
+            val sources: MutableSet<RadarSource>,
+            var fallbackName: String? = null,
+            var hotReason: String? = null
+        )
+
+        val targets = LinkedHashMap<String, ScanTarget>()
+        // 1. Open holdings first
+        positionsBySymbol.values.filter { it.isOpen }.forEach { pos ->
+            val sym = pos.symbol.uppercase().trim()
+            if (sym.isNotBlank() && !isMarketIndexSymbol(sym)) {
+                targets.getOrPut(sym) { ScanTarget(sym, mutableSetOf()) }.sources.add(RadarSource.HOLDING)
+            }
+        }
+        // 2. Watchlist (個股名片清單)
+        watchlistSymbols.forEach { raw ->
+            val sym = raw.uppercase().trim()
+            if (sym.isNotBlank() && !isMarketIndexSymbol(sym)) {
+                targets.getOrPut(sym) { ScanTarget(sym, mutableSetOf()) }.sources.add(RadarSource.WATCHLIST)
+            }
+        }
+        // 3. Hot stocks
+        hotCandidates.forEach { cand ->
+            val sym = cand.symbol.uppercase().trim()
+            if (sym.isNotBlank() && !isMarketIndexSymbol(sym)) {
+                val entry = targets.getOrPut(sym) { ScanTarget(sym, mutableSetOf()) }
+                entry.sources.add(RadarSource.HOT)
+                if (entry.fallbackName.isNullOrBlank() && !cand.name.isNullOrBlank()) {
+                    entry.fallbackName = cand.name
+                }
+                if (entry.hotReason == null) {
+                    entry.hotReason = cand.hotReason
+                }
+            }
+        }
+
+        val targetList = targets.values.toList()
+        val total = targetList.size
+        val results = mutableListOf<RadarScanItem>()
+        var done = 0
+
+        for (chunk in targetList.chunked(4)) {
+            val batch = coroutineScope {
+                chunk.map { target ->
+                    async {
+                        val normPosKey = normalizePortfolioSymbol(target.symbol, market)
+                        val pos = positionsBySymbol[target.symbol] ?: positionsBySymbol[normPosKey]
+                        fetchRadarItemForSymbol(
+                            symbol = target.symbol,
+                            isTwMarket = isTw,
+                            existingQuote = existingQuotes[target.symbol],
+                            fallbackName = target.fallbackName,
+                            sources = target.sources.toSet(),
+                            hotReason = target.hotReason,
+                            holdingPosition = pos,
+                            horizon = horizon,
+                            riskProfile = riskProfile
+                        )
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            results.addAll(batch)
+            done += chunk.size
+            onProgress("已掃描 $done / $total 檔標的…")
+        }
+
+        val nowSec = currentEpochSeconds()
+        val timeLabel = formatEpochSecToHHmm(nowSec, tzOffsetSec = 28800L)
+
+        val triggered = results
+            .filter { it.alertType != RadarAlertType.NONE }
+            .sortedWith(
+                compareByDescending<RadarScanItem> { it.alertType.priority }
+                    .thenByDescending { if (it.isHolding) 2 else if (it.isInWatchlist) 1 else 0 }
+                    .thenByDescending { it.recommendScore }
+            )
+
+        val hotRecs = results
+            .filter { RadarSource.HOT in it.sources }
+            .sortedByDescending { it.recommendScore }
+
+        val watchlistScan = results
+            .filter { it.isInWatchlist }
+            .sortedWith(
+                compareByDescending<RadarScanItem> { it.alertType.priority }
+                    .thenByDescending { if (it.isHolding) 1 else 0 }
+                    .thenByDescending { it.recommendScore }
+            )
+
+        return SignalRadarSnapshot(
+            market = if (isTw) "TW" else "US",
+            scannedAtEpochSec = nowSec,
+            scannedAtLabel = timeLabel,
+            triggeredAlerts = triggered,
+            hotRecommendations = hotRecs,
+            watchlistItems = watchlistScan,
+            isLoading = false,
+            progressText = "",
+            errorMessage = if (results.isEmpty() && total > 0) "目前無法取得掃描資料，請稍後重試" else null
+        )
+    }
 }

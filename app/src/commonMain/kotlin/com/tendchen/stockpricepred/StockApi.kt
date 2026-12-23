@@ -211,6 +211,22 @@ class StockApi(private val client: HttpClient = createHttpClient()) {
         }
         return response.bodyAsText()
     }
+
+    suspend fun getYahooTrending(region: String, count: Int = 15): String {
+        val cleanRegion = region.uppercase().trim().encodeURLPathPart()
+        val url = "https://query1.finance.yahoo.com/v1/finance/trending/$cleanRegion?count=$count"
+        return client.get(wrapUrl(url)).bodyAsText()
+    }
+
+    suspend fun getYahooMostActives(count: Int = 15): String {
+        val url = "https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?scrIds=most_actives&count=$count"
+        return client.get(wrapUrl(url)).bodyAsText()
+    }
+
+    suspend fun getTwseTopVolumeStocks(): String {
+        val url = "https://openapi.twse.com.tw/v1/exchangeReport/MI_INDEX20"
+        return client.get(wrapUrl(url)).bodyAsText()
+    }
 }
 
 data class YahooSearchQuote(

@@ -95,6 +95,7 @@ kotlin {
                 implementation(libs.androidx.lifecycle.viewmodel.compose)
                 implementation(libs.material)
                 implementation(libs.ktor.client.okhttp)
+                implementation(libs.androidx.work.runtime.ktx)
             }
         }
         val webMain = create("webMain") {
