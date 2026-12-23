@@ -314,10 +314,17 @@ class StockViewModel {
     )
     val radarIncludeHotStocks: StateFlow<Boolean> = _radarIncludeHotStocks.asStateFlow()
 
-    private val _homeRadarBannerVisible = MutableStateFlow(
-        storage.getString(PREF_HOME_RADAR_BANNER_VISIBLE, "true") != "false"
+    private val _homeRadarBannerMode = MutableStateFlow(
+        run {
+            val savedCode = storage.getString(PREF_HOME_RADAR_BANNER_MODE, "").toIntOrNull()
+            when {
+                savedCode != null -> HomeRadarBannerMode.fromCode(savedCode)
+                storage.getString(PREF_HOME_RADAR_BANNER_VISIBLE, "true") == "false" -> HomeRadarBannerMode.HIDDEN
+                else -> HomeRadarBannerMode.EXPANDED
+            }
+        }
     )
-    val homeRadarBannerVisible: StateFlow<Boolean> = _homeRadarBannerVisible.asStateFlow()
+    val homeRadarBannerMode: StateFlow<HomeRadarBannerMode> = _homeRadarBannerMode.asStateFlow()
 
     private var txSeqCounter = 0L
     private var searchJob: Job? = null
@@ -1550,10 +1557,10 @@ class StockViewModel {
         }
     }
 
-    fun setHomeRadarBannerVisible(visible: Boolean) {
-        if (_homeRadarBannerVisible.value != visible) {
-            _homeRadarBannerVisible.value = visible
-            storage.putString(PREF_HOME_RADAR_BANNER_VISIBLE, visible.toString())
+    fun setHomeRadarBannerMode(mode: HomeRadarBannerMode) {
+        if (_homeRadarBannerMode.value != mode) {
+            _homeRadarBannerMode.value = mode
+            storage.putString(PREF_HOME_RADAR_BANNER_MODE, mode.code.toString())
         }
     }
 

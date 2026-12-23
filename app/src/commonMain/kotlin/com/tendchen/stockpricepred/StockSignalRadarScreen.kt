@@ -41,10 +41,10 @@ internal fun StockSignalRadarScreen(
     watchlistSymbols: List<String>,
     notificationsEnabled: Boolean,
     includeHotStocks: Boolean,
-    homeBannerVisible: Boolean = true,
+    homeBannerMode: HomeRadarBannerMode = HomeRadarBannerMode.EXPANDED,
     onSetNotificationsEnabled: (Boolean) -> Unit,
     onSetIncludeHotStocks: (Boolean) -> Unit,
-    onSetHomeBannerVisible: (Boolean) -> Unit = {},
+    onSetHomeBannerMode: (HomeRadarBannerMode) -> Unit = {},
     onRescan: () -> Unit,
     onNotifyNow: () -> Int,
     onOpenStock: (String) -> Unit,
@@ -247,15 +247,20 @@ internal fun StockSignalRadarScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "首頁顯示到價快訊卡",
+                            text = "首頁快訊卡顯示",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Switch(
-                            checked = homeBannerVisible,
-                            onCheckedChange = onSetHomeBannerVisible
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            HomeRadarBannerMode.entries.forEach { option ->
+                                RadarFilterChip(
+                                    label = option.shortLabel,
+                                    selected = option == homeBannerMode,
+                                    onClick = { onSetHomeBannerMode(option) }
+                                )
+                            }
+                        }
                     }
 
                     if (!feedbackMessage.isNullOrBlank()) {
@@ -650,15 +655,17 @@ private fun RadarMiniLevel(
 }
 
 /**
- * Compact Home-screen alert & hot recommendation banner card.
+ * Home-screen signal radar section supporting 隱藏 / 精簡 / 完整 modes,
+ * matching the visual style of HomePortfolioSection and MarketIndicesModeSelectorBar.
  */
 @Composable
-internal fun HomeSignalRadarBannerCard(
+internal fun HomeSignalRadarSection(
     snapshot: SignalRadarSnapshot,
+    mode: HomeRadarBannerMode,
     notificationsEnabled: Boolean,
+    onSelectMode: (HomeRadarBannerMode) -> Unit,
     onOpenRadar: () -> Unit,
     onOpenStock: (String) -> Unit,
-    onHide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val triggered = snapshot.triggeredAlerts
@@ -673,156 +680,285 @@ internal fun HomeSignalRadarBannerCard(
         else -> MaterialTheme.colorScheme.primary
     }
 
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onOpenRadar),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = if (triggered.isNotEmpty()) BorderStroke(1.dp, accent.copy(alpha = 0.32f)) else null
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
+        // Header selector bar matching HomePortfolioSection & MarketIndicesModeSelectorBar
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = "買賣點快訊",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (triggered.isNotEmpty()) accent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.clickable(onClick = onOpenRadar)
+                ) {
+                    Text(
+                        text = if (triggered.isNotEmpty()) "到價 (${triggered.size})" else "雷達",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (triggered.isNotEmpty()) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                if (notificationsEnabled) {
+                    RadarSmallBadge("通知開", Color(0xFF00796B))
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                HomeRadarBannerMode.entries.forEach { option ->
+                    val selected = option == mode
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.clickable { onSelectMode(option) }
+                    ) {
+                        Text(
+                            text = option.shortLabel,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        if (mode == HomeRadarBannerMode.HIDDEN) return@Column
+
+        val summaryParts = buildList {
+            if (stopCount > 0) add("破防守 $stopCount")
+            if (buyCount > 0) add("到買點 $buyCount")
+            if (sellCount > 0) add("到賣點 $sellCount")
+        }.joinToString(" · ")
+
+        if (mode == HomeRadarBannerMode.COMPACT) {
+            // Ultra-compact single-row card
+            val compactText = when {
+                triggered.isNotEmpty() -> {
+                    val topNames = triggered.take(3).joinToString("、") { item ->
+                        if (item.displayName != item.symbol && item.isTwMarket) {
+                            item.displayName.take(4)
+                        } else {
+                            item.symbol.removeSuffix(".TW").removeSuffix(".TWO")
+                        }
+                    }
+                    "$summaryParts｜$topNames"
+                }
+                snapshot.isLoading && snapshot.progressText.isNotBlank() -> snapshot.progressText
+                snapshot.hotRecommendations.isNotEmpty() -> {
+                    val topHot = snapshot.hotRecommendations.first()
+                    val hotName = if (topHot.displayName != topHot.symbol && topHot.isTwMarket) {
+                        topHot.displayName.take(4)
+                    } else {
+                        topHot.symbol.removeSuffix(".TW").removeSuffix(".TWO")
+                    }
+                    "熱門精選：$hotName ${topHot.compositeScore}分（${topHot.stance.label}）· 共 ${snapshot.hotRecommendations.size} 檔"
+                }
+                else -> "點此查看熱門股與名片買賣點雷達"
+            }
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenRadar),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = if (triggered.isNotEmpty()) BorderStroke(1.dp, accent.copy(alpha = 0.28f)) else null
             ) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Notifications,
                         contentDescription = null,
                         tint = accent,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Text(
-                        text = if (triggered.isNotEmpty()) {
-                            "買賣點到價快訊 (${triggered.size})"
-                        } else {
-                            "買賣點雷達與熱門推薦"
-                        },
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (notificationsEnabled) {
-                        RadarSmallBadge("通知開", Color(0xFF00796B))
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    if (snapshot.isLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp)
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-                    Text(
-                        text = "隱藏",
-                        fontSize = 11.sp,
-                        color = Color.Gray,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onHide)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                    Text(
-                        text = "展開",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
+                    Text(
+                        text = compactText,
+                        fontSize = 12.sp,
+                        fontWeight = if (triggered.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (snapshot.isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
+            return@Column
+        }
 
-            if (triggered.isNotEmpty()) {
-                val summaryParts = buildList {
-                    if (stopCount > 0) add("破防守 $stopCount")
-                    if (buyCount > 0) add("到買點 $buyCount")
-                    if (sellCount > 0) add("到賣點 $sellCount")
-                }.joinToString(" · ")
-                Text(
-                    text = "$summaryParts（點擊標的直接看分析）",
-                    fontSize = 11.sp,
-                    color = Color.Gray
-                )
+        // EXPANDED mode: full banner card with directly tappable alert chips
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onOpenRadar),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = if (triggered.isNotEmpty()) BorderStroke(1.dp, accent.copy(alpha = 0.32f)) else null
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    triggered.take(3).forEach { item ->
-                        val chipColor = when (item.alertType) {
-                            RadarAlertType.STOP_TRIGGERED -> Color(0xFFC62828)
-                            RadarAlertType.BUY_TRIGGERED -> Color(0xFF00796B)
-                            RadarAlertType.SELL_TRIGGERED -> Color(0xFFE65100)
-                            RadarAlertType.NONE -> Color.Gray
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Notifications,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = if (triggered.isNotEmpty()) {
+                                "買賣點到價快訊 (${triggered.size})"
+                            } else {
+                                "買賣點雷達與熱門推薦"
+                            },
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (snapshot.isLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp)
+                            Spacer(modifier = Modifier.width(4.dp))
                         }
-                        val shortLabel = if (item.displayName != item.symbol && item.isTwMarket) {
-                            item.displayName.take(4)
-                        } else {
-                            item.symbol.removeSuffix(".TW").removeSuffix(".TWO")
-                        }
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(7.dp))
-                                .clickable { onOpenStock(item.symbol) },
-                            shape = RoundedCornerShape(7.dp),
-                            color = chipColor.copy(alpha = 0.11f)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                        Text(
+                            text = "展開",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                if (triggered.isNotEmpty()) {
+                    Text(
+                        text = "$summaryParts（點擊標的直接看分析）",
+                        fontSize = 11.sp,
+                        color = Color.Gray
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        triggered.take(3).forEach { item ->
+                            val chipColor = when (item.alertType) {
+                                RadarAlertType.STOP_TRIGGERED -> Color(0xFFC62828)
+                                RadarAlertType.BUY_TRIGGERED -> Color(0xFF00796B)
+                                RadarAlertType.SELL_TRIGGERED -> Color(0xFFE65100)
+                                RadarAlertType.NONE -> Color.Gray
+                            }
+                            val shortLabel = if (item.displayName != item.symbol && item.isTwMarket) {
+                                item.displayName.take(4)
+                            } else {
+                                item.symbol.removeSuffix(".TW").removeSuffix(".TWO")
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .clickable { onOpenStock(item.symbol) },
+                                shape = RoundedCornerShape(7.dp),
+                                color = chipColor.copy(alpha = 0.11f)
                             ) {
-                                Text(
-                                    text = "$shortLabel · ${item.alertType.shortLabel}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = chipColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = formatPortfolioUnitPrice(item.currentPrice, item.isTwMarket),
-                                    fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
+                                    Text(
+                                        text = "$shortLabel · ${item.alertType.shortLabel}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = chipColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = formatPortfolioUnitPrice(item.currentPrice, item.isTwMarket),
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
+                } else {
+                    val topHot = snapshot.hotRecommendations.firstOrNull()
+                    val subtitle = when {
+                        snapshot.isLoading && snapshot.progressText.isNotBlank() -> snapshot.progressText
+                        topHot != null -> "熱門精選：${if (topHot.displayName != topHot.symbol) "${topHot.displayName} (${topHot.symbol})" else topHot.symbol} ${topHot.compositeScore}分（${topHot.stance.label}）· 共 ${snapshot.hotRecommendations.size} 檔推薦"
+                        else -> "掃描熱門股與名片清單，自動偵測買賣點並發送到價通知"
+                    }
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-            } else {
-                val topHot = snapshot.hotRecommendations.firstOrNull()
-                val subtitle = when {
-                    snapshot.isLoading && snapshot.progressText.isNotBlank() -> snapshot.progressText
-                    topHot != null -> "熱門精選：${if (topHot.displayName != topHot.symbol) "${topHot.displayName} (${topHot.symbol})" else topHot.symbol} ${topHot.compositeScore}分（${topHot.stance.label}）· 共 ${snapshot.hotRecommendations.size} 檔推薦"
-                    else -> "掃描熱門股與名片清單，自動偵測買賣點並發送到價通知"
-                }
-                Text(
-                    text = subtitle,
-                    fontSize = 11.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }
