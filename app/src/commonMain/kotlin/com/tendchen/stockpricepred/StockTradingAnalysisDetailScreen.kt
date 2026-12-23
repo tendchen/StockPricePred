@@ -36,6 +36,11 @@ internal fun StockTradingAnalysisDetailScreen(
     isTradeSignalLoading: Boolean,
     signalHorizon: TradeSignalHorizon,
     onSelectSignalHorizon: (TradeSignalHorizon) -> Unit,
+    positionRiskProfile: PositionRiskProfile = PositionRiskProfile.BALANCED,
+    onSelectPositionRiskProfile: (PositionRiskProfile) -> Unit = {},
+    positionActionPlan: PositionActionPlan? = null,
+    customPlanBudgetText: String = "",
+    onCustomPlanBudgetTextChange: (String) -> Unit = {},
     dayTradeReport: DayTradeReport?,
     isDayTradeLoading: Boolean,
     detail: StockDetail? = null,
@@ -232,7 +237,12 @@ internal fun StockTradingAnalysisDetailScreen(
                                 isLoading = isTradeSignalLoading,
                                 isTwMarket = isTwMarket,
                                 horizon = signalHorizon,
-                                onSelectHorizon = onSelectSignalHorizon
+                                onSelectHorizon = onSelectSignalHorizon,
+                                positionRiskProfile = positionRiskProfile,
+                                onSelectPositionRiskProfile = onSelectPositionRiskProfile,
+                                positionActionPlan = positionActionPlan,
+                                customPlanBudgetText = customPlanBudgetText,
+                                onCustomPlanBudgetTextChange = onCustomPlanBudgetTextChange
                             )
                         }
                     }

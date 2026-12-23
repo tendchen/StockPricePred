@@ -1,6 +1,7 @@
 package com.tendchen.stockpricepred
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,6 +9,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -29,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,6 +50,7 @@ internal fun DetailTradeSignalSummaryCard(
     isTwMarket: Boolean,
     horizon: TradeSignalHorizon,
     onOpenDetail: () -> Unit,
+    positionPlan: PositionActionPlan? = null,
     modifier: Modifier = Modifier
 ) {
     val buyColor = Color(0xFF00897B)
@@ -204,9 +208,12 @@ internal fun DetailTradeSignalSummaryCard(
                     )
                 }
 
-                // 1-line holding / action advice digest
+                // 1-line holding / concrete position action digest
                 val advice = report.holdingAdvice
-                val adviceColor = when (advice.severity) {
+                val digestSeverity = positionPlan?.primarySeverity ?: advice.severity
+                val digestTag = positionPlan?.let { "${it.profile.label}劇本" } ?: advice.tag
+                val digestText = positionPlan?.summaryOneLiner ?: advice.headline
+                val adviceColor = when (digestSeverity) {
                     HoldingAdviceSeverity.POSITIVE -> Color(0xFF00796B)
                     HoldingAdviceSeverity.NEUTRAL -> Color(0xFF1E88E5)
                     HoldingAdviceSeverity.WARNING -> Color(0xFFEF6C00)
@@ -222,7 +229,7 @@ internal fun DetailTradeSignalSummaryCard(
                         color = adviceColor.copy(alpha = 0.14f)
                     ) {
                         Text(
-                            text = advice.tag,
+                            text = digestTag,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = adviceColor,
@@ -232,9 +239,10 @@ internal fun DetailTradeSignalSummaryCard(
                         )
                     }
                     Text(
-                        text = advice.headline,
+                        text = digestText,
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (positionPlan != null) FontWeight.Medium else FontWeight.Normal,
+                        color = if (positionPlan != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -300,6 +308,11 @@ internal fun TradeSignalDetailTabContent(
     isTwMarket: Boolean,
     horizon: TradeSignalHorizon,
     onSelectHorizon: (TradeSignalHorizon) -> Unit,
+    positionRiskProfile: PositionRiskProfile = PositionRiskProfile.BALANCED,
+    onSelectPositionRiskProfile: (PositionRiskProfile) -> Unit = {},
+    positionActionPlan: PositionActionPlan? = null,
+    customPlanBudgetText: String = "",
+    onCustomPlanBudgetTextChange: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val settingsStorage = remember { SettingsStorage() }
@@ -345,6 +358,17 @@ internal fun TradeSignalDetailTabContent(
                 },
                 onAddTrade = onAddTrade,
                 onOpenPortfolio = onOpenPortfolio
+            )
+        }
+
+        // 2.5 Concrete Position Action Plan Card (Price × Shares Playbook for individual stocks)
+        if (!isMarketIndex && positionActionPlan != null) {
+            PositionActionPlanCard(
+                plan = positionActionPlan,
+                riskProfile = positionRiskProfile,
+                onSelectRiskProfile = onSelectPositionRiskProfile,
+                customBudgetText = customPlanBudgetText,
+                onCustomBudgetTextChange = onCustomPlanBudgetTextChange
             )
         }
 
@@ -537,56 +561,58 @@ internal fun TradeSignalDetailTabContent(
                     )
                 }
 
-                // Row 5: Holding-Aware (or Flat) Action Advice
-                val advice = report.holdingAdvice
-                val adviceColor = when (advice.severity) {
-                    HoldingAdviceSeverity.POSITIVE -> Color(0xFF00796B)
-                    HoldingAdviceSeverity.NEUTRAL -> Color(0xFF1E88E5)
-                    HoldingAdviceSeverity.WARNING -> Color(0xFFEF6C00)
-                    HoldingAdviceSeverity.DANGER -> stopColor
-                }
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = adviceColor.copy(alpha = 0.08f)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(11.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                // Row 5: Holding-Aware (or Flat) Action Advice (shown for indices or fallback when PositionActionPlanCard isn't shown)
+                if (isMarketIndex || positionActionPlan == null) {
+                    val advice = report.holdingAdvice
+                    val adviceColor = when (advice.severity) {
+                        HoldingAdviceSeverity.POSITIVE -> Color(0xFF00796B)
+                        HoldingAdviceSeverity.NEUTRAL -> Color(0xFF1E88E5)
+                        HoldingAdviceSeverity.WARNING -> Color(0xFFEF6C00)
+                        HoldingAdviceSeverity.DANGER -> stopColor
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = adviceColor.copy(alpha = 0.08f)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(11.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = adviceColor.copy(alpha = 0.16f)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = adviceColor.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = advice.tag,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = adviceColor,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                                 Text(
-                                    text = advice.tag,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = adviceColor,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    text = advice.headline,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(
-                                text = advice.headline,
+                                text = advice.detail,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineHeight = 17.sp
                             )
                         }
-                        Text(
-                            text = advice.detail,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            lineHeight = 17.sp
-                        )
                     }
                 }
 
@@ -2284,4 +2310,399 @@ private fun DowWaveStructureCard(
         }
     }
 }
+
+@Composable
+private fun PositionActionPlanCard(
+    plan: PositionActionPlan,
+    riskProfile: PositionRiskProfile,
+    onSelectRiskProfile: (PositionRiskProfile) -> Unit,
+    customBudgetText: String,
+    onCustomBudgetTextChange: (String) -> Unit
+) {
+    val isTw = plan.isTwMarket
+    val stopColor = Color(0xFFC62828)
+    val positiveAccent = Color(0xFF00796B)
+    val neutralAccent = Color(0xFF1E88E5)
+    val warningAccent = Color(0xFFEF6C00)
+    val fmt: (Double) -> String = { p -> formatPortfolioUnitPrice(p, isTw) }
+
+    val headerColor = when (plan.primarySeverity) {
+        HoldingAdviceSeverity.POSITIVE -> positiveAccent
+        HoldingAdviceSeverity.NEUTRAL -> neutralAccent
+        HoldingAdviceSeverity.WARNING -> warningAccent
+        HoldingAdviceSeverity.DANGER -> stopColor
+    }
+
+    val showBudgetControls = !plan.isHolding || plan.steps.any {
+        it.kind == PositionActionKind.AVERAGE_DOWN_BUY ||
+            (it.kind == PositionActionKind.AVERAGE_DOWN_BLOCKED && it.triggerPrice != null)
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header + 3-profile switcher
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (plan.isHolding) "持股操盤劇本（價位 × 股數）" else "空手建倉試算（價位 × 股數）",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${riskProfile.subtitle}${if (isTw) " · 台股整張優先" else ""}",
+                        fontSize = 11.sp,
+                        color = Color.Gray,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Conservative / Balanced / Aggressive 3-tab selector
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                PositionRiskProfile.entries.forEach { option ->
+                    val selected = option == riskProfile
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onSelectRiskProfile(option) },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                    ) {
+                        Text(
+                            text = option.label,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 6.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            // Primary status banner
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = headerColor.copy(alpha = 0.09f)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = headerColor.copy(alpha = 0.18f)
+                        ) {
+                            Text(
+                                text = plan.primaryTag,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = headerColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        if (plan.isHolding) {
+                            Text(
+                                text = "持倉 ${formatActionQuantity(plan.currentShares, isTw, shortForm = true)} · 均價 ${fmt(plan.averageCost)}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Text(
+                        text = plan.primaryHeadline,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+
+            // Optional budget customizer for averaging down / flat entry sizing
+            if (showBudgetControls) {
+                val presets = if (isTw) {
+                    listOf("10萬" to "100000", "20萬" to "200000", "50萬" to "500000")
+                } else {
+                    listOf("\$1k" to "1000", "\$3k" to "3000", "\$5k" to "5000")
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (plan.isHolding) "攤平預算試算（選填）" else "建倉預算試算（選填）",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            presets.forEach { (label, rawVal) ->
+                                val active = customBudgetText.trim() == rawVal
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .clickable { onCustomBudgetTextChange(if (active) "" else rawVal) },
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = if (active) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            if (customBudgetText.isNotBlank()) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .clickable { onCustomBudgetTextChange("") },
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = MaterialTheme.colorScheme.surface
+                                ) {
+                                    Text(
+                                        text = "預設",
+                                        fontSize = 10.5.sp,
+                                        color = Color.Gray,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customBudgetText,
+                        onValueChange = { input ->
+                            val filtered = input.filter { it.isDigit() }
+                            if (filtered.length <= 10) onCustomBudgetTextChange(filtered)
+                        },
+                        placeholder = {
+                            val defaultHint = if (plan.isHolding) {
+                                "留空依「${riskProfile.label}」預設比例試算"
+                            } else {
+                                "預設 ${formatPortfolioCurrency(plan.effectiveBudgetUsed ?: 0.0, isTw)}"
+                            }
+                            Text(text = defaultHint, fontSize = 12.sp)
+                        },
+                        prefix = {
+                            Text(
+                                text = if (isTw) "NT$ " else "$ ",
+                                fontSize = 12.sp,
+                                color = Color.Gray
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = LocalTextStyle.current.copy(fontSize = 12.5.sp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // Concrete Action Steps
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                plan.steps.forEachIndexed { idx, step ->
+                    PositionActionStepRow(
+                        index = idx + 1,
+                        step = step,
+                        isTwMarket = isTw
+                    )
+                }
+            }
+
+            Text(
+                text = "※ 以上股數與損益為依技術支撐壓力、ATR 波動與現有持股之紀律試算，未計入交易稅與手續費，實戰請搭配基本面與盤中量價確認。",
+                fontSize = 10.sp,
+                color = Color.Gray,
+                lineHeight = 14.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun PositionActionStepRow(
+    index: Int,
+    step: PositionActionStep,
+    isTwMarket: Boolean
+) {
+    val accent = when (step.kind) {
+        PositionActionKind.TAKE_PROFIT_TARGET -> Color(0xFF00796B)
+        PositionActionKind.TRAILING_STOP_PROFIT -> Color(0xFF1565C0)
+        PositionActionKind.STOP_LOSS_SELL -> Color(0xFFC62828)
+        PositionActionKind.IMMEDIATE_STOP_REDUCE -> Color(0xFFB71C1C)
+        PositionActionKind.REBOUND_STOP_EXIT -> Color(0xFFE65100)
+        PositionActionKind.AVERAGE_DOWN_BUY -> Color(0xFF00897B)
+        PositionActionKind.AVERAGE_DOWN_BLOCKED -> Color(0xFF6D4C41)
+        PositionActionKind.FLAT_ENTRY_BUY -> Color(0xFF00897B)
+    }
+
+    val pnlColor = step.projectedPnl?.let { pnl ->
+        when {
+            pnl > 0.0 -> if (isTwMarket) Color(0xFFD32F2F) else Color(0xFF00897B)
+            pnl < 0.0 -> if (isTwMarket) Color(0xFF2E7D32) else Color(0xFFD32F2F)
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+    } ?: MaterialTheme.colorScheme.onSurface
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(9.dp),
+        color = accent.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.24f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(11.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = accent.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = "$index · ${step.kind.badge}",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Text(
+                    text = step.title,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    lineHeight = 17.sp
+                )
+            }
+
+            Text(
+                text = "條件：${step.triggerLabel}",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = accent,
+                lineHeight = 15.sp
+            )
+
+            if (step.actionShares > PORTFOLIO_EPSILON) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.75f))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TradeSignalMiniMetric(
+                        label = if (step.isBuy) "投入金額" else "賣出金額",
+                        value = formatPortfolioCurrency(step.orderValue, isTwMarket),
+                        valueColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (step.newAverageCost != null) {
+                        TradeSignalMiniMetric(
+                            label = "攤後新均價",
+                            value = formatPortfolioUnitPrice(step.newAverageCost, isTwMarket),
+                            valueColor = Color(0xFF00796B),
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else if (step.projectedPnl != null) {
+                        val retText = step.projectedReturnPct?.let { " (${formatPortfolioSignedPercent(it)})" }.orEmpty()
+                        TradeSignalMiniMetric(
+                            label = "預估損益",
+                            value = "${formatPortfolioCurrency(step.projectedPnl, isTwMarket, signed = true)}$retText",
+                            valueColor = pnlColor,
+                            modifier = Modifier.weight(1.25f)
+                        )
+                    }
+                    TradeSignalMiniMetric(
+                        label = "執行後持股",
+                        value = if (step.remainingShares <= PORTFOLIO_EPSILON) {
+                            "清倉 (0)"
+                        } else {
+                            formatActionQuantity(step.remainingShares, isTwMarket, shortForm = true)
+                        },
+                        valueColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(0.95f)
+                    )
+                }
+            }
+
+            Text(
+                text = step.note,
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 16.5.sp
+            )
+        }
+    }
+}
+
 

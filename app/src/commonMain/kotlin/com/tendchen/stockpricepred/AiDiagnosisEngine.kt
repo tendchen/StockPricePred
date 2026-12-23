@@ -106,7 +106,8 @@ internal fun buildAiDiagnosisPrompt(
     analystData: AnalystInsightsData?,
     newsData: StockNewsData?,
     holdingPosition: StockPositionSummary?,
-    maxNewsCount: Int = AI_DIAGNOSIS_MAX_NEWS_COUNT
+    maxNewsCount: Int = AI_DIAGNOSIS_MAX_NEWS_COUNT,
+    positionRiskProfile: PositionRiskProfile = PositionRiskProfile.BALANCED
 ): String {
     val marketLabel = if (isTwMarket) "台股" else "美股"
     val isIndex = isMarketIndexSymbol(symbol)
@@ -335,6 +336,23 @@ internal fun buildAiDiagnosisPrompt(
         sb.appendLine("- 投資組合佔比：${formatOneDecimal(holdingPosition.weightPct)}%")
     } else {
         sb.appendLine("- 狀態：目前空手（無持有部位）")
+    }
+
+    if (signalReport != null && !isMarketIndexSymbol(symbol)) {
+        val posPlan = computePositionActionPlan(
+            report = signalReport,
+            isTwMarket = isTwMarket,
+            holdingPosition = holdingPosition,
+            profile = positionRiskProfile
+        )
+        sb.appendLine()
+        sb.appendLine("【系統持股操盤劇本（${posPlan.profile.label}風格，價位 × 股數試算）】")
+        sb.appendLine("- 主指令：${posPlan.summaryOneLiner}")
+        posPlan.steps.forEachIndexed { idx, step ->
+            val pnlPart = step.projectedPnl?.let { "，預估損益 ${formatPortfolioCurrency(it, isTwMarket, signed = true)}" }.orEmpty()
+            val avgPart = step.newAverageCost?.let { "，攤後新均價 ${fmt(it)}" }.orEmpty()
+            sb.appendLine("  ${idx + 1}. [${step.kind.badge}] ${step.title}（條件：${step.triggerLabel}$pnlPart$avgPart）")
+        }
     }
 
     sb.appendLine()

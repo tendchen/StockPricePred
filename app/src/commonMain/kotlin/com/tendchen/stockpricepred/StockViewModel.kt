@@ -1369,10 +1369,13 @@ class StockViewModel {
         val apiKey = _geminiApiKey.value
         val newsLimit = sanitizeAiDiagnosisNewsCount(_aiDiagnosisNewsCount.value)
         val horizonKey = signalReport?.horizon?.code ?: "NONE"
+        val riskProfile = PositionRiskProfile.fromCode(
+            storage.getString("trading_position_risk_profile", PositionRiskProfile.BALANCED.code)
+        )
         val holdingKey = if (holdingPosition != null && holdingPosition.isOpen) {
             "${holdingPosition.holdingShares.toLong()}_${holdingPosition.averageCost.toLong()}"
         } else "FLAT"
-        val cacheKey = "$target|$horizonKey|$modelId|${apiKey.isNotBlank()}|$holdingKey|n$newsLimit"
+        val cacheKey = "$target|$horizonKey|${riskProfile.code}|$modelId|${apiKey.isNotBlank()}|$holdingKey|n$newsLimit"
         val nowSec = currentEpochSeconds()
 
         if (!forceRefresh) {
@@ -1410,6 +1413,7 @@ class StockViewModel {
                 userApiKey = apiKey,
                 modelId = modelId,
                 maxNewsCount = newsLimit,
+                positionRiskProfile = riskProfile,
                 onProgress = { activeModel, statusMsg ->
                     if (_selectedSymbol.value == target) {
                         _aiDiagnosisResult.update { current ->

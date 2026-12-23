@@ -110,6 +110,14 @@ fun StockDetailScreen(
             )
         )
     }
+    var positionRiskProfile by remember {
+        mutableStateOf(
+            PositionRiskProfile.fromCode(
+                settingsStorage.getString("trading_position_risk_profile", PositionRiskProfile.BALANCED.code)
+            )
+        )
+    }
+    var customPlanBudgetText by rememberSaveable(symbol) { mutableStateOf("") }
     var showIntradayDayTradeOverlay by remember {
         mutableStateOf(settingsStorage.getString("trading_intraday_day_trade_overlay", "false") == "true")
     }
@@ -172,6 +180,30 @@ fun StockDetailScreen(
             holdingPosition = holdingPosition,
             horizon = signalHorizon
         )
+    }
+    val parsedPlanBudget = customPlanBudgetText.trim().toDoubleOrNull()?.takeIf { it > 0.0 }
+    val positionActionPlan = remember(
+        isMarketIndex,
+        tradeSignalReport,
+        effectiveIsTw,
+        holdingPosition,
+        tradingSrSummary,
+        positionRiskProfile,
+        parsedPlanBudget
+    ) {
+        val rep = tradeSignalReport
+        if (isMarketIndex || rep == null) {
+            null
+        } else {
+            computePositionActionPlan(
+                report = rep,
+                isTwMarket = effectiveIsTw,
+                holdingPosition = holdingPosition,
+                srSummary = tradingSrSummary,
+                profile = positionRiskProfile,
+                customAddBudget = parsedPlanBudget
+            )
+        }
     }
     val dayTradeReport = remember(
         symbol,
@@ -239,6 +271,14 @@ fun StockDetailScreen(
                 signalHorizon = nextHorizon
                 settingsStorage.putString("trading_signal_horizon", nextHorizon.code)
             },
+            positionRiskProfile = positionRiskProfile,
+            onSelectPositionRiskProfile = { nextProfile ->
+                positionRiskProfile = nextProfile
+                settingsStorage.putString("trading_position_risk_profile", nextProfile.code)
+            },
+            positionActionPlan = positionActionPlan,
+            customPlanBudgetText = customPlanBudgetText,
+            onCustomPlanBudgetTextChange = { customPlanBudgetText = it },
             dayTradeReport = dayTradeReport,
             isDayTradeLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
             detail = detail,
@@ -578,6 +618,7 @@ fun StockDetailScreen(
                             isLoading = technicalData?.isLoading == true && tradeSignalReport == null,
                             isTwMarket = effectiveIsTw,
                             horizon = signalHorizon,
+                            positionPlan = positionActionPlan,
                             onOpenDetail = { activeAnalysisTabName = TradingAnalysisTab.TRADE_SIGNAL.name }
                         )
 
