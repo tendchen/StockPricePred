@@ -1100,7 +1100,9 @@ fun StockSparklineWithVolume(
     isTwMarket: Boolean,
     modifier: Modifier = Modifier,
     overnightStartTimestamp: Long? = null,
-    overnightEndTimestamp: Long? = null
+    overnightEndTimestamp: Long? = null,
+    sessionStartTimestamp: Long? = null,
+    sessionEndTimestamp: Long? = null
 ) {
     val validIndices = points.indices.filter { i ->
         i < timestamps.size && i < volumes.size && points[i].isFinite() && points[i] > 0f
@@ -1135,9 +1137,12 @@ fun StockSparklineWithVolume(
             val volumeHeight = totalHeight * 0.28f
             val volumeBottom = totalHeight
 
-            val startTime = validTimestamps.first().toDouble()
+            val firstTs = validTimestamps.first().toDouble()
+            val lastTs = validTimestamps.last().toDouble()
+            val startTime = sessionStartTimestamp?.toDouble()?.let { minOf(it, firstTs) } ?: firstTs
             val sessionSeconds = if (isTwMarket) 16200.0 else 23400.0
-            val endTime = maxOf(validTimestamps.last().toDouble(), startTime + sessionSeconds)
+            val endTime = sessionEndTimestamp?.toDouble()?.let { maxOf(it, lastTs) }
+                ?: maxOf(lastTs, startTime + sessionSeconds)
             val timeSpan = (endTime - startTime).coerceAtLeast(1.0)
 
             val rawTradingX = (((validTimestamps.last().toDouble() - startTime) / timeSpan) * width)
@@ -1367,7 +1372,9 @@ fun StockItem(
                             isTwMarket = isTwMarket,
                             modifier = Modifier.width(if (isLandscape) 340.dp else 80.dp).height(if (isLandscape) 44.dp else 36.dp),
                             overnightStartTimestamp = quote.overnightStartTimestamp,
-                            overnightEndTimestamp = quote.overnightEndTimestamp
+                            overnightEndTimestamp = quote.overnightEndTimestamp,
+                            sessionStartTimestamp = quote.chartSessionStartTimestamp,
+                            sessionEndTimestamp = quote.chartSessionEndTimestamp
                         )
                     }
                 }
@@ -2226,7 +2233,9 @@ private fun MarketIndicesTabbedFullCard(
                             isTwMarket = isTwMarket,
                             modifier = Modifier
                                 .width(if (isLandscape) 340.dp else 80.dp)
-                                .height(if (isLandscape) 44.dp else 36.dp)
+                                .height(if (isLandscape) 44.dp else 36.dp),
+                            sessionStartTimestamp = quote.chartSessionStartTimestamp,
+                            sessionEndTimestamp = quote.chartSessionEndTimestamp
                         )
                     }
                 }

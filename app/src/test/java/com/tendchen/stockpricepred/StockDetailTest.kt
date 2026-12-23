@@ -2325,4 +2325,120 @@ class StockDetailTest {
         assertEquals(ArHealthLevel.HEALTHY, healthy!!.level)
         assertEquals(-15.0, healthy.growthSpreadPct!!, 0.1)
     }
+
+    @Test
+    fun resolveUsCardSparklineSeries_resetsToRegularOpenAndPreservesPreOvernightOutsideRegular() {
+        val preStart = 1_798_016_400L   // 04:00 ET (17:00 TPE)
+        val regStart = preStart + 5 * 3600 + 1800 // 09:30 ET (22:30 TPE)
+        val regEnd = regStart + 6 * 3600 + 1800   // 16:00 ET (05:00 TPE)
+        val postEnd = regEnd + 4 * 3600           // 20:00 ET (09:00 TPE)
+        val periods = StockRepository.UsTradingPeriods(
+            preStart = preStart,
+            preEnd = regStart,
+            regStart = regStart,
+            regEnd = regEnd,
+            postStart = regEnd,
+            postEnd = postEnd,
+            tzOffsetSec = -18000L
+        )
+        val prevOvernight = listOf(
+            StockRepository.RobinhoodBar(
+                timestampSec = preStart - 3600,
+                open = 134.0, high = 135.0, low = 133.5, close = 134.5,
+                volume = 500.0, session = IntradaySession.OVERNIGHT, interpolated = false
+            ),
+            StockRepository.RobinhoodBar(
+                timestampSec = preStart - 300,
+                open = 134.5, high = 135.2, low = 134.2, close = 135.0,
+                volume = 700.0, session = IntradaySession.OVERNIGHT, interpolated = false
+            )
+        )
+
+        // 1. Live Regular session (22:49 TPE): strips overnight & pre-market, anchors [regStart, regEnd]
+        val liveTs = listOf(preStart, regStart - 300, regStart, regStart + 300, regStart + 600)
+        val liveCloses = listOf(135.1, 135.4, 136.0, 136.3, 136.5)
+        val liveVols = listOf(100f, 200f, 1000f, 1200f, 1500f)
+        val regularRes = repository.resolveUsCardSparklineSeries(
+            intradayTimestamps = liveTs,
+            intradayCloses = liveCloses,
+            intradayVolumes = liveVols,
+            usOvernightBars = prevOvernight,
+            usPeriods = periods,
+            regularMarketPrice = 136.5,
+            regularMarketTime = regStart + 600,
+            nowEpochSec = regStart + 1140 // 19 minutes after open
+        )
+        assertEquals(listOf(regStart, regStart + 300, regStart + 600), regularRes.timestamps)
+        assertEquals(listOf(136.0, 136.3, 136.5), regularRes.closes)
+        assertNull(regularRes.overnightStartTs)
+        assertNull(regularRes.overnightEndTs)
+        assertEquals(regStart, regularRes.sessionStartTs)
+        assertEquals(regEnd, regularRes.sessionEndTs)
+
+        // 2. Right at market open (no 5m bar yet, live regularMarketTime >= regStart): resets cleanly to 1 point
+        val openTickRes = repository.resolveUsCardSparklineSeries(
+            intradayTimestamps = listOf(preStart, regStart - 300),
+            intradayCloses = listOf(135.1, 135.4),
+            intradayVolumes = listOf(100f, 200f),
+            usOvernightBars = prevOvernight,
+            usPeriods = periods,
+            regularMarketPrice = 136.2,
+            regularMarketTime = regStart + 5,
+            nowEpochSec = regStart + 10
+        )
+        assertEquals(listOf(regStart + 5), openTickRes.timestamps)
+        assertEquals(listOf(136.2), openTickRes.closes)
+        assertEquals(regStart, openTickRes.sessionStartTs)
+        assertEquals(regEnd, openTickRes.sessionEndTs)
+        assertNull(openTickRes.overnightStartTs)
+
+        // 3. Pre-market (before regStart): keeps preceding overnight + pre-market with purple shading
+        val preRes = repository.resolveUsCardSparklineSeries(
+            intradayTimestamps = listOf(preStart, preStart + 300),
+            intradayCloses = listOf(135.1, 135.3),
+            intradayVolumes = listOf(100f, 150f),
+            usOvernightBars = prevOvernight,
+            usPeriods = periods,
+            nowEpochSec = preStart + 600
+        )
+        assertEquals(4, preRes.timestamps.size)
+        assertEquals(preStart - 3600, preRes.timestamps.first())
+        assertEquals(preStart - 3600, preRes.overnightStartTs)
+        assertEquals(preStart - 300, preRes.overnightEndTs)
+        assertEquals(regStart, preRes.sessionEndTs)
+
+        // 4. Post-market (after regEnd, no new overnight yet): keeps regular + post from regStart
+        val postRes = repository.resolveUsCardSparklineSeries(
+            intradayTimestamps = listOf(preStart, regStart, regEnd - 300, regEnd + 600),
+            intradayCloses = listOf(135.1, 136.0, 138.0, 139.0),
+            intradayVolumes = listOf(100f, 1000f, 2000f, 400f),
+            usOvernightBars = prevOvernight,
+            usPeriods = periods,
+            nowEpochSec = regEnd + 900
+        )
+        assertEquals(listOf(regStart, regEnd - 300, regEnd + 600), postRes.timestamps)
+        assertNull(postRes.overnightStartTs)
+        assertEquals(regStart, postRes.sessionStartTs)
+        assertEquals(regEnd + 600, postRes.sessionEndTs)
+
+        // 5. Active Overnight after Post-market close: keeps regular + post + tonight's overnight
+        val tonightOvernight = listOf(
+            StockRepository.RobinhoodBar(
+                timestampSec = postEnd + 300,
+                open = 139.0, high = 140.0, low = 138.8, close = 139.8,
+                volume = 900.0, session = IntradaySession.OVERNIGHT, interpolated = false
+            )
+        )
+        val overnightRes = repository.resolveUsCardSparklineSeries(
+            intradayTimestamps = listOf(preStart, regStart, regEnd - 300, postEnd - 300),
+            intradayCloses = listOf(135.1, 136.0, 138.0, 139.0),
+            intradayVolumes = listOf(100f, 1000f, 2000f, 300f),
+            usOvernightBars = tonightOvernight,
+            usPeriods = periods,
+            nowEpochSec = postEnd + 600
+        )
+        assertEquals(listOf(regStart, regEnd - 300, postEnd - 300, postEnd + 300), overnightRes.timestamps)
+        assertEquals(postEnd + 300, overnightRes.overnightStartTs)
+        assertEquals(postEnd + 300, overnightRes.overnightEndTs)
+    }
 }

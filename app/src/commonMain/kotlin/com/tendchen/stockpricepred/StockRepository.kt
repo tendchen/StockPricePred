@@ -1693,6 +1693,9 @@ internal data class TwRealtimeQuote(
             ?: intradayTs.lastOrNull()?.let { formatEpochMsToTime(it * 1000L) }
             ?: ""
 
+        val usPeriods = parseUsTradingPeriods(meta)
+        val hasRegularBounds = usPeriods.regStart != null && usPeriods.regEnd != null && intradayTs.isNotEmpty()
+
         return StockQuote(
             currentPrice = round(rawPrice * 100.0) / 100.0,
             change = round(change * 100.0) / 100.0,
@@ -1711,7 +1714,9 @@ internal data class TwRealtimeQuote(
             backtestProbability = 0f,
             backtestReturn = 0f,
             hasBacktestData = false,
-            companyName = index.displayName
+            companyName = index.displayName,
+            chartSessionStartTimestamp = if (hasRegularBounds) usPeriods.regStart else null,
+            chartSessionEndTimestamp = if (hasRegularBounds) usPeriods.regEnd else null
         )
     }
 
@@ -1935,6 +1940,20 @@ internal data class TwRealtimeQuote(
                         emptyList()
                     }
 
+                    val usSparkline = if (!isTwSymbol) {
+                        resolveUsCardSparklineSeries(
+                            intradayTimestamps = intradayTimestamps,
+                            intradayCloses = intradayCloses,
+                            intradayVolumes = intradayVolumes,
+                            usOvernightBars = usOvernightBars,
+                            usPeriods = usPeriods,
+                            regularMarketPrice = regularMarketPrice,
+                            regularMarketTime = regularMarketTime
+                        )
+                    } else {
+                        null
+                    }
+
                     val (resolvedTimestamps, resolvedCloses, resolvedVolumes) = if (isTwSymbol) {
                         resolveTwIntradaySeries(
                             intradayTimestamps = intradayTimestamps,
@@ -1946,26 +1965,22 @@ internal data class TwRealtimeQuote(
                             realtimeVolumeLots = realtimeTw?.volumeLots,
                             hasRealTrade = realtimeTw?.hasRealTrade == true
                         )
-                    } else if (usOvernightBars.isNotEmpty() && intradayTimestamps.isNotEmpty()) {
-                        val isAfterYahoo = usOvernightBars.first().timestampSec >= intradayTimestamps.last()
-                        val ovTs = usOvernightBars.map { it.timestampSec }
-                        val ovCloses = usOvernightBars.map { it.close }
-                        val ovVols = usOvernightBars.map { it.volume.toFloat() }
-                        if (isAfterYahoo) {
-                            Triple(intradayTimestamps + ovTs, intradayCloses + ovCloses, intradayVolumes + ovVols)
-                        } else {
-                            Triple(ovTs + intradayTimestamps, ovCloses + intradayCloses, ovVols + intradayVolumes)
-                        }
                     } else {
-                        Triple(intradayTimestamps, intradayCloses, intradayVolumes)
+                        Triple(
+                            usSparkline?.timestamps.orEmpty(),
+                            usSparkline?.closes.orEmpty(),
+                            usSparkline?.volumes.orEmpty()
+                        )
                     }
-                    val overnightStartTs = usOvernightBars.firstOrNull()?.timestampSec
-                    val overnightEndTs = usOvernightBars.lastOrNull()?.timestampSec
+                    val overnightStartTs = usSparkline?.overnightStartTs
+                    val overnightEndTs = usSparkline?.overnightEndTs
 
                     val useIntraday = resolvedCloses.isNotEmpty()
                     val chartTimestamps = if (useIntraday) resolvedTimestamps else filteredHistoryTimestamps.takeLast(20)
                     val chartPoints = if (useIntraday) resolvedCloses.map { it.toFloat() } else filteredHistoryCloses.takeLast(20).map { it.toFloat() }
                     val chartVolumes = if (useIntraday) resolvedVolumes else filteredHistoryVolumes.takeLast(20)
+                    val chartSessionStartTs = if (useIntraday) usSparkline?.sessionStartTs else null
+                    val chartSessionEndTs = if (useIntraday) usSparkline?.sessionEndTs else null
 
                     // Prefer actual live TWSE MIS trade price (z). When MIS returns z="-" (hasRealTrade=false),
                     // prefer Yahoo zero-delay regularMarketPrice over MIS ask/bid fallback so price matches last trade.
@@ -2055,7 +2070,9 @@ internal data class TwRealtimeQuote(
                         backtestMaxDrawdown = backtest.maxDrawdown,
                         backtestConfidence = backtest.confidence,
                         overnightStartTimestamp = overnightStartTs,
-                        overnightEndTimestamp = overnightEndTs
+                        overnightEndTimestamp = overnightEndTs,
+                        chartSessionStartTimestamp = chartSessionStartTs,
+                        chartSessionEndTimestamp = chartSessionEndTs
                     )
                     quote
                 } else if (!hasExistingValidQuote) {
@@ -2696,6 +2713,164 @@ internal data class TwRealtimeQuote(
         }
 
         return emptyList()
+    }
+
+    internal data class ResolvedUsCardSparkline(
+        val timestamps: List<Long>,
+        val closes: List<Double>,
+        val volumes: List<Float>,
+        val overnightStartTs: Long? = null,
+        val overnightEndTs: Long? = null,
+        val sessionStartTs: Long? = null,
+        val sessionEndTs: Long? = null
+    )
+
+    /**
+     * Resolves the US Home-card sparkline series so that once Regular trading opens ([UsTradingPeriods.regStart]),
+     * the mini-chart resets and draws left-to-right from market open across the regular session (matching TW stocks).
+     * Before regular open (pre-market), it keeps overnight + pre-market; after post-market close when new overnight
+     * bars arrive, it appends the active overnight segment.
+     */
+    internal fun resolveUsCardSparklineSeries(
+        intradayTimestamps: List<Long>,
+        intradayCloses: List<Double>,
+        intradayVolumes: List<Float>,
+        usOvernightBars: List<RobinhoodBar>,
+        usPeriods: UsTradingPeriods?,
+        regularMarketPrice: Double? = null,
+        regularMarketTime: Long? = null,
+        nowEpochSec: Long = currentEpochSeconds()
+    ): ResolvedUsCardSparkline {
+        val regStart = usPeriods?.regStart
+        val regEnd = usPeriods?.regEnd
+        val preStart = usPeriods?.preStart
+
+        val ovTs = usOvernightBars.map { it.timestampSec }
+        val ovCloses = usOvernightBars.map { it.close }
+        val ovVols = usOvernightBars.map { it.volume.toFloat() }
+        val ovStartTs = usOvernightBars.firstOrNull()?.timestampSec
+        val ovEndTs = usOvernightBars.lastOrNull()?.timestampSec
+
+        fun preAndOvernightSeries(): ResolvedUsCardSparkline {
+            if (usOvernightBars.isNotEmpty() && intradayTimestamps.isNotEmpty()) {
+                val isAfterYahoo = usOvernightBars.first().timestampSec >= intradayTimestamps.last()
+                return if (isAfterYahoo) {
+                    ResolvedUsCardSparkline(
+                        timestamps = intradayTimestamps + ovTs,
+                        closes = intradayCloses + ovCloses,
+                        volumes = intradayVolumes + ovVols,
+                        overnightStartTs = ovStartTs,
+                        overnightEndTs = ovEndTs
+                    )
+                } else {
+                    val startAnchor = minOf(ovTs.first(), preStart ?: ovTs.first())
+                    ResolvedUsCardSparkline(
+                        timestamps = ovTs + intradayTimestamps,
+                        closes = ovCloses + intradayCloses,
+                        volumes = ovVols + intradayVolumes,
+                        overnightStartTs = ovStartTs,
+                        overnightEndTs = ovEndTs,
+                        sessionStartTs = startAnchor,
+                        sessionEndTs = regStart
+                    )
+                }
+            }
+            if (intradayTimestamps.isEmpty() && usOvernightBars.isNotEmpty()) {
+                return ResolvedUsCardSparkline(
+                    timestamps = ovTs,
+                    closes = ovCloses,
+                    volumes = ovVols,
+                    overnightStartTs = ovStartTs,
+                    overnightEndTs = ovEndTs,
+                    sessionStartTs = ovTs.first(),
+                    sessionEndTs = regStart
+                )
+            }
+            return ResolvedUsCardSparkline(
+                timestamps = intradayTimestamps,
+                closes = intradayCloses,
+                volumes = intradayVolumes,
+                sessionStartTs = preStart?.takeIf { regStart != null && nowEpochSec < regStart },
+                sessionEndTs = regStart?.takeIf { nowEpochSec < it }
+            )
+        }
+
+        if (regStart == null || regEnd == null || regEnd <= regStart) {
+            return preAndOvernightSeries()
+        }
+
+        val regularOnwardIndices = intradayTimestamps.indices.filter { intradayTimestamps[it] >= regStart }
+
+        // 1. Live Regular session: draw fresh from market open [regStart, regEnd]
+        if (nowEpochSec in regStart until regEnd) {
+            if (regularOnwardIndices.isNotEmpty()) {
+                return ResolvedUsCardSparkline(
+                    timestamps = regularOnwardIndices.map { intradayTimestamps[it] },
+                    closes = regularOnwardIndices.map { intradayCloses[it] },
+                    volumes = regularOnwardIndices.map { intradayVolumes[it] },
+                    sessionStartTs = regStart,
+                    sessionEndTs = regEnd
+                )
+            }
+            if (regularMarketTime != null && regularMarketTime >= regStart &&
+                regularMarketPrice != null && regularMarketPrice.isFinite() && regularMarketPrice > 0.0
+            ) {
+                return ResolvedUsCardSparkline(
+                    timestamps = listOf(regularMarketTime),
+                    closes = listOf(regularMarketPrice),
+                    volumes = listOf(0f),
+                    sessionStartTs = regStart,
+                    sessionEndTs = regEnd
+                )
+            }
+            return preAndOvernightSeries()
+        }
+
+        // 2. After Regular close (Post-market, Closed/Weekend, or Active Overnight after Post-market)
+        if (nowEpochSec >= regEnd) {
+            val regTs = regularOnwardIndices.map { intradayTimestamps[it] }
+            val regCloses = regularOnwardIndices.map { intradayCloses[it] }
+            val regVols = regularOnwardIndices.map { intradayVolumes[it] }
+
+            val hasActiveOvernightAfterDay = usOvernightBars.isNotEmpty() &&
+                intradayTimestamps.isNotEmpty() &&
+                usOvernightBars.first().timestampSec >= intradayTimestamps.last()
+
+            if (hasActiveOvernightAfterDay) {
+                return if (regTs.isNotEmpty()) {
+                    ResolvedUsCardSparkline(
+                        timestamps = regTs + ovTs,
+                        closes = regCloses + ovCloses,
+                        volumes = regVols + ovVols,
+                        overnightStartTs = ovStartTs,
+                        overnightEndTs = ovEndTs,
+                        sessionStartTs = regStart,
+                        sessionEndTs = ovTs.last()
+                    )
+                } else {
+                    ResolvedUsCardSparkline(
+                        timestamps = intradayTimestamps + ovTs,
+                        closes = intradayCloses + ovCloses,
+                        volumes = intradayVolumes + ovVols,
+                        overnightStartTs = ovStartTs,
+                        overnightEndTs = ovEndTs
+                    )
+                }
+            }
+
+            if (regTs.isNotEmpty()) {
+                return ResolvedUsCardSparkline(
+                    timestamps = regTs,
+                    closes = regCloses,
+                    volumes = regVols,
+                    sessionStartTs = regStart,
+                    sessionEndTs = maxOf(regEnd, regTs.last())
+                )
+            }
+        }
+
+        // 3. Before Regular open (Pre-market / Overnight): show overnight + pre-market
+        return preAndOvernightSeries()
     }
 
     internal fun mergeUsOvernightIntoParsedChart(

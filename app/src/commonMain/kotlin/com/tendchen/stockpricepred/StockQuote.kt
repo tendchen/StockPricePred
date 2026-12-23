@@ -38,7 +38,9 @@ data class StockQuote(
     val backtestConfidence: BacktestConfidence = BacktestConfidence.NONE,
     val afterHoursLabel: String? = null,
     val overnightStartTimestamp: Long? = null,
-    val overnightEndTimestamp: Long? = null
+    val overnightEndTimestamp: Long? = null,
+    val chartSessionStartTimestamp: Long? = null,
+    val chartSessionEndTimestamp: Long? = null
 )
 
 enum class TaiexDisplayMode(val code: Int, val shortLabel: String) {
