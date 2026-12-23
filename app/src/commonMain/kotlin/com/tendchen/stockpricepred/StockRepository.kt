@@ -3786,9 +3786,27 @@ internal data class TwRealtimeQuote(
             val volumes = mutableListOf<Double>()
 
             val count = minOf(timestampsArr.size, closeArr.size)
+            val needsYesterdayBackfill = count >= 2 &&
+                closeArr[count - 2].jsonPrimitive.doubleOrNull == null &&
+                closeArr[count - 1].jsonPrimitive.doubleOrNull?.let { it.isFinite() && it > 0.0 } == true
+            val yesterdayBackfillClose = if (needsYesterdayBackfill) {
+                runCatching {
+                    val oneDayStr = api.getChart(symbol, range = "1d", interval = "1d")
+                    val oneDayMeta = safeParseJson(oneDayStr)?.jsonObject
+                        ?.get("chart")?.jsonObject
+                        ?.get("result")?.jsonArray
+                        ?.firstOrNull()?.jsonObject
+                        ?.get("meta")?.jsonObject
+                    oneDayMeta?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: oneDayMeta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+                }.getOrNull()
+            } else null
+
             for (i in 0 until count) {
                 val ts = timestampsArr[i].jsonPrimitive.longOrNull ?: continue
-                val close = closeArr[i].jsonPrimitive.doubleOrNull ?: continue
+                val close = (closeArr[i].jsonPrimitive.doubleOrNull
+                    ?: if (i == count - 2) yesterdayBackfillClose else null)
+                    ?: continue
                 if (close <= 0.0) continue
                 val open = if (i < openArr.size) openArr[i].jsonPrimitive.doubleOrNull?.takeIf { it > 0.0 } ?: close else close
                 val high = if (i < highArr.size) highArr[i].jsonPrimitive.doubleOrNull?.takeIf { it > 0.0 } ?: close else close
@@ -7374,10 +7392,32 @@ internal data class TwRealtimeQuote(
             val closes = mutableListOf<Double>()
             val volumes = mutableListOf<Double>()
 
+            val oneDayMeta = oneDayJsonStr?.let { raw ->
+                safeParseJson(raw)?.jsonObject
+                    ?.get("chart")?.jsonObject
+                    ?.get("result")?.jsonArray
+                    ?.firstOrNull()?.jsonObject
+                    ?.get("meta")?.jsonObject
+            }
+            val metaPrice = oneDayMeta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+                ?: meta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+            // Never use 6mo chartPreviousClose (which is 6 months ago!); use 1d meta previousClose / chartPreviousClose instead.
+            val oneDayPrevClose = oneDayMeta?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+                ?: oneDayMeta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+                ?: existingQuote?.previousClose?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
+                ?: meta?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+            val metaName = oneDayMeta?.get("shortName")?.jsonPrimitive?.contentOrNull
+                ?: oneDayMeta?.get("longName")?.jsonPrimitive?.contentOrNull
+                ?: meta?.get("shortName")?.jsonPrimitive?.contentOrNull
+                ?: meta?.get("longName")?.jsonPrimitive?.contentOrNull
+
             val count = minOf(timestampsArr.size, closeArr.size)
             for (i in 0 until count) {
                 val ts = timestampsArr[i].jsonPrimitive.longOrNull ?: continue
-                val close = closeArr[i].jsonPrimitive.doubleOrNull ?: continue
+                // Backfill Yahoo's occasional missing yesterday bar (close = null during intraday) with official 1d previousClose
+                val close = (closeArr[i].jsonPrimitive.doubleOrNull
+                    ?: if (i == count - 2) oneDayPrevClose else null)
+                    ?: continue
                 if (!close.isFinite() || close <= 0.0) continue
                 val open = if (i < openArr.size) openArr[i].jsonPrimitive.doubleOrNull?.takeIf { it > 0.0 } ?: close else close
                 val high = if (i < highArr.size) highArr[i].jsonPrimitive.doubleOrNull?.takeIf { it > 0.0 } ?: close else close
@@ -7402,24 +7442,6 @@ internal data class TwRealtimeQuote(
                 lows = lows
             )
             if (techPoints.size < 10) return null
-
-            val oneDayMeta = oneDayJsonStr?.let { raw ->
-                safeParseJson(raw)?.jsonObject
-                    ?.get("chart")?.jsonObject
-                    ?.get("result")?.jsonArray
-                    ?.firstOrNull()?.jsonObject
-                    ?.get("meta")?.jsonObject
-            }
-            val metaPrice = oneDayMeta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-                ?: meta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-            // Never use 6mo chartPreviousClose (which is 6 months ago!); use 1d meta previousClose / chartPreviousClose instead.
-            val oneDayPrevClose = oneDayMeta?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-                ?: oneDayMeta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-                ?: meta?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-            val metaName = oneDayMeta?.get("shortName")?.jsonPrimitive?.contentOrNull
-                ?: oneDayMeta?.get("longName")?.jsonPrimitive?.contentOrNull
-                ?: meta?.get("shortName")?.jsonPrimitive?.contentOrNull
-                ?: meta?.get("longName")?.jsonPrimitive?.contentOrNull
 
             val effectiveQuote = existingQuote?.takeIf { it.currentPrice > 0.0 } ?: run {
                 val regPrice = metaPrice ?: closes.lastOrNull() ?: return null

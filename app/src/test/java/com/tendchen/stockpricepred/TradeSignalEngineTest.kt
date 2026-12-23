@@ -341,6 +341,48 @@ class TradeSignalEngineTest {
     }
 
     @Test
+    fun computeTradeSignalReport_bullishVolumeBreakoutWithHighBias_isNotMislabeledBearishReduce() {
+        // Simulates MP-like volume breakout: prior decline/base -> sharp 2-day surge above MA5 & MA20
+        val closes = List(22) { 36.0 - (it % 4) * 0.4 } + listOf(35.8, 40.8, 43.8)
+        val points = buildSamplePoints(
+            closes = closes,
+            rsiLast = 58.0,
+            kPrev = 65.0,
+            dPrev = 55.0,
+            kLast = 88.0,
+            dLast = 72.0, // strong rising KD (NOT death cross)
+            ma5Override = 38.2,
+            ma20Override = 36.8,
+            volumeLast = 2300.0 // 2.3x volume breakout
+        )
+        val sr = buildSrSummary(
+            currentPrice = 43.8,
+            s1Center = 35.5,
+            r1Center = 46.0,
+            r2Center = 49.0,
+            atr14 = 1.8
+        )
+
+        val report = computeTradeSignalReport(
+            symbol = "MP",
+            isTwMarket = false,
+            quote = sampleQuote(43.8, prob = 50f, expRet = 0.5f, samples = 0),
+            technicalPoints = points,
+            srSummary = sr,
+            holdingPosition = null,
+            horizon = TradeSignalHorizon.SHORT
+        )
+
+        assertNotNull(report)
+        val trendFactor = report!!.factors.first { it.key == "trend" }
+        assertTrue("Expected bullish trend score >= 65 on volume breakout, got ${trendFactor.score}", trendFactor.score >= 65)
+        assertTrue(
+            "Bullish volume breakout should not be mislabeled REDUCE_ZONE/SELL_CAUTION, got ${report.stance}",
+            report.stance != TradeActionStance.REDUCE_ZONE && report.stance != TradeActionStance.SELL_CAUTION
+        )
+    }
+
+    @Test
     fun computeTradeSignalReport_returnsNullWhenInsufficientData() {
         val report = computeTradeSignalReport(
             symbol = "2330.TW",

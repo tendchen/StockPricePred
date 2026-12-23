@@ -41,8 +41,10 @@ internal fun StockSignalRadarScreen(
     watchlistSymbols: List<String>,
     notificationsEnabled: Boolean,
     includeHotStocks: Boolean,
+    homeBannerVisible: Boolean = true,
     onSetNotificationsEnabled: (Boolean) -> Unit,
     onSetIncludeHotStocks: (Boolean) -> Unit,
+    onSetHomeBannerVisible: (Boolean) -> Unit = {},
     onRescan: () -> Unit,
     onNotifyNow: () -> Int,
     onOpenStock: (String) -> Unit,
@@ -237,6 +239,23 @@ internal fun StockSignalRadarScreen(
                                 Text(text = "立即推播", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "首頁顯示到價快訊卡",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Switch(
+                            checked = homeBannerVisible,
+                            onCheckedChange = onSetHomeBannerVisible
+                        )
                     }
 
                     if (!feedbackMessage.isNullOrBlank()) {
@@ -639,6 +658,7 @@ internal fun HomeSignalRadarBannerCard(
     notificationsEnabled: Boolean,
     onOpenRadar: () -> Unit,
     onOpenStock: (String) -> Unit,
+    onHide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val triggered = snapshot.triggeredAlerts
@@ -700,11 +720,23 @@ internal fun HomeSignalRadarBannerCard(
                         RadarSmallBadge("通知開", Color(0xFF00796B))
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     if (snapshot.isLoading) {
                         CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp)
                         Spacer(modifier = Modifier.width(4.dp))
                     }
+                    Text(
+                        text = "隱藏",
+                        fontSize = 11.sp,
+                        color = Color.Gray,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onHide)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                     Text(
                         text = "展開",
                         fontSize = 11.5.sp,

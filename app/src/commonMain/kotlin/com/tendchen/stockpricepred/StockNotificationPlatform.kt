@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 internal const val PREF_RADAR_NOTIFICATIONS_ENABLED = "radar_notifications_enabled"
 internal const val PREF_RADAR_INCLUDE_HOT_STOCKS = "radar_include_hot_stocks"
 internal const val PREF_RADAR_ALERT_COOLDOWNS = "radar_alert_cooldowns"
+internal const val PREF_HOME_RADAR_BANNER_VISIBLE = "home_radar_banner_visible"
 
 expect fun areSystemNotificationsSupported(): Boolean
 

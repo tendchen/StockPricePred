@@ -163,6 +163,7 @@ private fun StockScreenContent(
     val signalRadar by viewModel.signalRadar.collectAsState()
     val radarNotificationsEnabled by viewModel.radarNotificationsEnabled.collectAsState()
     val radarIncludeHotStocks by viewModel.radarIncludeHotStocks.collectAsState()
+    val homeRadarBannerVisible by viewModel.homeRadarBannerVisible.collectAsState()
 
     val portfolioSummary = remember(market, tradeTransactions, uiState, portfolioCostMethod) {
         calculatePortfolioSummary(
@@ -446,8 +447,10 @@ private fun StockScreenContent(
                 watchlistSymbols = symbols,
                 notificationsEnabled = radarNotificationsEnabled,
                 includeHotStocks = radarIncludeHotStocks,
+                homeBannerVisible = homeRadarBannerVisible,
                 onSetNotificationsEnabled = { viewModel.setRadarNotificationsEnabled(it) },
                 onSetIncludeHotStocks = { viewModel.setRadarIncludeHotStocks(it) },
+                onSetHomeBannerVisible = { viewModel.setHomeRadarBannerVisible(it) },
                 onRescan = { viewModel.scanSignalRadar(forceRefresh = true) },
                 onNotifyNow = { viewModel.notifyTriggeredAlertsNow() },
                 onOpenStock = { sym -> viewModel.openStockDetail(sym) },
@@ -771,16 +774,19 @@ private fun StockScreenContent(
                     )
                 }
 
-                item(key = if (isTwMarket) "__tw_signal_radar_banner__" else "__us_signal_radar_banner__") {
-                    HomeSignalRadarBannerCard(
-                        snapshot = signalRadar,
-                        notificationsEnabled = radarNotificationsEnabled,
-                        onOpenRadar = {
-                            showSignalRadarScreen = true
-                            viewModel.scanSignalRadar(forceRefresh = false)
-                        },
-                        onOpenStock = { sym -> viewModel.openStockDetail(sym) }
-                    )
+                if (homeRadarBannerVisible) {
+                    item(key = if (isTwMarket) "__tw_signal_radar_banner__" else "__us_signal_radar_banner__") {
+                        HomeSignalRadarBannerCard(
+                            snapshot = signalRadar,
+                            notificationsEnabled = radarNotificationsEnabled,
+                            onOpenRadar = {
+                                showSignalRadarScreen = true
+                                viewModel.scanSignalRadar(forceRefresh = false)
+                            },
+                            onOpenStock = { sym -> viewModel.openStockDetail(sym) },
+                            onHide = { viewModel.setHomeRadarBannerVisible(false) }
+                        )
+                    }
                 }
 
                 item(key = if (isTwMarket) "__tw_indices_section__" else "__us_indices_section__") {

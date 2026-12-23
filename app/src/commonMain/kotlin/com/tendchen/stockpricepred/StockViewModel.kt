@@ -314,6 +314,11 @@ class StockViewModel {
     )
     val radarIncludeHotStocks: StateFlow<Boolean> = _radarIncludeHotStocks.asStateFlow()
 
+    private val _homeRadarBannerVisible = MutableStateFlow(
+        storage.getString(PREF_HOME_RADAR_BANNER_VISIBLE, "true") != "false"
+    )
+    val homeRadarBannerVisible: StateFlow<Boolean> = _homeRadarBannerVisible.asStateFlow()
+
     private var txSeqCounter = 0L
     private var searchJob: Job? = null
     private var detailJob: Job? = null
@@ -1542,6 +1547,13 @@ class StockViewModel {
             _radarIncludeHotStocks.value = include
             storage.putString(PREF_RADAR_INCLUDE_HOT_STOCKS, include.toString())
             scanSignalRadar(forceRefresh = true, dispatchNotifications = true)
+        }
+    }
+
+    fun setHomeRadarBannerVisible(visible: Boolean) {
+        if (_homeRadarBannerVisible.value != visible) {
+            _homeRadarBannerVisible.value = visible
+            storage.putString(PREF_HOME_RADAR_BANNER_VISIBLE, visible.toString())
         }
     }
 

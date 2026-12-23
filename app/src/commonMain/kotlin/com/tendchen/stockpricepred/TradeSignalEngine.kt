@@ -253,14 +253,29 @@ internal fun computeTradeSignalReport(
         50
     }
 
-    // 8. Determine Action Stance with Risk-Reward guardrail
+    // 8. Determine Action Stance with Risk-Reward & Bullish Breakout guardrails
     val rr = currentRiskReward ?: 0.0
-    val stance = when {
+    val lastPt = technicalPoints.last()
+    val isMomentumRollingOver =
+        (lastPt.rsi14 != null && lastPt.rsi14 >= 78.0) ||
+            (lastPt.k9 != null && lastPt.d9 != null && lastPt.k9 > 75.0 && lastPt.k9 < lastPt.d9)
+    val isBullishUptrendBreakout =
+        lastPt.ma5 != null && lastPt.ma20 != null &&
+            livePrice > lastPt.ma5 && lastPt.ma5 > lastPt.ma20 &&
+            trendFactor.score >= 62 && !isMomentumRollingOver
+
+    val rawStance = when {
         compositeScore >= 72 && rr >= 1.5 -> TradeActionStance.STRONG_BUY
         compositeScore >= 60 -> TradeActionStance.BUY_ZONE
         compositeScore >= 42 -> TradeActionStance.HOLD_WAIT
         compositeScore >= 28 -> TradeActionStance.REDUCE_ZONE
         else -> TradeActionStance.SELL_CAUTION
+    }
+    // Do not mislabel an active bullish volume breakout as bearish/reduce purely because chasing RR is low
+    val stance = if (isBullishUptrendBreakout && (rawStance == TradeActionStance.REDUCE_ZONE || rawStance == TradeActionStance.SELL_CAUTION)) {
+        TradeActionStance.HOLD_WAIT
+    } else {
+        rawStance
     }
 
     // 9. Position-Aware Holding Advice
@@ -279,7 +294,8 @@ internal fun computeTradeSignalReport(
         pricePlan = pricePlan,
         factors = activeFactors,
         stance = stance,
-        isTwMarket = isTwMarket
+        isTwMarket = isTwMarket,
+        isBullishOverextended = isBullishUptrendBreakout && rawStance != stance
     )
 
     return TradeSignalReport(
@@ -359,6 +375,21 @@ private fun scoreTrendAndVolume(
     var score = 50.0
     val notes = mutableListOf<String>()
 
+    // Relative volume check (max of latest single-day surge and 3d avg vs 20d avg)
+    val volWindow = points.takeLast(20).map { it.volume }.filter { it > 0.0 }
+    var volRatio = 1.0
+    if (volWindow.size >= 5) {
+        val avg20 = volWindow.average()
+        val recentVol = points.takeLast(3).map { it.volume }.filter { it > 0.0 }.average()
+        val lastDayVolRatio = if (avg20 > 0.0 && last.volume > 0.0) last.volume / avg20 else 0.0
+        val recent3dVolRatio = if (avg20 > 0.0 && recentVol > 0.0) recentVol / avg20 else 0.0
+        volRatio = max(lastDayVolRatio, recent3dVolRatio)
+    }
+
+    val isBullishBreakout = ma5 != null && ma20 != null &&
+        livePrice > ma5 && ma5 > ma20 &&
+        volRatio >= 1.35 && last.isUp
+
     if (ma5 != null && ma20 != null && ma20 > 0.0) {
         val bias20Pct = ((livePrice - ma20) / ma20) * 100.0
         when {
@@ -392,11 +423,16 @@ private fun scoreTrendAndVolume(
             }
         }
 
-        // Guard against chasing extreme overextension above 20MA
+        // Guard against chasing extreme overextension above 20MA (lighter deduction during active volume breakout)
         when {
             bias20Pct >= 12.0 -> {
-                score -= 14.0
-                notes += "月線正乖離 +${formatOneDecimal(bias20Pct)}% 偏大"
+                if (isBullishBreakout) {
+                    score -= 5.0
+                    notes += "帶量強攻但月線正乖離 +${formatOneDecimal(bias20Pct)}% 偏大，忌過度追價"
+                } else {
+                    score -= 14.0
+                    notes += "月線正乖離 +${formatOneDecimal(bias20Pct)}% 偏大"
+                }
             }
             bias20Pct <= -10.0 -> {
                 score += 8.0
@@ -407,22 +443,13 @@ private fun scoreTrendAndVolume(
         notes += "均線計算中"
     }
 
-    // Relative volume check (latest 3d vs 20d avg)
-    val volWindow = points.takeLast(20).map { it.volume }.filter { it > 0.0 }
-    if (volWindow.size >= 5) {
-        val avg20 = volWindow.average()
-        val recentVol = points.takeLast(3).map { it.volume }.filter { it > 0.0 }.average()
-        if (avg20 > 0.0 && recentVol > 0.0) {
-            val volRatio = recentVol / avg20
-            if (volRatio >= 1.35) {
-                if (last.isUp) {
-                    score += 6.0
-                    notes += "量增價揚(${formatOneDecimal(volRatio)}x)"
-                } else {
-                    score -= 7.0
-                    notes += "出量回檔(${formatOneDecimal(volRatio)}x)"
-                }
-            }
+    if (volRatio >= 1.35) {
+        if (last.isUp) {
+            score += if (volRatio >= 1.8) 9.0 else 6.0
+            notes += "帶量上攻(${formatOneDecimal(volRatio)}x)"
+        } else {
+            score -= 7.0
+            notes += "出量回檔(${formatOneDecimal(volRatio)}x)"
         }
     }
 
@@ -779,12 +806,17 @@ private fun buildKeyHighlights(
     pricePlan: TradePricePlan,
     factors: List<SignalFactorScore>,
     stance: TradeActionStance,
-    isTwMarket: Boolean
+    isTwMarket: Boolean,
+    isBullishOverextended: Boolean = false
 ): List<String> {
     val highlights = mutableListOf<String>()
     val rr = pricePlan.currentRiskReward
     val pbRr = pricePlan.pullbackRiskReward
     val fmt: (Double) -> String = { p -> formatPortfolioUnitPrice(p, isTwMarket) }
+
+    if (isBullishOverextended) {
+        highlights += "趨勢均線多頭且帶量上攻，但短線正乖離偏大、現價追高風報比不足，空手建議等拉回買區、持股可守移動停利續抱"
+    }
 
     if (rr != null) {
         val rrEval = when {
