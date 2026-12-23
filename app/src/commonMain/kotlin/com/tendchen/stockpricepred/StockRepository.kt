@@ -7338,7 +7338,16 @@ internal data class TwRealtimeQuote(
         riskProfile: PositionRiskProfile
     ): RadarScanItem? {
         return try {
-            val jsonStr = api.getChart(symbol, range = "6mo", interval = "1d")
+            val needFreshQuote = existingQuote == null || existingQuote.currentPrice <= 0.0
+            val (jsonStr, oneDayJsonStr) = coroutineScope {
+                val histDeferred = async { api.getChart(symbol, range = "6mo", interval = "1d") }
+                val oneDayDeferred = if (needFreshQuote) {
+                    async { runCatching { api.getChart(symbol, range = "1d", interval = "1d") }.getOrNull() }
+                } else {
+                    null
+                }
+                histDeferred.await() to oneDayDeferred?.await()
+            }
             val result = safeParseJson(jsonStr)?.jsonObject
                 ?.get("chart")?.jsonObject
                 ?.get("result")?.jsonArray
@@ -7394,18 +7403,30 @@ internal data class TwRealtimeQuote(
             )
             if (techPoints.size < 10) return null
 
-            val metaPrice = meta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-            val metaPrev = meta?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-                ?: meta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-            val metaName = meta?.get("shortName")?.jsonPrimitive?.contentOrNull
+            val oneDayMeta = oneDayJsonStr?.let { raw ->
+                safeParseJson(raw)?.jsonObject
+                    ?.get("chart")?.jsonObject
+                    ?.get("result")?.jsonArray
+                    ?.firstOrNull()?.jsonObject
+                    ?.get("meta")?.jsonObject
+            }
+            val metaPrice = oneDayMeta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+                ?: meta?.get("regularMarketPrice")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+            // Never use 6mo chartPreviousClose (which is 6 months ago!); use 1d meta previousClose / chartPreviousClose instead.
+            val oneDayPrevClose = oneDayMeta?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+                ?: oneDayMeta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+                ?: meta?.get("previousClose")?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+            val metaName = oneDayMeta?.get("shortName")?.jsonPrimitive?.contentOrNull
+                ?: oneDayMeta?.get("longName")?.jsonPrimitive?.contentOrNull
+                ?: meta?.get("shortName")?.jsonPrimitive?.contentOrNull
                 ?: meta?.get("longName")?.jsonPrimitive?.contentOrNull
 
             val effectiveQuote = existingQuote?.takeIf { it.currentPrice > 0.0 } ?: run {
                 val regPrice = metaPrice ?: closes.lastOrNull() ?: return null
                 val prevClose = resolveQuotePreviousClose(
                     realtimeTwPrevClose = null,
-                    metaPreviousClose = metaPrev,
-                    metaChartPreviousClose = metaPrev,
+                    metaPreviousClose = oneDayPrevClose,
+                    metaChartPreviousClose = null,
                     filteredHistoryCloses = closes,
                     regularPrice = regPrice
                 )
