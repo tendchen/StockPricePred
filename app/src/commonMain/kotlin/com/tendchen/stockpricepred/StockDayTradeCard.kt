@@ -1,6 +1,7 @@
 package com.tendchen.stockpricepred
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -299,12 +300,12 @@ internal fun DayTradeDetailTabContent(
     isTwMarket: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val bullColor = if (isTwMarket) Color(0xFFD32F2F) else Color(0xFF00897B)
-    val bearColor = if (isTwMarket) Color(0xFF2E7D32) else Color(0xFFD32F2F)
-    val neutralColor = Color(0xFF546E7A)
+    val bullColor = tradeBullColor(isTwMarket)
+    val bearColor = tradeBearColor(isTwMarket)
+    val neutralColor = tradeNeutralColor
     val warnColor = Color(0xFFEF6C00)
-    val dangerColor = Color(0xFFC62828)
-    val goodColor = Color(0xFF00796B)
+    val dangerColor = Color(0xFFE65100)
+    val goodColor = Color(0xFF1565C0)
 
     val settingsStorage = remember { SettingsStorage() }
     var showDayTradeOverlay by remember {
@@ -325,7 +326,7 @@ internal fun DayTradeDetailTabContent(
 
     val suitColor = when (report?.suitability) {
         DayTradeSuitability.HIGH -> goodColor
-        DayTradeSuitability.MODERATE -> warnColor
+        DayTradeSuitability.MODERATE -> neutralColor
         DayTradeSuitability.LOW -> dangerColor
         null -> Color.Gray
     }
@@ -334,20 +335,312 @@ internal fun DayTradeDetailTabContent(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Collapsible Day-Trade Line Guide (ORB15 / POC / VWAP), persisted in SettingsStorage
-        DayTradeLineGuideCard(isTwMarket = isTwMarket)
+        // 1. Primary Verdict & Core Intraday Radar Card (immediately visible at top — no scrolling needed)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Header Row 1: Title + Score Badge
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "當沖趨勢與風險評估",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (report != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = suitColor.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "${report.suitabilityScore} / 100 分",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = suitColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
 
-        // 2. Live Intraday Overview: Open/High/Low/Amplitude/Limit + Today Volume vs 20D Avg + Inner/Outer Bar
-        DayTradeLiveOverviewCard(
-            quote = quote,
-            detail = detail,
-            referencePrice = referencePrice,
-            monthlyAvgVolume = monthlyAvgVolume,
-            volumeInfo = report?.volume,
-            isTwMarket = isTwMarket
-        )
+                if (report == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isLoading) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text("計算盤中即時價量與當沖指標...", fontSize = 12.sp, color = Color.Gray)
+                            }
+                        } else {
+                            Text("尚無足夠盤中價量資料可供當沖分析", fontSize = 12.sp, color = Color.Gray)
+                        }
+                    }
+                } else {
+                    // Header Row 2: Direction Badge + Suitability/Risk Badge (ample breathing room, never wraps)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = dirColor.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, dirColor.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = "趨勢：${report.direction.label}",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = dirColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = suitColor.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = report.suitability.label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = suitColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
 
-        // 3. Today's Intraday Price + VWAP Chart with Day-Trade Lines (ORB15/POC ON by default) & S/R Overlay
+                    // Compact Suitability Score Progress Bar
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth((report.suitabilityScore / 100f).coerceIn(0.04f, 1f))
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(suitColor)
+                        )
+                    }
+
+                    // Headline digest
+                    if (report.headline.isNotBlank()) {
+                        Text(
+                            text = report.headline,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 18.sp
+                        )
+                    }
+
+                    // All Warnings Banner
+                    if (report.warnings.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = warnColor.copy(alpha = 0.09f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                report.warnings.forEach { warn ->
+                                    Text(
+                                        text = "⚠ $warn",
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 16.sp,
+                                        color = if (warn.contains("不划算") || warn.contains("跌停") || warn.contains("漲停")) {
+                                            Color(0xFFC62828)
+                                        } else {
+                                            Color(0xFFBF360C)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 2x2 Core Intraday KPI Grid (VWAP, ORB 15m, RVOL, ATR Exhaustion)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val vwap = report.vwap
+                        val vwapColor = when (vwap?.status) {
+                            VwapStatus.STRONG_ABOVE -> bullColor
+                            VwapStatus.OVEREXTENDED_ABOVE -> warnColor
+                            VwapStatus.WEAK_BELOW -> bearColor
+                            VwapStatus.OVEREXTENDED_BELOW -> warnColor
+                            else -> neutralColor
+                        }
+                        DayTradeMetricTile(
+                            title = "均價 VWAP",
+                            value = vwap?.let { dtFmtPrice(it.vwap, isTwMarket) } ?: "-",
+                            badge = vwap?.let { dtFmtSignedPct(it.deviationPct) } ?: "-",
+                            subtitle = vwap?.status?.label ?: "無均價資料",
+                            accentColor = vwapColor,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        val orb = report.orb15
+                        val orbColor = when (orb?.status) {
+                            OrbStatus.BREAKOUT_UP, OrbStatus.FALSE_BREAKOUT_DOWN -> bullColor
+                            OrbStatus.BREAKOUT_DOWN, OrbStatus.FALSE_BREAKOUT_UP -> bearColor
+                            else -> neutralColor
+                        }
+                        DayTradeMetricTile(
+                            title = "開盤 15 分區間",
+                            value = orb?.let {
+                                "${dtFmtPrice(it.low, isTwMarket)}–${dtFmtPrice(it.high, isTwMarket)}"
+                            } ?: "-",
+                            badge = orb?.let { "幅 ${dtFmtDec2(it.rangePct)}%" } ?: "-",
+                            subtitle = orb?.status?.label ?: "無開盤分時資料",
+                            accentColor = orbColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val vol = report.volume
+                        val rvolColor = when {
+                            vol?.rvol == null -> neutralColor
+                            vol.rvol >= 1.2 -> goodColor
+                            vol.rvol >= 0.75 -> neutralColor
+                            else -> dangerColor
+                        }
+                        val estVolText = vol?.let {
+                            if (isTwMarket) "估 ${dtFormatLots(it.estimatedFullDayVolume)} 張"
+                            else "估 ${dtFormatShares(it.estimatedFullDayVolume)}"
+                        } ?: "無量能資料"
+                        DayTradeMetricTile(
+                            title = "預估量比 RVOL",
+                            value = vol?.rvol?.let { "${dtFmtDec2(it)}x" } ?: "-",
+                            badge = estVolText,
+                            subtitle = vol?.label ?: "待計算",
+                            accentColor = rvolColor,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        val atr = report.atr
+                        val atrColor = when {
+                            atr == null -> neutralColor
+                            atr.exhaustionPct >= 85.0 -> dangerColor
+                            atr.exhaustionPct >= 60.0 -> warnColor
+                            else -> goodColor
+                        }
+                        DayTradeMetricTile(
+                            title = "ATR 波幅消耗",
+                            value = atr?.let { "${it.exhaustionPct.roundToInt()}%" } ?: "-",
+                            badge = atr?.let { "今幅 ${dtFmtDec2(it.todayRangePct)}%" } ?: "-",
+                            subtitle = atr?.label ?: "日線資料不足",
+                            accentColor = atrColor,
+                            progressFraction = atr?.let { (it.exhaustionPct / 100.0).coerceIn(0.0, 1.0).toFloat() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // TW Phase 2 Summary Row: Official Day-Trade Ratio + Data-Driven Next-Day-Flipper Summary
+                    val twChip = report.twChipContext
+                    if (isTwMarket && twChip != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val dtRatio = twChip.latestRatioPercent
+                            val dtColor = when {
+                                twChip.shortSellSuspended -> dangerColor
+                                dtRatio == null -> neutralColor
+                                dtRatio >= 50.0 -> dangerColor
+                                dtRatio >= 35.0 -> warnColor
+                                else -> goodColor
+                            }
+                            DayTradeMetricTile(
+                                title = "官方當沖比",
+                                value = dtRatio?.let { "${dtFmtDec2(it)}%" }
+                                    ?: twChip.latestDayTradeLots?.let { "${dtFormatLots(it)} 張" }
+                                    ?: "-",
+                                badge = twChip.avg5DayRatioPercent?.let { "5日均 ${dtFmtDec2(it)}%" }
+                                    ?: twChip.latestDate.ifBlank { "-" },
+                                subtitle = if (twChip.shortSellSuspended) "⚠ 暫停先賣後買" else twChip.ratioLabel,
+                                accentColor = dtColor,
+                                progressFraction = dtRatio?.let { (it / 100.0).coerceIn(0.0, 1.0).toFloat() },
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            val flipper = twChip.flipperSummary
+                            val flipColor = when (flipper?.riskLevel) {
+                                FlipperRiskLevel.HIGH -> dangerColor
+                                FlipperRiskLevel.MODERATE -> warnColor
+                                FlipperRiskLevel.LOW -> goodColor
+                                null -> neutralColor
+                            }
+                            DayTradeMetricTile(
+                                title = "隔日沖分點統計",
+                                value = flipper?.riskLevel?.label ?: "統計中",
+                                badge = if (flipper != null && flipper.flipperBuyers.isNotEmpty()) {
+                                    "${flipper.flipperBuyers.size}家 · 佔${dtFmtDec2(flipper.totalFlipperVolumeSharePct)}%"
+                                } else {
+                                    flipper?.let { "近${it.analyzedDays}日" } ?: "-"
+                                },
+                                subtitle = if (flipper != null && flipper.flipperBuyers.isNotEmpty()) {
+                                    "前日淨買 ${dtFormatLots(flipper.totalFlipperBuyLots)} 張"
+                                } else {
+                                    "未見高頻短沖集中"
+                                },
+                                accentColor = flipColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // Intraday RR & Breakeven Cost Plan
+                    report.rrPlan?.let { plan ->
+                        DayTradeRrPlanBox(
+                            plan = plan,
+                            isTwMarket = isTwMarket,
+                            goodColor = goodColor,
+                            warnColor = warnColor,
+                            dangerColor = dangerColor
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Today's Intraday Price + VWAP Chart with Day-Trade Lines (ORB15/POC ON by default) & S/R Overlay
         val effectiveExtLabel = detail?.extendedSessionLabel ?: quote?.afterHoursLabel
         val effectiveExtPrice = detail?.extendedPrice ?: quote?.afterHoursPrice
         val effectiveExtChange = detail?.extendedChange ?: quote?.afterHoursChange
@@ -387,348 +680,109 @@ internal fun DayTradeDetailTabContent(
             onToggleExpanded = { intradayChartExpanded = !intradayChartExpanded }
         )
 
-        // 4. Support & Resistance Quick Reference Card (Nearest + Short/Medium/Long R2/R1/S1/S2)
+        // 3. Collapsible Day-Trade Line Guide (ORB15 / POC / VWAP), placed right under the chart
+        DayTradeLineGuideCard(isTwMarket = isTwMarket)
+
+        // 4. Detailed Intraday Structure Breakdown (Key Levels, Order Flow, TW Chip Detail, Highlights)
+        if (report != null) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "盤中結構與關鍵點位明細",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    val twChip = report.twChipContext
+                    if (isTwMarket && twChip != null) {
+                        DayTradeTwChipSection(
+                            chip = twChip,
+                            goodColor = goodColor,
+                            warnColor = warnColor,
+                            dangerColor = dangerColor
+                        )
+                    }
+
+                    DayTradeKeyLevelsSection(
+                        keyLevels = report.keyLevels,
+                        orb30 = report.orb30,
+                        currentPrice = report.currentPrice,
+                        isTwMarket = isTwMarket,
+                        bullColor = bullColor,
+                        bearColor = bearColor
+                    )
+
+                    report.orderFlow?.let { flow ->
+                        DayTradeOrderFlowSection(
+                            flow = flow,
+                            isTwMarket = isTwMarket,
+                            bullColor = bullColor,
+                            bearColor = bearColor
+                        )
+                    }
+
+                    if (report.highlights.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "盤中結構判讀",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            report.highlights.forEach { line ->
+                                Text(
+                                    text = "• $line",
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = if (isTwMarket) {
+                            "註：台股當沖成本以證交稅減半 0.15%＋電子手續費 6 折（約 0.321%）估算；官方當沖比來自 TWSE／TPEx 盤後統計，隔日沖分點為近 25 日分點「買進隔日回吐 ≥50%」純數據統計，僅供操作紀律參考。"
+                        } else {
+                            "註：美股以零證交稅＋微幅滑價費用（約 0.02%）估算；所有價位與風報比僅供日內紀律參考，非投資建議。"
+                        },
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                        color = Color.Gray
+                    )
+                }
+            }
+        }
+
+        // 5. Live Intraday Overview: Open/High/Low/Amplitude/Limit + Today Volume vs 20D Avg + Inner/Outer Bar
+        DayTradeLiveOverviewCard(
+            quote = quote,
+            detail = detail,
+            referencePrice = referencePrice,
+            monthlyAvgVolume = monthlyAvgVolume,
+            volumeInfo = report?.volume,
+            isTwMarket = isTwMarket
+        )
+
+        // 6. Support & Resistance Quick Reference Card (Nearest + Short/Medium/Long R2/R1/S1/S2)
         DayTradeSupportResistanceCard(
             srSummary = srSummary,
             nearestSupport = nearestSupport,
             nearestResistance = nearestResistance,
             isTwMarket = isTwMarket
         )
-
-        // 5. Full Day-Trade Radar Analysis Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Header row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "當沖／短線雷達明細",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (report != null) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = dirColor.copy(alpha = 0.14f)
-                        ) {
-                            Text(
-                                text = report.direction.label,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = dirColor,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-                if (report != null) {
-                    Text(
-                        text = "${report.suitability.label}（${report.suitabilityScore}/100）",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = suitColor,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-
-            if (report == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isLoading) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Text("計算盤中即時價量與當沖指標...", fontSize = 12.sp, color = Color.Gray)
-                        }
-                    } else {
-                        Text("尚無足夠盤中價量資料可供當沖分析", fontSize = 12.sp, color = Color.Gray)
-                    }
-                }
-            } else {
-                // Headline digest
-                if (report.headline.isNotBlank()) {
-                    Text(
-                        text = report.headline,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 18.sp
-                    )
-                }
-
-                // All Warnings Banner
-                if (report.warnings.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = warnColor.copy(alpha = 0.09f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            report.warnings.forEach { warn ->
-                                Text(
-                                    text = "⚠ $warn",
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.sp,
-                                    color = if (warn.contains("不划算") || warn.contains("跌停") || warn.contains("漲停")) {
-                                        dangerColor
-                                    } else {
-                                        Color(0xFFBF360C)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 2x2 Core Intraday KPI Grid (VWAP, ORB 15m, RVOL, ATR Exhaustion)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // 1. VWAP
-                    val vwap = report.vwap
-                    val vwapColor = when (vwap?.status) {
-                        VwapStatus.STRONG_ABOVE -> bullColor
-                        VwapStatus.OVEREXTENDED_ABOVE -> warnColor
-                        VwapStatus.WEAK_BELOW -> bearColor
-                        VwapStatus.OVEREXTENDED_BELOW -> warnColor
-                        else -> neutralColor
-                    }
-                    DayTradeMetricTile(
-                        title = "均價 VWAP",
-                        value = vwap?.let { dtFmtPrice(it.vwap, isTwMarket) } ?: "-",
-                        badge = vwap?.let { dtFmtSignedPct(it.deviationPct) } ?: "-",
-                        subtitle = vwap?.status?.label ?: "無均價資料",
-                        accentColor = vwapColor,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    // 2. ORB 15m
-                    val orb = report.orb15
-                    val orbColor = when (orb?.status) {
-                        OrbStatus.BREAKOUT_UP, OrbStatus.FALSE_BREAKOUT_DOWN -> bullColor
-                        OrbStatus.BREAKOUT_DOWN, OrbStatus.FALSE_BREAKOUT_UP -> bearColor
-                        else -> neutralColor
-                    }
-                    DayTradeMetricTile(
-                        title = "開盤 15 分區間",
-                        value = orb?.let {
-                            "${dtFmtPrice(it.low, isTwMarket)}–${dtFmtPrice(it.high, isTwMarket)}"
-                        } ?: "-",
-                        badge = orb?.let { "幅 ${dtFmtDec2(it.rangePct)}%" } ?: "-",
-                        subtitle = orb?.status?.label ?: "無開盤分時資料",
-                        accentColor = orbColor,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // 3. Estimated Volume & RVOL
-                    val vol = report.volume
-                    val rvolColor = when {
-                        vol?.rvol == null -> neutralColor
-                        vol.rvol >= 1.2 -> goodColor
-                        vol.rvol >= 0.75 -> neutralColor
-                        else -> dangerColor
-                    }
-                    val estVolText = vol?.let {
-                        if (isTwMarket) "估 ${dtFormatLots(it.estimatedFullDayVolume)} 張"
-                        else "估 ${dtFormatShares(it.estimatedFullDayVolume)}"
-                    } ?: "無量能資料"
-                    DayTradeMetricTile(
-                        title = "預估量比 RVOL",
-                        value = vol?.rvol?.let { "${dtFmtDec2(it)}x" } ?: "-",
-                        badge = estVolText,
-                        subtitle = vol?.label ?: "待計算",
-                        accentColor = rvolColor,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    // 4. ATR Exhaustion
-                    val atr = report.atr
-                    val atrColor = when {
-                        atr == null -> neutralColor
-                        atr.exhaustionPct >= 85.0 -> dangerColor
-                        atr.exhaustionPct >= 60.0 -> warnColor
-                        else -> goodColor
-                    }
-                    DayTradeMetricTile(
-                        title = "ATR 波幅消耗",
-                        value = atr?.let { "${it.exhaustionPct.roundToInt()}%" } ?: "-",
-                        badge = atr?.let { "今幅 ${dtFmtDec2(it.todayRangePct)}%" } ?: "-",
-                        subtitle = atr?.label ?: "日線資料不足",
-                        accentColor = atrColor,
-                        progressFraction = atr?.let { (it.exhaustionPct / 100.0).coerceIn(0.0, 1.0).toFloat() },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                // TW Phase 2 Summary Row: Official Day-Trade Ratio + Data-Driven Next-Day-Flipper Summary
-                val twChip = report.twChipContext
-                if (isTwMarket && twChip != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val dtRatio = twChip.latestRatioPercent
-                        val dtColor = when {
-                            twChip.shortSellSuspended -> dangerColor
-                            dtRatio == null -> neutralColor
-                            dtRatio >= 50.0 -> dangerColor
-                            dtRatio >= 35.0 -> warnColor
-                            else -> goodColor
-                        }
-                        DayTradeMetricTile(
-                            title = "官方當沖比",
-                            value = dtRatio?.let { "${dtFmtDec2(it)}%" }
-                                ?: twChip.latestDayTradeLots?.let { "${dtFormatLots(it)} 張" }
-                                ?: "-",
-                            badge = twChip.avg5DayRatioPercent?.let { "5日均 ${dtFmtDec2(it)}%" }
-                                ?: twChip.latestDate.ifBlank { "-" },
-                            subtitle = if (twChip.shortSellSuspended) "⚠ 暫停先賣後買" else twChip.ratioLabel,
-                            accentColor = dtColor,
-                            progressFraction = dtRatio?.let { (it / 100.0).coerceIn(0.0, 1.0).toFloat() },
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        val flipper = twChip.flipperSummary
-                        val flipColor = when (flipper?.riskLevel) {
-                            FlipperRiskLevel.HIGH -> dangerColor
-                            FlipperRiskLevel.MODERATE -> warnColor
-                            FlipperRiskLevel.LOW -> goodColor
-                            null -> neutralColor
-                        }
-                        DayTradeMetricTile(
-                            title = "隔日沖分點統計",
-                            value = flipper?.riskLevel?.label ?: "統計中",
-                            badge = if (flipper != null && flipper.flipperBuyers.isNotEmpty()) {
-                                "${flipper.flipperBuyers.size}家 · 佔${dtFmtDec2(flipper.totalFlipperVolumeSharePct)}%"
-                            } else {
-                                flipper?.let { "近${it.analyzedDays}日" } ?: "-"
-                            },
-                            subtitle = if (flipper != null && flipper.flipperBuyers.isNotEmpty()) {
-                                "前日淨買 ${dtFormatLots(flipper.totalFlipperBuyLots)} 張"
-                            } else {
-                                "未見高頻短沖集中"
-                            },
-                            accentColor = flipColor,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                // Intraday RR & Breakeven Cost Plan
-                report.rrPlan?.let { plan ->
-                    DayTradeRrPlanBox(
-                        plan = plan,
-                        isTwMarket = isTwMarket,
-                        goodColor = goodColor,
-                        warnColor = warnColor,
-                        dangerColor = dangerColor
-                    )
-                }
-
-                // TW Phase 2 Detailed Chip Box (Official Day-Trade Ratio + Detected Flipper Brokers)
-                if (isTwMarket && twChip != null) {
-                    DayTradeTwChipSection(
-                        chip = twChip,
-                        goodColor = goodColor,
-                        warnColor = warnColor,
-                        dangerColor = dangerColor
-                    )
-                }
-
-                // Intraday Key Levels (POC, ORB30, Prev H/L, Pivot S2..R2)
-                DayTradeKeyLevelsSection(
-                    keyLevels = report.keyLevels,
-                    orb30 = report.orb30,
-                    currentPrice = report.currentPrice,
-                    isTwMarket = isTwMarket,
-                    bullColor = bullColor,
-                    bearColor = bearColor
-                )
-
-                // Order Flow & 5-Level Order Book Imbalance
-                report.orderFlow?.let { flow ->
-                    DayTradeOrderFlowSection(
-                        flow = flow,
-                        isTwMarket = isTwMarket,
-                        bullColor = bullColor,
-                        bearColor = bearColor
-                    )
-                }
-
-                // Highlights
-                if (report.highlights.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "盤中結構判讀",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        report.highlights.forEach { line ->
-                            Text(
-                                text = "• $line",
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                Text(
-                    text = if (isTwMarket) {
-                        "註：台股當沖成本以證交稅減半 0.15%＋電子手續費 6 折（約 0.321%）估算；官方當沖比來自 TWSE／TPEx 盤後統計，隔日沖分點為近 25 日分點「買進隔日回吐 ≥50%」純數據統計，僅供操作紀律參考。"
-                    } else {
-                        "註：美股以零證交稅＋微幅滑價費用（約 0.02%）估算；所有價位與風報比僅供日內紀律參考，非投資建議。"
-                    },
-                    fontSize = 10.5.sp,
-                    lineHeight = 15.sp,
-                    color = Color.Gray
-                )
-            }
-        }
-        }
 
         // 6. TW 5-Level Order Book (上下五檔) - quick execution view without switching back
         if (isTwMarket) {

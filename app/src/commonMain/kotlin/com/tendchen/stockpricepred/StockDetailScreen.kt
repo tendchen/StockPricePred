@@ -751,7 +751,7 @@ private fun DetailQuickAnalysisBar(
         DayTradeDirection.LONG_BIAS -> bullColor
         DayTradeDirection.SHORT_BIAS -> bearColor
         DayTradeDirection.NEUTRAL_WAIT -> neutralColor
-        DayTradeDirection.AVOID -> tradeStrongBearColor(isTwMarket)
+        DayTradeDirection.AVOID -> Color(0xFFE65100)
         null -> Color(0xFFE65100)
     }
     val dayTradeSub = when {
