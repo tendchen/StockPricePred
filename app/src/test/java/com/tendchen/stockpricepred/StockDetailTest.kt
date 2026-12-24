@@ -475,8 +475,8 @@ class StockDetailTest {
     @Test
     fun appVersionInfo_matchesExpectedTimestampFormat() {
         assertTrue(
-            "Expected 1.1.YYMMDD.HHMM but got ${AppVersionInfo.VERSION_NAME}",
-            Regex("""^1\.1\.\d{6}\.\d{4}$""").matches(AppVersionInfo.VERSION_NAME)
+            "Expected 1.2.YYMMDD.HHMM but got ${AppVersionInfo.VERSION_NAME}",
+            Regex("""^1\.2\.\d{6}\.\d{4}$""").matches(AppVersionInfo.VERSION_NAME)
         )
         assertEquals("v${AppVersionInfo.VERSION_NAME}", AppVersionInfo.DISPLAY_VERSION)
     }

@@ -13,7 +13,7 @@ plugins {
 val appVersionName: String = providers.gradleProperty("appVersion").orNull
     ?.takeIf { it.isNotBlank() }
     ?: ZonedDateTime.now(ZoneId.of("Asia/Taipei"))
-        .format(DateTimeFormatter.ofPattern("'1.1.'yyMMdd.HHmm"))
+        .format(DateTimeFormatter.ofPattern("'1.2.'yyMMdd.HHmm"))
 
 val appVersionOutputDir = layout.buildDirectory.dir("generated/source/appVersion/commonMain/kotlin")
 
@@ -125,7 +125,7 @@ android {
         applicationId = "com.tendchen.stockpricepred"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
+        versionCode = 2
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

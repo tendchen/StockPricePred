@@ -33,7 +33,7 @@ jobs:
       - name: Compute App Version (UTC+8)
         id: version
         run: |
-          APP_VERSION="1.1.$(TZ='Asia/Taipei' date +'%y%m%d.%H%M')"
+          APP_VERSION="1.2.$(TZ='Asia/Taipei' date +'%y%m%d.%H%M')"
           echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
           echo "Building StockPricePred v${APP_VERSION}"
 
