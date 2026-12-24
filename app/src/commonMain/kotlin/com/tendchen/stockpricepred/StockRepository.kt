@@ -1925,7 +1925,13 @@ internal data class TwRealtimeQuote(
                 } else {
                     null
                 }
-                val currentTime = if (realtimeTw?.time?.isNotBlank() == true) realtimeTw.time else yahooTime
+                // Only stamp MIS clock time when MIS actually returned a real trade (z != "-").
+                // Otherwise the price falls back to Yahoo regularMarketPrice, so keep Yahoo's trade timestamp.
+                val currentTime = if (realtimeTw?.hasRealTrade == true && !realtimeTw.time.isNullOrBlank()) {
+                    realtimeTw.time
+                } else {
+                    yahooTime.ifBlank { realtimeTw?.time.orEmpty() }
+                }
 
                 if (metaObj != null) {
                     val isTw = symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
@@ -3334,6 +3340,11 @@ internal data class TwRealtimeQuote(
                         }
                     }
 
+                    val mergedTrades = mergeTwTrades(liveTwTicks, cachedYahooTrades, limit = 10)
+                    if (lastUpdated.isBlank()) {
+                        lastUpdated = mergedTrades.firstOrNull()?.time.orEmpty()
+                    }
+
                     // Resolve intraday series against live TWSE MIS so 09:00 open switches immediately to today's live session
                     val (resolvedTs, resolvedPrices, resolvedVolsFloat) = resolveTwIntradaySeries(
                         intradayTimestamps = cachedIntradayChart.timestamps,
@@ -3346,7 +3357,7 @@ internal data class TwRealtimeQuote(
                         hasRealTrade = misHasRealTrade
                     )
                     val useCachedTypical = resolvedTs.size == cachedIntradayChart.typicalPrices.size
-                    val intradayPoints = buildIntradayPointsWithVwap(
+                    val baseIntradayPoints = buildIntradayPointsWithVwap(
                         timestamps = resolvedTs,
                         prices = resolvedPrices,
                         volumes = resolvedVolsFloat.map { it.toDouble() },
@@ -3354,6 +3365,44 @@ internal data class TwRealtimeQuote(
                         typicalPrices = if (useCachedTypical) cachedIntradayChart.typicalPrices else emptyList(),
                         officialAvgPrice = cachedTwExtra?.avgPrice
                     )
+
+                    // Reconcile the freshest actual TW trade across MIS real trade (z), recentTrades (交易明細), and chart tail
+                    val misRealTime = if (misHasRealTrade && misTradePrice != null) {
+                        lastUpdated.takeIf { it.isNotBlank() }
+                            ?: misTimestampSec?.let { formatEpochSecToHHmm(it, 28800L) }
+                    } else null
+                    val latestMergedTick = mergedTrades.firstOrNull()?.takeIf { it.price.isFinite() && it.price > 0.0 }
+                    val lastChartPoint = baseIntradayPoints.lastOrNull { it.price.isFinite() && it.price > 0.0 }
+
+                    val candidates = buildList {
+                        if (misHasRealTrade && misTradePrice != null && misTradePrice > 0.0) {
+                            add(Pair(misTradePrice, misRealTime))
+                        }
+                        if (latestMergedTick != null) {
+                            add(Pair(latestMergedTick.price, latestMergedTick.time.takeIf { it.isNotBlank() }))
+                        }
+                        if (lastChartPoint != null) {
+                            add(Pair(lastChartPoint.price, lastChartPoint.timeLabel.takeIf { it.isNotBlank() }))
+                        }
+                    }
+                    val bestTrade = candidates.maxWithOrNull(
+                        compareBy<Pair<Double, String?>> { parseHHmmssToSeconds(it.second) ?: -1 }
+                    )
+                    val detailLatestPrice = bestTrade?.first ?: cachedIntradayChart.regularClosePrice
+                    val detailLatestTime = bestTrade?.second
+
+                    // Ensure intraday chart points always reflect the freshest trade shown in 交易明細
+                    val intradayPoints = if (detailLatestPrice != null && baseIntradayPoints.isNotEmpty()) {
+                        syncIntradayPointsWithLiveQuote(
+                            points = baseIntradayPoints,
+                            livePrice = detailLatestPrice,
+                            officialAvgPrice = cachedTwExtra?.avgPrice,
+                            liveTimeLabel = detailLatestTime,
+                            isTwMarket = true
+                        )
+                    } else {
+                        baseIntradayPoints
+                    }
 
                     val effectiveOpen = misOpen
                         ?: cachedTwExtra?.openPrice
@@ -3363,13 +3412,15 @@ internal data class TwRealtimeQuote(
                         misHigh,
                         cachedTwExtra?.dayHigh,
                         cachedIntradayChart.dayHigh,
-                        misTradePrice
+                        misTradePrice,
+                        detailLatestPrice
                     ).maxOrNull() ?: intradayPoints.maxOfOrNull { it.price }
                     val effectiveLow = listOfNotNull(
                         misLow,
                         cachedTwExtra?.dayLow,
                         cachedIntradayChart.dayLow,
-                        misTradePrice
+                        misTradePrice,
+                        detailLatestPrice
                     ).minOrNull() ?: intradayPoints.minOfOrNull { it.price }
                     val effectiveLimitUp = misLimitUp ?: cachedTwExtra?.limitUpPrice
                     val effectiveLimitDown = misLimitDown ?: cachedTwExtra?.limitDownPrice
@@ -3379,11 +3430,6 @@ internal data class TwRealtimeQuote(
                         ?: intradayPoints.sumOf { it.volume }.roundToLong().takeIf { it > 0L }
                     val effectiveAvgPrice = cachedTwExtra?.avgPrice ?: intradayPoints.lastOrNull()?.vwap
                     val effectiveAmplitude = computeAmplitudePercent(effectiveHigh, effectiveLow, cachedReferencePrice)
-
-                    val mergedTrades = mergeTwTrades(liveTwTicks, cachedYahooTrades, limit = 10)
-                    if (lastUpdated.isBlank()) {
-                        lastUpdated = mergedTrades.firstOrNull()?.time.orEmpty()
-                    }
 
                     emit(
                         StockDetail(
@@ -3406,6 +3452,8 @@ internal data class TwRealtimeQuote(
                             recentTrades = mergedTrades,
                             orderBook = orderBook,
                             priceVolumes = cachedPriceVolumes,
+                            latestPrice = detailLatestPrice,
+                            latestPriceTime = detailLatestTime,
                             lastUpdated = lastUpdated,
                             isLoading = false,
                             errorMessage = if (mergedTrades.isEmpty() && orderBook == null && cachedPriceVolumes.isEmpty()) "目前無法取得成交與五檔資料" else null

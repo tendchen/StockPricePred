@@ -90,6 +90,8 @@ data class StockDetail(
     val overnightTrackHigh: Double? = null,
     val overnightTrackLow: Double? = null,
     val overnightTrackCount: Int = 0,
+    val latestPrice: Double? = null,
+    val latestPriceTime: String? = null,
     val lastUpdated: String = "",
     val isLoading: Boolean = true,
     val errorMessage: String? = null

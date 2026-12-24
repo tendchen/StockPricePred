@@ -1050,6 +1050,54 @@ class StockDetailTest {
         assertEquals(2, afterClose.size)
         assertEquals(2045.0, afterClose.last().price, 0.001)
         assertEquals(2054.0, afterClose.last().vwap, 0.001)
+
+        // Strictly older quote timestamp (09:41 -> 56.1) must NOT overwrite a newer chart bar (09:48 -> 56.2)
+        val freshChart = listOf(
+            IntradayPoint(1798074000L, "09:41", 56.1, 56.3, 1.0),
+            IntradayPoint(1798074420L, "09:48", 56.2, 56.3, 1.0)
+        )
+        val preserved = syncIntradayPointsWithLiveQuote(
+            points = freshChart,
+            livePrice = 56.1,
+            officialAvgPrice = 56.3,
+            liveTimeLabel = "09:41:00",
+            isTwMarket = true
+        )
+        assertEquals(2, preserved.size)
+        assertEquals("09:48", preserved.last().timeLabel)
+        assertEquals(56.2, preserved.last().price, 0.001)
+
+        // Fresher trade in detail (09:48 -> 56.2) wins over stale quote (09:41 -> 56.1)
+        val detail = StockDetail(
+            symbol = "6261.TWO",
+            isTwMarket = true,
+            intradayPoints = freshChart,
+            recentTrades = listOf(TradeTick("09:48", 56.2, 1.0, isLots = true)),
+            latestPrice = 56.2,
+            latestPriceTime = "09:48",
+            lastUpdated = "09:48:15",
+            isLoading = false
+        )
+        val staleQuote = StockQuote(
+            currentPrice = 56.1,
+            change = -0.1,
+            percentChange = -0.18,
+            dayHigh = 57.0,
+            dayLow = 56.0,
+            afterHoursPrice = null,
+            afterHoursChange = null,
+            afterHoursPercentChange = null,
+            lastUpdated = "09:41:00",
+            chartPoints = emptyList(),
+            chartTimestamps = emptyList(),
+            chartVolumes = emptyList(),
+            previousClose = 56.2f,
+            backtestProbability = 0.5f,
+            backtestReturn = 0f
+        )
+        val (freshestPrice, freshestTime) = resolveFreshestLivePriceAndTime(detail, staleQuote)
+        assertEquals(56.2, freshestPrice!!, 0.001)
+        assertEquals("09:48", freshestTime)
     }
 
     @Test

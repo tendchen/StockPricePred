@@ -1624,12 +1624,55 @@ private fun recomputeIntradayVwap(points: List<IntradayPoint>): List<IntradayPoi
 }
 
 private fun parseHHmmToMinutes(timeLabel: String): Int? {
-    val parts = timeLabel.split(":")
+    val parts = timeLabel.trim().split(":")
     if (parts.size < 2) return null
     val h = parts[0].toIntOrNull() ?: return null
     val m = parts[1].toIntOrNull() ?: return null
     if (h !in 0..23 || m !in 0..59) return null
     return h * 60 + m
+}
+
+internal fun parseHHmmssToSeconds(timeLabel: String?): Int? {
+    val trimmed = timeLabel?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val parts = trimmed.split(":")
+    if (parts.size < 2) return null
+    val h = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    val s = parts.getOrNull(2)?.take(2)?.toIntOrNull() ?: 0
+    if (h !in 0..23 || m !in 0..59 || s !in 0..59) return null
+    return h * 3600 + m * 60 + s
+}
+
+internal fun resolveFreshestLivePriceAndTime(
+    detail: StockDetail?,
+    quote: StockQuote?
+): Pair<Double?, String?> {
+    val detailTrade = detail?.recentTrades?.firstOrNull()?.takeIf { it.price.isFinite() && it.price > 0.0 }
+    val detailPoint = detail?.intradayPoints?.lastOrNull { it.price.isFinite() && it.price > 0.0 }
+
+    val detailPrice = detail?.latestPrice?.takeIf { it.isFinite() && it > 0.0 }
+        ?: detailTrade?.price
+        ?: detailPoint?.price
+    val detailTime = detail?.latestPriceTime?.takeIf { it.isNotBlank() }
+        ?: detailTrade?.time?.takeIf { it.isNotBlank() }
+        ?: detailPoint?.timeLabel?.takeIf { it.isNotBlank() }
+
+    val quotePrice = quote?.currentPrice?.takeIf { it.isFinite() && it > 0.0 }
+    val quoteTime = quote?.lastUpdated?.takeIf { it.isNotBlank() }
+
+    if (detailPrice == null) return Pair(quotePrice, quoteTime)
+    if (quotePrice == null) return Pair(detailPrice, detailTime)
+
+    val detailSec = parseHHmmssToSeconds(detailTime)
+    val quoteSec = parseHHmmssToSeconds(quoteTime)
+    return when {
+        detailSec != null && quoteSec != null -> {
+            if (quoteSec > detailSec) Pair(quotePrice, quoteTime) else Pair(detailPrice, detailTime)
+        }
+        detailSec != null -> Pair(detailPrice, detailTime)
+        else -> Pair(quotePrice, quoteTime)
+    }
 }
 
 internal fun syncIntradayPointsWithLiveQuote(
@@ -1642,7 +1685,7 @@ internal fun syncIntradayPointsWithLiveQuote(
     if (points.isEmpty()) return points
     val mutable = points.toMutableList()
 
-    // 1. Align latest price with the top PriceSummaryCard live quote price
+    // 1. Align latest price with live quote / latest trade, never allowing a strictly older timestamp to overwrite a newer bar
     if (livePrice != null && livePrice.isFinite() && livePrice > 0.0) {
         val last = mutable.last()
         val liveHHmm = liveTimeLabel?.trim()?.takeIf { it.length >= 5 }?.substring(0, 5)
@@ -1651,6 +1694,7 @@ internal fun syncIntradayPointsWithLiveQuote(
         val sessionStartMin = if (isTwMarket) 9 * 60 else 9 * 60 + 30
         val sessionEndMin = if (isTwMarket) 13 * 60 + 30 else 16 * 60
 
+        val isStrictlyOlderQuote = liveMin != null && lastMin != null && liveMin < lastMin
         val canAppendNewMinute = liveMin != null &&
             lastMin != null &&
             liveMin > lastMin &&
@@ -1666,7 +1710,7 @@ internal fun syncIntradayPointsWithLiveQuote(
                     volume = 0.0
                 )
             )
-        } else if (abs(last.price - livePrice) > 0.0001) {
+        } else if (!isStrictlyOlderQuote && abs(last.price - livePrice) > 0.0001) {
             mutable[mutable.lastIndex] = last.copy(price = livePrice)
         }
     }

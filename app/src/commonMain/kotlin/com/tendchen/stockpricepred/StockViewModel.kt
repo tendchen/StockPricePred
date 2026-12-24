@@ -1168,6 +1168,36 @@ class StockViewModel {
                 manualRefreshSignals = refreshChannel
             ).collect { detail ->
                 _selectedStockDetail.value = detail
+                if (!isIndex && detail.latestPrice != null && detail.latestPrice > 0.0) {
+                    _uiState.update { currentMap ->
+                        val existing = currentMap[target] ?: return@update currentMap
+                        val detailSec = parseHHmmssToSeconds(detail.latestPriceTime)
+                        val quoteSec = parseHHmmssToSeconds(existing.lastUpdated)
+                        val isFresherOrSame = when {
+                            detailSec != null && quoteSec != null -> detailSec >= quoteSec
+                            detailSec != null -> true
+                            else -> false
+                        }
+                        if (!isFresherOrSame) return@update currentMap
+                        val prevClose = detail.referencePrice?.takeIf { it > 0.0 }
+                            ?: existing.previousClose.toDouble().takeIf { it > 0.0 }
+                            ?: (existing.currentPrice - existing.change).takeIf { it > 0.0 }
+                            ?: detail.latestPrice
+                        val newChange = detail.latestPrice - prevClose
+                        val newPct = if (prevClose > 0.0) (newChange / prevClose) * 100.0 else 0.0
+                        val newHigh = listOfNotNull(existing.dayHigh, detail.dayHigh, detail.latestPrice).maxOrNull()
+                        val newLow = listOfNotNull(existing.dayLow, detail.dayLow, detail.latestPrice).minOrNull()
+                        val updatedQuote = existing.copy(
+                            currentPrice = detail.latestPrice,
+                            change = newChange,
+                            percentChange = newPct,
+                            dayHigh = newHigh,
+                            dayLow = newLow,
+                            lastUpdated = detail.latestPriceTime?.takeIf { it.isNotBlank() } ?: existing.lastUpdated
+                        )
+                        currentMap + (target to updatedQuote)
+                    }
+                }
             }
         }
         technicalJob = viewModelScope.launch {

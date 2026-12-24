@@ -482,9 +482,28 @@ fun StockDetailScreen(
                         }
 
                         // 2. Price Summary Card (精簡含內外盤／詳細含月平均量與最近支撐壓力)
-                        if (quote != null && quote.currentPrice >= 0.0) {
+                        val (freshestLivePrice, freshestLiveTime) = resolveFreshestLivePriceAndTime(detail, quote)
+                        val effectiveQuote = if (quote != null && freshestLivePrice != null && freshestLivePrice > 0.0 &&
+                            abs(quote.currentPrice - freshestLivePrice) > 0.0001
+                        ) {
+                            val prev = referencePrice?.takeIf { it > 0.0 }
+                                ?: quote.previousClose.toDouble().takeIf { it > 0.0 }
+                                ?: (quote.currentPrice - quote.change).takeIf { it > 0.0 }
+                                ?: freshestLivePrice
+                            val diff = freshestLivePrice - prev
+                            val pct = if (prev > 0.0) (diff / prev) * 100.0 else 0.0
+                            quote.copy(
+                                currentPrice = freshestLivePrice,
+                                change = diff,
+                                percentChange = pct,
+                                lastUpdated = freshestLiveTime?.takeIf { it.isNotBlank() } ?: quote.lastUpdated
+                            )
+                        } else {
+                            quote
+                        }
+                        if (effectiveQuote != null && effectiveQuote.currentPrice >= 0.0) {
                             PriceSummaryCard(
-                                quote = quote,
+                                quote = effectiveQuote,
                                 detail = detail,
                                 referencePrice = referencePrice,
                                 monthlyAvgVolume = monthlyAvgVolume,
@@ -501,18 +520,18 @@ fun StockDetailScreen(
                         }
 
                         // 3. Today's Intraday Price + VWAP + Volume Chart (今日走勢與均價)
-                        val effectiveExtLabel = detail?.extendedSessionLabel ?: quote?.afterHoursLabel
-                        val effectiveExtPrice = detail?.extendedPrice ?: quote?.afterHoursPrice
-                        val effectiveExtChange = detail?.extendedChange ?: quote?.afterHoursChange
-                        val effectiveExtPct = detail?.extendedPercentChange ?: quote?.afterHoursPercentChange
+                        val effectiveExtLabel = detail?.extendedSessionLabel ?: effectiveQuote?.afterHoursLabel
+                        val effectiveExtPrice = detail?.extendedPrice ?: effectiveQuote?.afterHoursPrice
+                        val effectiveExtChange = detail?.extendedChange ?: effectiveQuote?.afterHoursChange
+                        val effectiveExtPct = detail?.extendedPercentChange ?: effectiveQuote?.afterHoursPercentChange
                         IntradayPriceVwapChartCard(
                             symbol = symbol,
                             points = detail?.intradayPoints.orEmpty(),
                             referencePrice = referencePrice,
-                            regularClosePrice = detail?.regularClosePrice ?: quote?.currentPrice?.takeIf { it > 0.0 },
-                            currentPrice = quote?.currentPrice?.takeIf { it > 0.0 },
+                            regularClosePrice = detail?.regularClosePrice ?: freshestLivePrice,
+                            currentPrice = freshestLivePrice,
                             officialAvgPrice = detail?.avgPrice?.takeIf { it > 0.0 },
-                            liveTimeLabel = detail?.lastUpdated?.takeIf { it.isNotBlank() } ?: quote?.lastUpdated,
+                            liveTimeLabel = freshestLiveTime,
                             nearestSupport = nearestSupportLevel,
                             nearestResistance = nearestResistanceLevel,
                             srDisplayMode = intradaySrMode,
