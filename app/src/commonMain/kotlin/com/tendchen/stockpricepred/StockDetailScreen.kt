@@ -503,8 +503,8 @@ fun StockDetailScreen(
                                 ?: quote.previousClose.toDouble().takeIf { it > 0.0 }
                                 ?: (quote.currentPrice - quote.change).takeIf { it > 0.0 }
                                 ?: freshestLivePrice
-                            val diff = freshestLivePrice - prev
-                            val pct = if (prev > 0.0) (diff / prev) * 100.0 else 0.0
+                            val diff = ((freshestLivePrice - prev) * 100.0).roundToLong() / 100.0
+                            val pct = if (prev > 0.0) (((freshestLivePrice - prev) / prev) * 100.0 * 100.0).roundToLong() / 100.0 else 0.0
                             quote.copy(
                                 currentPrice = freshestLivePrice,
                                 change = diff,
@@ -922,7 +922,7 @@ private fun PriceSummaryCard(
                         softWrap = false
                     )
                     Text(
-                        text = "$sign${formatPriceText(quote.change)} ($sign${quote.percentChange}%)",
+                        text = "$sign${formatPriceText(quote.change)} ($sign${formatPriceText(quote.percentChange)}%)",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = changeColor,

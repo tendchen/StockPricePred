@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.round
 import kotlin.time.TimeSource
 
 internal const val INITIAL_STOCK_STAGGER_MS = 350L
@@ -1217,8 +1218,9 @@ class StockViewModel {
                             ?: existing.previousClose.toDouble().takeIf { it > 0.0 }
                             ?: (existing.currentPrice - existing.change).takeIf { it > 0.0 }
                             ?: detail.latestPrice
-                        val newChange = detail.latestPrice - prevClose
-                        val newPct = if (prevClose > 0.0) (newChange / prevClose) * 100.0 else 0.0
+                        val rawChange = detail.latestPrice - prevClose
+                        val newChange = round(rawChange * 100.0) / 100.0
+                        val newPct = if (prevClose > 0.0) round(((rawChange / prevClose) * 100.0) * 100.0) / 100.0 else 0.0
                         val newHigh = listOfNotNull(existing.dayHigh, detail.dayHigh, detail.latestPrice).maxOrNull()
                         val newLow = listOfNotNull(existing.dayLow, detail.dayLow, detail.latestPrice).minOrNull()
                         val updatedQuote = existing.copy(

@@ -1526,7 +1526,7 @@ fun StockItem(
                         }
                     }
                     Text(
-                        text = "$sign${quote.change} ($sign${quote.percentChange}%)",
+                        text = "$sign${formatPriceText(quote.change)} ($sign${formatPriceText(quote.percentChange)}%)",
                         fontSize = 14.sp,
                         color = color
                     )
