@@ -153,6 +153,9 @@ class StockViewModel {
     private val _selectedDetailTab = MutableStateFlow(DetailTab.TRADING)
     val selectedDetailTab: StateFlow<DetailTab> = _selectedDetailTab.asStateFlow()
 
+    private val _selectedAnalysisTab = MutableStateFlow<TradingAnalysisTab?>(null)
+    val selectedAnalysisTab: StateFlow<TradingAnalysisTab?> = _selectedAnalysisTab.asStateFlow()
+
     private val _selectedTechnicalData = MutableStateFlow<TechnicalData?>(null)
     val selectedTechnicalData: StateFlow<TechnicalData?> = _selectedTechnicalData.asStateFlow()
 
@@ -1092,7 +1095,11 @@ class StockViewModel {
         _selectedDetailTab.value = tab
     }
 
-    fun openStockDetail(symbol: String) {
+    fun selectAnalysisTab(tab: TradingAnalysisTab?) {
+        _selectedAnalysisTab.value = tab
+    }
+
+    fun openStockDetail(symbol: String, initialAnalysisTab: TradingAnalysisTab? = null) {
         val target = symbol.uppercase().trim()
         if (target.isEmpty()) return
         val isIndex = isMarketIndexSymbol(target)
@@ -1103,6 +1110,11 @@ class StockViewModel {
         }
         _selectedSymbol.value = target
         _selectedDetailTab.value = DetailTab.TRADING
+        _selectedAnalysisTab.value = if (isIndex && initialAnalysisTab == TradingAnalysisTab.DAY_TRADE) {
+            TradingAnalysisTab.TRADE_SIGNAL
+        } else {
+            initialAnalysisTab
+        }
         _selectedStockDetail.value = StockDetail(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedTechnicalData.value = TechnicalData(symbol = target, isTwMarket = isTw, isLoading = true)
         _selectedFundamentalData.value = FundamentalData(symbol = target, isTwMarket = isTw, isLoading = !isIndex)
@@ -1372,6 +1384,7 @@ class StockViewModel {
         aiDiagnosisJob = null
         _isTradingRefreshing.value = false
         _selectedSymbol.value = null
+        _selectedAnalysisTab.value = null
         _selectedStockDetail.value = null
         _selectedTechnicalData.value = null
         _selectedFundamentalData.value = null
@@ -1710,7 +1723,7 @@ class StockViewModel {
         if (_market.value != inferredMarket) {
             setMarket(inferredMarket)
         }
-        openStockDetail(cleanSymbol)
+        openStockDetail(cleanSymbol, initialAnalysisTab = TradingAnalysisTab.TRADE_SIGNAL)
     }
 
     fun onCleared() {

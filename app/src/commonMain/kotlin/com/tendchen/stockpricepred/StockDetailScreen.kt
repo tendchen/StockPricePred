@@ -1,6 +1,7 @@
 package com.tendchen.stockpricepred
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -9,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
@@ -66,6 +68,8 @@ fun StockDetailScreen(
     onSelectTwSectorBoard: (SectorBoard) -> Unit = {},
     selectedTab: DetailTab,
     onSelectTab: (DetailTab) -> Unit,
+    activeAnalysisTab: TradingAnalysisTab? = null,
+    onSelectAnalysisTab: (TradingAnalysisTab?) -> Unit = {},
     isTwMarket: Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -130,12 +134,8 @@ fun StockDetailScreen(
     var recentTradesExpanded by remember { mutableStateOf(true) }
     var afterHoursExpanded by remember { mutableStateOf(true) }
     var activeAfterHoursDetailName by rememberSaveable(symbol) { mutableStateOf<String?>(null) }
-    var activeAnalysisTabName by rememberSaveable(symbol) { mutableStateOf<String?>(null) }
     val activeAfterHoursDetail = activeAfterHoursDetailName?.let { name ->
         AfterHoursDetailType.entries.firstOrNull { it.name == name }
-    }
-    val activeAnalysisTab = activeAnalysisTabName?.let { name ->
-        TradingAnalysisTab.entries.firstOrNull { it.name == name }
     }
 
     val tradingSrSummary = remember(technicalData?.points, quote?.currentPrice) {
@@ -263,7 +263,7 @@ fun StockDetailScreen(
             isTwMarket = effectiveIsTw,
             isMarketIndex = isMarketIndex,
             selectedTab = analysisTab,
-            onSelectTab = { activeAnalysisTabName = it.name },
+            onSelectTab = { onSelectAnalysisTab(it) },
             tradeSignalReport = tradeSignalReport,
             isTradeSignalLoading = technicalData?.isLoading == true && tradeSignalReport == null,
             signalHorizon = signalHorizon,
@@ -323,7 +323,7 @@ fun StockDetailScreen(
                 onRequestAiDiagnosis(tradeSignalReport, forceRefresh)
             },
             onOpenGeminiSettings = onOpenGeminiSettings,
-            onBack = { activeAnalysisTabName = null },
+            onBack = { onSelectAnalysisTab(null) },
             modifier = modifier
         )
         return
@@ -462,6 +462,18 @@ fun StockDetailScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
+                        // 0. Scrollable Quick-Entry Bar for 買賣點 / 當沖 / AI診斷 (scrolls away naturally)
+                        DetailQuickAnalysisBar(
+                            isMarketIndex = isMarketIndex,
+                            isTwMarket = effectiveIsTw,
+                            tradeSignalReport = tradeSignalReport,
+                            isSignalLoading = technicalData?.isLoading == true && tradeSignalReport == null,
+                            dayTradeReport = dayTradeReport,
+                            isDayTradeLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
+                            aiDiagnosis = aiDiagnosis,
+                            onSelectTab = { onSelectAnalysisTab(it) }
+                        )
+
                         // 1. User Holding Summary (stocks only, placed at top and scrolls with content)
                         if (!isMarketIndex) {
                             DetailTradingHoldingCard(
@@ -631,41 +643,8 @@ fun StockDetailScreen(
                             }
                         }
 
-                        // 7. Buy/Sell Zone & Risk-Reward Signal Summary (買賣點與風報比 — 重點資訊，點擊進入三頁籤詳細頁)
-                        DetailTradeSignalSummaryCard(
-                            report = tradeSignalReport,
-                            isLoading = technicalData?.isLoading == true && tradeSignalReport == null,
-                            isTwMarket = effectiveIsTw,
-                            horizon = signalHorizon,
-                            positionPlan = positionActionPlan,
-                            onOpenDetail = { activeAnalysisTabName = TradingAnalysisTab.TRADE_SIGNAL.name }
-                        )
-
-                        // 8. Day-Trading / Short-Term Intraday Radar Summary (當沖／短線雷達 — 重點資訊，點擊進入三頁籤詳細頁)
                         if (!isMarketIndex) {
-                            DetailDayTradeSummaryCard(
-                                report = dayTradeReport,
-                                isLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
-                                isTwMarket = effectiveIsTw,
-                                onOpenDetail = { activeAnalysisTabName = TradingAnalysisTab.DAY_TRADE.name }
-                            )
-                        }
-
-                        // 9. Gemini AI Deep Diagnosis Summary (Gemini AI 深度診斷 — 重點資訊，點擊進入三頁籤詳細頁)
-                        val availableAiNewsCount = newsData?.items?.size ?: 0
-                        DetailAiDiagnosisSummaryCard(
-                            diagnosis = aiDiagnosis,
-                            newsCount = availableAiNewsCount,
-                            maxNewsCount = aiDiagnosisNewsCount,
-                            hasHolding = !isMarketIndex && holdingPosition?.isOpen == true,
-                            onRunDiagnosis = { forceRefresh ->
-                                onRequestAiDiagnosis(tradeSignalReport, forceRefresh)
-                            },
-                            onOpenDetail = { activeAnalysisTabName = TradingAnalysisTab.AI_DIAGNOSIS.name }
-                        )
-
-                        if (!isMarketIndex) {
-                            // 10. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
+                            // 7. TW After-Hours Info (盤後資訊: 三大法人 / 主力進出 / 券商進出 / 行事曆)
                             if (effectiveIsTw) {
                                 TwAfterHoursCard(
                                     afterHoursData = afterHoursData,
@@ -693,6 +672,18 @@ fun StockDetailScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    // Scrollable Quick-Entry Bar on Technical / Fundamental / News tabs too
+                    DetailQuickAnalysisBar(
+                        isMarketIndex = isMarketIndex,
+                        isTwMarket = effectiveIsTw,
+                        tradeSignalReport = tradeSignalReport,
+                        isSignalLoading = technicalData?.isLoading == true && tradeSignalReport == null,
+                        dayTradeReport = dayTradeReport,
+                        isDayTradeLoading = (detail?.isLoading == true || technicalData?.isLoading == true) && dayTradeReport == null,
+                        aiDiagnosis = aiDiagnosis,
+                        onSelectTab = { onSelectAnalysisTab(it) }
+                    )
+
                     when (effectiveSelectedTab) {
                         DetailTab.TECHNICAL -> {
                             TechnicalTabContent(
@@ -728,6 +719,161 @@ fun StockDetailScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DetailQuickAnalysisBar(
+    isMarketIndex: Boolean,
+    isTwMarket: Boolean,
+    tradeSignalReport: TradeSignalReport?,
+    isSignalLoading: Boolean,
+    dayTradeReport: DayTradeReport?,
+    isDayTradeLoading: Boolean,
+    aiDiagnosis: AiDiagnosisResult?,
+    onSelectTab: (TradingAnalysisTab) -> Unit
+) {
+    val bullColor = if (isTwMarket) Color(0xFFD32F2F) else Color(0xFF00897B)
+    val bearColor = if (isTwMarket) Color(0xFF2E7D32) else Color(0xFFD32F2F)
+    val neutralColor = Color(0xFF546E7A)
+
+    val signalAccent = when (tradeSignalReport?.stance) {
+        TradeActionStance.STRONG_BUY -> Color(0xFF00796B)
+        TradeActionStance.BUY_ZONE -> Color(0xFF1565C0)
+        TradeActionStance.HOLD_WAIT -> neutralColor
+        TradeActionStance.REDUCE_ZONE -> Color(0xFFE65100)
+        TradeActionStance.SELL_CAUTION -> Color(0xFFC62828)
+        null -> MaterialTheme.colorScheme.primary
+    }
+    val signalSub = when {
+        tradeSignalReport != null -> {
+            val shortStance = when (tradeSignalReport.stance) {
+                TradeActionStance.STRONG_BUY -> "買進區"
+                TradeActionStance.BUY_ZONE -> "偏多"
+                TradeActionStance.HOLD_WAIT -> "觀望"
+                TradeActionStance.REDUCE_ZONE -> "減碼"
+                TradeActionStance.SELL_CAUTION -> "警戒"
+            }
+            "${tradeSignalReport.compositeScore}分·$shortStance"
+        }
+        isSignalLoading -> "計算中"
+        else -> "查看區間"
+    }
+
+    val dayTradeAccent = when (dayTradeReport?.direction) {
+        DayTradeDirection.LONG_BIAS -> bullColor
+        DayTradeDirection.SHORT_BIAS -> bearColor
+        DayTradeDirection.NEUTRAL_WAIT -> neutralColor
+        DayTradeDirection.AVOID -> Color(0xFFC62828)
+        null -> Color(0xFFE65100)
+    }
+    val dayTradeSub = when {
+        dayTradeReport != null -> {
+            val shortDir = when (dayTradeReport.direction) {
+                DayTradeDirection.LONG_BIAS -> "偏多"
+                DayTradeDirection.SHORT_BIAS -> "偏空"
+                DayTradeDirection.NEUTRAL_WAIT -> "觀望"
+                DayTradeDirection.AVOID -> "不宜"
+            }
+            "$shortDir·${dayTradeReport.suitabilityScore}分"
+        }
+        isDayTradeLoading -> "分析中"
+        else -> "短線雷達"
+    }
+
+    val aiAccent = when {
+        aiDiagnosis == null || !aiDiagnosis.hasContent -> Color(0xFF6A1B9A)
+        aiDiagnosis.verdict.contains("買") || aiDiagnosis.verdict.contains("多") || aiDiagnosis.verdict.contains("低") -> Color(0xFF00796B)
+        aiDiagnosis.verdict.contains("減") || aiDiagnosis.verdict.contains("警") || aiDiagnosis.verdict.contains("空") -> Color(0xFFD84315)
+        else -> Color(0xFF6A1B9A)
+    }
+    val aiSub = when {
+        aiDiagnosis?.isLoading == true -> "診斷中..."
+        aiDiagnosis?.hasContent == true -> aiDiagnosis.verdict.take(6).ifBlank { "已完成" }
+        else -> "一鍵診斷"
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        DetailQuickAnalysisPill(
+            title = "買賣點",
+            subtitle = signalSub,
+            accent = signalAccent,
+            onClick = { onSelectTab(TradingAnalysisTab.TRADE_SIGNAL) },
+            modifier = Modifier.weight(1f)
+        )
+        if (!isMarketIndex) {
+            DetailQuickAnalysisPill(
+                title = "當沖",
+                subtitle = dayTradeSub,
+                accent = dayTradeAccent,
+                onClick = { onSelectTab(TradingAnalysisTab.DAY_TRADE) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        DetailQuickAnalysisPill(
+            title = "AI診斷",
+            subtitle = aiSub,
+            accent = aiAccent,
+            onClick = { onSelectTab(TradingAnalysisTab.AI_DIAGNOSIS) },
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun DetailQuickAnalysisPill(
+    title: String,
+    subtitle: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = accent.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = accent.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }

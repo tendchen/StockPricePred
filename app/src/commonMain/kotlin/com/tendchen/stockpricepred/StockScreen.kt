@@ -1,6 +1,7 @@
 package com.tendchen.stockpricepred
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -127,6 +128,7 @@ private fun StockScreenContent(
     val selectedSymbol by viewModel.selectedSymbol.collectAsState()
     val selectedStockDetail by viewModel.selectedStockDetail.collectAsState()
     val selectedDetailTab by viewModel.selectedDetailTab.collectAsState()
+    val selectedAnalysisTab by viewModel.selectedAnalysisTab.collectAsState()
     val selectedTechnicalData by viewModel.selectedTechnicalData.collectAsState()
     val selectedFundamentalData by viewModel.selectedFundamentalData.collectAsState()
     val selectedAfterHoursData by viewModel.selectedAfterHoursData.collectAsState()
@@ -417,6 +419,8 @@ private fun StockScreenContent(
                 },
                 selectedTab = selectedDetailTab,
                 onSelectTab = { viewModel.selectDetailTab(it) },
+                activeAnalysisTab = selectedAnalysisTab,
+                onSelectAnalysisTab = { viewModel.selectAnalysisTab(it) },
                 isTwMarket = activeIsTwMarket,
                 onBack = { viewModel.closeStockDetail() }
             )
@@ -927,6 +931,9 @@ private fun StockScreenContent(
                     }
                 }
 
+                val radarBySymbol = (signalRadar.watchlistItems + signalRadar.hotRecommendations)
+                    .associateBy { it.symbol.uppercase().trim() }
+
                 itemsIndexed(dragDropState.displaySymbols, key = { _, it -> it }) { _, symbol ->
                     val isDragging = symbol == dragDropState.draggingItemKey
                     val zIndex = if (isDragging) 1f else 0f
@@ -949,6 +956,7 @@ private fun StockScreenContent(
                         displayName = viewModel.getDisplayName(symbol, maxChineseChars),
                         quote = uiState[symbol],
                         holdingPosition = portfolioSummary.positionsBySymbol[symbol],
+                        radarItem = radarBySymbol[symbol.uppercase().trim()],
                         isDragging = isDragging,
                         isTwMarket = market == "TW",
                         forecastDays = forecastDays,
@@ -958,6 +966,11 @@ private fun StockScreenContent(
                         onClick = {
                             if (dragDropState.draggingItemKey == null) {
                                 viewModel.openStockDetail(symbol)
+                            }
+                        },
+                        onOpenAnalysis = { analysisTab ->
+                            if (dragDropState.draggingItemKey == null) {
+                                viewModel.openStockDetail(symbol, initialAnalysisTab = analysisTab)
                             }
                         },
                         onRemove = { viewModel.removeSymbol(symbol) }
@@ -1383,6 +1396,7 @@ fun StockItem(
     displayName: String,
     quote: StockQuote?,
     holdingPosition: StockPositionSummary? = null,
+    radarItem: RadarScanItem? = null,
     isDragging: Boolean,
     isTwMarket: Boolean,
     forecastDays: Int,
@@ -1390,6 +1404,7 @@ fun StockItem(
     isLandscape: Boolean,
     showDetailedPrediction: Boolean = true,
     onClick: () -> Unit,
+    onOpenAnalysis: (TradingAnalysisTab) -> Unit = {},
     onRemove: () -> Unit
 ) {
     Card(
@@ -1671,6 +1686,106 @@ fun StockItem(
                 isTwMarket = isTwMarket
             )
         }
+        StockItemQuickAnalysisRow(
+            radarItem = radarItem,
+            onOpenAnalysis = onOpenAnalysis
+        )
+        }
+    }
+}
+
+@Composable
+private fun StockItemQuickAnalysisRow(
+    radarItem: RadarScanItem?,
+    onOpenAnalysis: (TradingAnalysisTab) -> Unit
+) {
+    val signalAccent = when (radarItem?.alertType) {
+        RadarAlertType.STOP_TRIGGERED -> Color(0xFFC62828)
+        RadarAlertType.BUY_TRIGGERED -> Color(0xFF00796B)
+        RadarAlertType.SELL_TRIGGERED -> Color(0xFFE65100)
+        else -> when (radarItem?.stance) {
+            TradeActionStance.STRONG_BUY -> Color(0xFF00796B)
+            TradeActionStance.BUY_ZONE -> Color(0xFF1565C0)
+            TradeActionStance.REDUCE_ZONE -> Color(0xFFE65100)
+            TradeActionStance.SELL_CAUTION -> Color(0xFFC62828)
+            else -> Color(0xFF00796B)
+        }
+    }
+    val signalLabel = when {
+        radarItem != null && radarItem.alertType != RadarAlertType.NONE ->
+            "買賣點·${radarItem.alertType.shortLabel}"
+        radarItem != null ->
+            "買賣點 ${radarItem.compositeScore}分"
+        else -> "買賣點"
+    }
+
+    Spacer(modifier = Modifier.height(7.dp))
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        StockCardQuickActionChip(
+            label = signalLabel,
+            accent = signalAccent,
+            highlighted = radarItem != null && radarItem.alertType != RadarAlertType.NONE,
+            onClick = { onOpenAnalysis(TradingAnalysisTab.TRADE_SIGNAL) },
+            modifier = Modifier.weight(1.25f)
+        )
+        StockCardQuickActionChip(
+            label = "當沖",
+            accent = Color(0xFFE65100),
+            highlighted = false,
+            onClick = { onOpenAnalysis(TradingAnalysisTab.DAY_TRADE) },
+            modifier = Modifier.weight(0.9f)
+        )
+        StockCardQuickActionChip(
+            label = "AI診斷",
+            accent = Color(0xFF6A1B9A),
+            highlighted = false,
+            onClick = { onOpenAnalysis(TradingAnalysisTab.AI_DIAGNOSIS) },
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun StockCardQuickActionChip(
+    label: String,
+    accent: Color,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        color = accent.copy(alpha = if (highlighted) 0.16f else 0.09f),
+        border = BorderStroke(
+            width = if (highlighted) 1.dp else 0.7.dp,
+            color = accent.copy(alpha = if (highlighted) 0.45f else 0.24f)
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
