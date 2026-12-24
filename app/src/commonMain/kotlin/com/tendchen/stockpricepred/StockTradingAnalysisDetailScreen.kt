@@ -121,7 +121,7 @@ internal fun StockTradingAnalysisDetailScreen(
                 IconButton(onClick = onBack) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "返回交易面"
+                        contentDescription = "返回上一頁"
                     )
                 }
                 Spacer(modifier = Modifier.width(4.dp))

@@ -70,6 +70,7 @@ fun StockDetailScreen(
     onSelectTab: (DetailTab) -> Unit,
     activeAnalysisTab: TradingAnalysisTab? = null,
     onSelectAnalysisTab: (TradingAnalysisTab?) -> Unit = {},
+    onBackFromAnalysis: () -> Unit = { onSelectAnalysisTab(null) },
     isTwMarket: Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -323,7 +324,7 @@ fun StockDetailScreen(
                 onRequestAiDiagnosis(tradeSignalReport, forceRefresh)
             },
             onOpenGeminiSettings = onOpenGeminiSettings,
-            onBack = { onSelectAnalysisTab(null) },
+            onBack = onBackFromAnalysis,
             modifier = modifier
         )
         return

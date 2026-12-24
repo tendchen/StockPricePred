@@ -421,6 +421,7 @@ private fun StockScreenContent(
                 onSelectTab = { viewModel.selectDetailTab(it) },
                 activeAnalysisTab = selectedAnalysisTab,
                 onSelectAnalysisTab = { viewModel.selectAnalysisTab(it) },
+                onBackFromAnalysis = { viewModel.closeAnalysisScreen() },
                 isTwMarket = activeIsTwMarket,
                 onBack = { viewModel.closeStockDetail() }
             )

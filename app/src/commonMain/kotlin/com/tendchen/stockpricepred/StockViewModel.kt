@@ -156,6 +156,13 @@ class StockViewModel {
     private val _selectedAnalysisTab = MutableStateFlow<TradingAnalysisTab?>(null)
     val selectedAnalysisTab: StateFlow<TradingAnalysisTab?> = _selectedAnalysisTab.asStateFlow()
 
+    /**
+     * Tracks whether the analysis screen (買賣點 / 當沖 / AI診斷) was opened directly
+     * from outside StockDetailScreen (e.g. Home card quick bar or notification) so that
+     * Back returns to the actual previous screen instead of dropping onto the Trading tab.
+     */
+    private val _analysisOpenedDirectly = MutableStateFlow(false)
+
     private val _selectedTechnicalData = MutableStateFlow<TechnicalData?>(null)
     val selectedTechnicalData: StateFlow<TechnicalData?> = _selectedTechnicalData.asStateFlow()
 
@@ -1096,7 +1103,21 @@ class StockViewModel {
     }
 
     fun selectAnalysisTab(tab: TradingAnalysisTab?) {
+        if (tab == null) {
+            _analysisOpenedDirectly.value = false
+        } else if (_selectedAnalysisTab.value == null) {
+            // Entered from StockDetailScreen (交易面 / 技術面 / 基本面 / 新聞面)
+            _analysisOpenedDirectly.value = false
+        }
         _selectedAnalysisTab.value = tab
+    }
+
+    fun closeAnalysisScreen() {
+        if (_analysisOpenedDirectly.value) {
+            closeStockDetail()
+        } else {
+            _selectedAnalysisTab.value = null
+        }
     }
 
     fun openStockDetail(symbol: String, initialAnalysisTab: TradingAnalysisTab? = null) {
@@ -1110,6 +1131,7 @@ class StockViewModel {
         }
         _selectedSymbol.value = target
         _selectedDetailTab.value = DetailTab.TRADING
+        _analysisOpenedDirectly.value = initialAnalysisTab != null
         _selectedAnalysisTab.value = if (isIndex && initialAnalysisTab == TradingAnalysisTab.DAY_TRADE) {
             TradingAnalysisTab.TRADE_SIGNAL
         } else {
@@ -1385,6 +1407,7 @@ class StockViewModel {
         _isTradingRefreshing.value = false
         _selectedSymbol.value = null
         _selectedAnalysisTab.value = null
+        _analysisOpenedDirectly.value = false
         _selectedStockDetail.value = null
         _selectedTechnicalData.value = null
         _selectedFundamentalData.value = null
