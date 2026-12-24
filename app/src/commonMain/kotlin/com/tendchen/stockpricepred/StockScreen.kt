@@ -654,6 +654,14 @@ private fun StockScreenContent(
 
                 val triggeredAlertCount = signalRadar.triggeredAlerts.size
                 val hasStopAlert = signalRadar.triggeredAlerts.any { it.alertType == RadarAlertType.STOP_TRIGGERED }
+                val hasBuyAlert = signalRadar.triggeredAlerts.any { it.alertType == RadarAlertType.BUY_TRIGGERED }
+                val bellAccent = when {
+                    hasStopAlert -> tradeStrongBearColor(isTwMarket)
+                    hasBuyAlert -> tradeBullColor(isTwMarket)
+                    triggeredAlertCount > 0 -> tradeBearColor(isTwMarket)
+                    radarNotificationsEnabled -> MaterialTheme.colorScheme.primary
+                    else -> Color.Gray
+                }
                 Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                     IconButton(
                         onClick = {
@@ -665,12 +673,7 @@ private fun StockScreenContent(
                         Icon(
                             imageVector = Icons.Default.Notifications,
                             contentDescription = "買賣點雷達與通知",
-                            tint = when {
-                                hasStopAlert -> Color(0xFFC62828)
-                                triggeredAlertCount > 0 -> Color(0xFF00796B)
-                                radarNotificationsEnabled -> MaterialTheme.colorScheme.primary
-                                else -> Color.Gray
-                            },
+                            tint = bellAccent,
                             modifier = Modifier.size(21.dp)
                         )
                     }
@@ -681,7 +684,7 @@ private fun StockScreenContent(
                                 .padding(top = 2.dp, end = 1.dp)
                                 .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
                                 .clip(CircleShape)
-                                .background(if (hasStopAlert) Color(0xFFC62828) else Color(0xFFE65100))
+                                .background(bellAccent)
                                 .padding(horizontal = 3.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1688,6 +1691,7 @@ fun StockItem(
         }
         StockItemQuickAnalysisRow(
             radarItem = radarItem,
+            isTwMarket = isTwMarket,
             onOpenAnalysis = onOpenAnalysis
         )
         }
@@ -1697,25 +1701,19 @@ fun StockItem(
 @Composable
 private fun StockItemQuickAnalysisRow(
     radarItem: RadarScanItem?,
+    isTwMarket: Boolean,
     onOpenAnalysis: (TradingAnalysisTab) -> Unit
 ) {
-    val signalAccent = when (radarItem?.alertType) {
-        RadarAlertType.STOP_TRIGGERED -> Color(0xFFC62828)
-        RadarAlertType.BUY_TRIGGERED -> Color(0xFF00796B)
-        RadarAlertType.SELL_TRIGGERED -> Color(0xFFE65100)
-        else -> when (radarItem?.stance) {
-            TradeActionStance.STRONG_BUY -> Color(0xFF00796B)
-            TradeActionStance.BUY_ZONE -> Color(0xFF1565C0)
-            TradeActionStance.REDUCE_ZONE -> Color(0xFFE65100)
-            TradeActionStance.SELL_CAUTION -> Color(0xFFC62828)
-            else -> Color(0xFF00796B)
-        }
+    val signalAccent = if (radarItem != null) {
+        radarAlertColor(radarItem.alertType, radarItem.stance, isTwMarket)
+    } else {
+        tradeNeutralColor
     }
     val signalLabel = when {
         radarItem != null && radarItem.alertType != RadarAlertType.NONE ->
-            "買賣點·${radarItem.alertType.shortLabel}"
+            "${radarItem.alertType.shortLabel}·${radarItem.compositeScore}分"
         radarItem != null ->
-            "買賣點 ${radarItem.compositeScore}分"
+            "${tradeStanceShortLabel(radarItem.stance)}·${radarItem.compositeScore}分"
         else -> "買賣點"
     }
 

@@ -40,6 +40,53 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
+ * Market-aware Buy/Sell signal palette:
+ * - TW convention: Red = Bullish / Buy (漲/買), Neutral Slate = Wait (觀望), Green = Bearish / Sell / Stop (跌/賣/停損)
+ * - US convention: Green = Bullish / Buy (漲/買), Neutral Slate = Wait (觀望), Red = Bearish / Sell / Stop (跌/賣/停損)
+ */
+internal val tradeNeutralColor: Color = Color(0xFF546E7A)
+
+internal fun tradeBullColor(isTwMarket: Boolean): Color =
+    if (isTwMarket) Color(0xFFD32F2F) else Color(0xFF00897B)
+
+internal fun tradeSoftBullColor(isTwMarket: Boolean): Color =
+    if (isTwMarket) Color(0xFFE53935) else Color(0xFF2E7D32)
+
+internal fun tradeBearColor(isTwMarket: Boolean): Color =
+    if (isTwMarket) Color(0xFF2E7D32) else Color(0xFFD32F2F)
+
+internal fun tradeStrongBearColor(isTwMarket: Boolean): Color =
+    if (isTwMarket) Color(0xFF1B5E20) else Color(0xFFB71C1C)
+
+internal fun tradeStanceColor(stance: TradeActionStance?, isTwMarket: Boolean): Color = when (stance) {
+    TradeActionStance.STRONG_BUY -> tradeBullColor(isTwMarket)
+    TradeActionStance.BUY_ZONE -> tradeSoftBullColor(isTwMarket)
+    TradeActionStance.HOLD_WAIT -> tradeNeutralColor
+    TradeActionStance.REDUCE_ZONE -> tradeBearColor(isTwMarket)
+    TradeActionStance.SELL_CAUTION -> tradeStrongBearColor(isTwMarket)
+    null -> tradeNeutralColor
+}
+
+internal fun tradeStanceShortLabel(stance: TradeActionStance): String = when (stance) {
+    TradeActionStance.STRONG_BUY -> "買點"
+    TradeActionStance.BUY_ZONE -> "偏多買"
+    TradeActionStance.HOLD_WAIT -> "觀望"
+    TradeActionStance.REDUCE_ZONE -> "賣點"
+    TradeActionStance.SELL_CAUTION -> "警戒賣"
+}
+
+internal fun radarAlertColor(
+    alertType: RadarAlertType,
+    stance: TradeActionStance? = null,
+    isTwMarket: Boolean
+): Color = when (alertType) {
+    RadarAlertType.BUY_TRIGGERED -> tradeBullColor(isTwMarket)
+    RadarAlertType.SELL_TRIGGERED -> tradeBearColor(isTwMarket)
+    RadarAlertType.STOP_TRIGGERED -> tradeStrongBearColor(isTwMarket)
+    RadarAlertType.NONE -> tradeStanceColor(stance, isTwMarket)
+}
+
+/**
  * Compact key-info summary card displayed in the Trading tab.
  * Tapping the card opens the 3-tab Trading Analysis Detail Screen on the 買賣點 tab.
  */
@@ -53,19 +100,12 @@ internal fun DetailTradeSignalSummaryCard(
     positionPlan: PositionActionPlan? = null,
     modifier: Modifier = Modifier
 ) {
-    val buyColor = Color(0xFF00897B)
-    val sellColor = Color(0xFFD84315)
-    val stopColor = Color(0xFFC62828)
-    val neutralColor = Color(0xFF546E7A)
+    val buyColor = tradeBullColor(isTwMarket)
+    val sellColor = tradeBearColor(isTwMarket)
+    val stopColor = tradeStrongBearColor(isTwMarket)
+    val neutralColor = tradeNeutralColor
 
-    val stanceColor = when (report?.stance) {
-        TradeActionStance.STRONG_BUY -> Color(0xFF00796B)
-        TradeActionStance.BUY_ZONE -> Color(0xFF1E88E5)
-        TradeActionStance.HOLD_WAIT -> neutralColor
-        TradeActionStance.REDUCE_ZONE -> Color(0xFFEF6C00)
-        TradeActionStance.SELL_CAUTION -> stopColor
-        null -> Color.Gray
-    }
+    val stanceColor = tradeStanceColor(report?.stance, isTwMarket)
 
     Card(
         modifier = modifier
@@ -168,9 +208,9 @@ internal fun DetailTradeSignalSummaryCard(
                 val rr = plan.currentRiskReward
                 val rrColor = when {
                     rr == null -> neutralColor
-                    rr >= 2.0 -> Color(0xFF2E7D32)
-                    rr >= 1.3 -> Color(0xFF1E88E5)
-                    else -> Color(0xFFEF6C00)
+                    rr >= 2.0 -> buyColor
+                    rr >= 1.3 -> neutralColor
+                    else -> sellColor
                 }
 
                 // Compact 4-column key-levels strip
@@ -214,9 +254,9 @@ internal fun DetailTradeSignalSummaryCard(
                 val digestTag = positionPlan?.let { "${it.profile.label}劇本" } ?: advice.tag
                 val digestText = positionPlan?.summaryOneLiner ?: advice.headline
                 val adviceColor = when (digestSeverity) {
-                    HoldingAdviceSeverity.POSITIVE -> Color(0xFF00796B)
-                    HoldingAdviceSeverity.NEUTRAL -> Color(0xFF1E88E5)
-                    HoldingAdviceSeverity.WARNING -> Color(0xFFEF6C00)
+                    HoldingAdviceSeverity.POSITIVE -> buyColor
+                    HoldingAdviceSeverity.NEUTRAL -> neutralColor
+                    HoldingAdviceSeverity.WARNING -> sellColor
                     HoldingAdviceSeverity.DANGER -> stopColor
                 }
                 Row(
@@ -321,19 +361,12 @@ internal fun TradeSignalDetailTabContent(
         mutableStateOf(settingsStorage.getString("trade_signal_holding_expanded", "true") != "false")
     }
 
-    val buyColor = Color(0xFF00897B)
-    val sellColor = Color(0xFFD84315)
-    val stopColor = Color(0xFFC62828)
-    val neutralColor = Color(0xFF546E7A)
+    val buyColor = tradeBullColor(isTwMarket)
+    val sellColor = tradeBearColor(isTwMarket)
+    val stopColor = tradeStrongBearColor(isTwMarket)
+    val neutralColor = tradeNeutralColor
 
-    val stanceColor = when (report?.stance) {
-        TradeActionStance.STRONG_BUY -> Color(0xFF00796B)
-        TradeActionStance.BUY_ZONE -> Color(0xFF1E88E5)
-        TradeActionStance.HOLD_WAIT -> neutralColor
-        TradeActionStance.REDUCE_ZONE -> Color(0xFFEF6C00)
-        TradeActionStance.SELL_CAUTION -> stopColor
-        null -> Color.Gray
-    }
+    val stanceColor = tradeStanceColor(report?.stance, isTwMarket)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -488,9 +521,9 @@ internal fun TradeSignalDetailTabContent(
                 val rr = plan.currentRiskReward
                 val rrColor = when {
                     rr == null -> neutralColor
-                    rr >= 2.0 -> Color(0xFF2E7D32)
-                    rr >= 1.3 -> Color(0xFF1E88E5)
-                    else -> Color(0xFFEF6C00)
+                    rr >= 2.0 -> buyColor
+                    rr >= 1.3 -> neutralColor
+                    else -> sellColor
                 }
                 val pbRr = plan.pullbackRiskReward
                 val rrSubText = if (!plan.inBuyZone && pbRr != null && (rr == null || pbRr > rr + 0.35)) {
@@ -565,9 +598,9 @@ internal fun TradeSignalDetailTabContent(
                 if (isMarketIndex || positionActionPlan == null) {
                     val advice = report.holdingAdvice
                     val adviceColor = when (advice.severity) {
-                        HoldingAdviceSeverity.POSITIVE -> Color(0xFF00796B)
-                        HoldingAdviceSeverity.NEUTRAL -> Color(0xFF1E88E5)
-                        HoldingAdviceSeverity.WARNING -> Color(0xFFEF6C00)
+                        HoldingAdviceSeverity.POSITIVE -> buyColor
+                        HoldingAdviceSeverity.NEUTRAL -> neutralColor
+                        HoldingAdviceSeverity.WARNING -> sellColor
                         HoldingAdviceSeverity.DANGER -> stopColor
                     }
                     Surface(
@@ -664,7 +697,7 @@ internal fun TradeSignalDetailTabContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         report.factors.forEach { factor ->
-                            FactorScoreRow(factor = factor)
+                            FactorScoreRow(factor = factor, isTwMarket = isTwMarket)
                         }
                     }
                 }
@@ -951,9 +984,9 @@ private fun TradeSignalPriceChartCard(
     val priceColor = MaterialTheme.colorScheme.primary
     val ma5Color = Color(0xFFFB8C00)
     val ma20Color = Color(0xFF7E57C2)
-    val buyColor = Color(0xFF00897B)
-    val targetColor = Color(0xFFD84315)
-    val stopColor = Color(0xFFC62828)
+    val buyColor = tradeBullColor(isTwMarket)
+    val targetColor = tradeBearColor(isTwMarket)
+    val stopColor = tradeStrongBearColor(isTwMarket)
     val costColor = Color(0xFF8E24AA)
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     val crosshairColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
@@ -2092,12 +2125,12 @@ private fun PriceZoneTile(
 }
 
 @Composable
-private fun FactorScoreRow(factor: SignalFactorScore) {
+private fun FactorScoreRow(factor: SignalFactorScore, isTwMarket: Boolean) {
     val barColor = when {
         !factor.isAvailable -> Color.Gray
-        factor.score >= 62 -> Color(0xFF00897B)
-        factor.score <= 40 -> Color(0xFFD84315)
-        else -> Color(0xFF1E88E5)
+        factor.score >= 62 -> tradeBullColor(isTwMarket)
+        factor.score <= 40 -> tradeBearColor(isTwMarket)
+        else -> tradeNeutralColor
     }
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
@@ -2153,14 +2186,14 @@ private fun DowWaveStructureCard(
     val wave = analysis.wave
 
     val dowColor = when (dow.trendState) {
-        DowTrendState.UPTREND, DowTrendState.REVERSAL_UP -> Color(0xFF00796B)
-        DowTrendState.DOWNTREND, DowTrendState.REVERSAL_DOWN -> Color(0xFFD84315)
-        DowTrendState.CONSOLIDATION -> Color(0xFF546E7A)
+        DowTrendState.UPTREND, DowTrendState.REVERSAL_UP -> tradeBullColor(isTwMarket)
+        DowTrendState.DOWNTREND, DowTrendState.REVERSAL_DOWN -> tradeBearColor(isTwMarket)
+        DowTrendState.CONSOLIDATION -> tradeNeutralColor
     }
     val waveColor = when (wave.phase.isBullishBias) {
-        true -> Color(0xFF1565C0)
-        false -> Color(0xFFE65100)
-        null -> Color(0xFF546E7A)
+        true -> tradeSoftBullColor(isTwMarket)
+        false -> tradeBearColor(isTwMarket)
+        null -> tradeNeutralColor
     }
 
     Surface(
@@ -2320,10 +2353,10 @@ private fun PositionActionPlanCard(
     onCustomBudgetTextChange: (String) -> Unit
 ) {
     val isTw = plan.isTwMarket
-    val stopColor = Color(0xFFC62828)
-    val positiveAccent = Color(0xFF00796B)
-    val neutralAccent = Color(0xFF1E88E5)
-    val warningAccent = Color(0xFFEF6C00)
+    val stopColor = tradeStrongBearColor(isTw)
+    val positiveAccent = tradeBullColor(isTw)
+    val neutralAccent = tradeNeutralColor
+    val warningAccent = tradeBearColor(isTw)
     val fmt: (Double) -> String = { p -> formatPortfolioUnitPrice(p, isTw) }
 
     val headerColor = when (plan.primarySeverity) {
@@ -2584,20 +2617,20 @@ private fun PositionActionStepRow(
     isTwMarket: Boolean
 ) {
     val accent = when (step.kind) {
-        PositionActionKind.TAKE_PROFIT_TARGET -> Color(0xFF00796B)
-        PositionActionKind.TRAILING_STOP_PROFIT -> Color(0xFF1565C0)
-        PositionActionKind.STOP_LOSS_SELL -> Color(0xFFC62828)
-        PositionActionKind.IMMEDIATE_STOP_REDUCE -> Color(0xFFB71C1C)
-        PositionActionKind.REBOUND_STOP_EXIT -> Color(0xFFE65100)
-        PositionActionKind.AVERAGE_DOWN_BUY -> Color(0xFF00897B)
-        PositionActionKind.AVERAGE_DOWN_BLOCKED -> Color(0xFF6D4C41)
-        PositionActionKind.FLAT_ENTRY_BUY -> Color(0xFF00897B)
+        PositionActionKind.TAKE_PROFIT_TARGET -> tradeBearColor(isTwMarket)
+        PositionActionKind.TRAILING_STOP_PROFIT -> tradeNeutralColor
+        PositionActionKind.STOP_LOSS_SELL -> tradeStrongBearColor(isTwMarket)
+        PositionActionKind.IMMEDIATE_STOP_REDUCE -> tradeStrongBearColor(isTwMarket)
+        PositionActionKind.REBOUND_STOP_EXIT -> tradeBearColor(isTwMarket)
+        PositionActionKind.AVERAGE_DOWN_BUY -> tradeBullColor(isTwMarket)
+        PositionActionKind.AVERAGE_DOWN_BLOCKED -> tradeNeutralColor
+        PositionActionKind.FLAT_ENTRY_BUY -> tradeBullColor(isTwMarket)
     }
 
     val pnlColor = step.projectedPnl?.let { pnl ->
         when {
-            pnl > 0.0 -> if (isTwMarket) Color(0xFFD32F2F) else Color(0xFF00897B)
-            pnl < 0.0 -> if (isTwMarket) Color(0xFF2E7D32) else Color(0xFFD32F2F)
+            pnl > 0.0 -> tradeBullColor(isTwMarket)
+            pnl < 0.0 -> tradeBearColor(isTwMarket)
             else -> MaterialTheme.colorScheme.onSurface
         }
     } ?: MaterialTheme.colorScheme.onSurface
@@ -2670,7 +2703,7 @@ private fun PositionActionStepRow(
                         TradeSignalMiniMetric(
                             label = "攤後新均價",
                             value = formatPortfolioUnitPrice(step.newAverageCost, isTwMarket),
-                            valueColor = Color(0xFF00796B),
+                            valueColor = tradeBullColor(isTwMarket),
                             modifier = Modifier.weight(1f)
                         )
                     } else if (step.projectedPnl != null) {

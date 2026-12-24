@@ -734,29 +734,14 @@ private fun DetailQuickAnalysisBar(
     aiDiagnosis: AiDiagnosisResult?,
     onSelectTab: (TradingAnalysisTab) -> Unit
 ) {
-    val bullColor = if (isTwMarket) Color(0xFFD32F2F) else Color(0xFF00897B)
-    val bearColor = if (isTwMarket) Color(0xFF2E7D32) else Color(0xFFD32F2F)
-    val neutralColor = Color(0xFF546E7A)
+    val bullColor = tradeBullColor(isTwMarket)
+    val bearColor = tradeBearColor(isTwMarket)
+    val neutralColor = tradeNeutralColor
 
-    val signalAccent = when (tradeSignalReport?.stance) {
-        TradeActionStance.STRONG_BUY -> Color(0xFF00796B)
-        TradeActionStance.BUY_ZONE -> Color(0xFF1565C0)
-        TradeActionStance.HOLD_WAIT -> neutralColor
-        TradeActionStance.REDUCE_ZONE -> Color(0xFFE65100)
-        TradeActionStance.SELL_CAUTION -> Color(0xFFC62828)
-        null -> MaterialTheme.colorScheme.primary
-    }
+    val signalAccent = tradeStanceColor(tradeSignalReport?.stance, isTwMarket)
     val signalSub = when {
-        tradeSignalReport != null -> {
-            val shortStance = when (tradeSignalReport.stance) {
-                TradeActionStance.STRONG_BUY -> "買進區"
-                TradeActionStance.BUY_ZONE -> "偏多"
-                TradeActionStance.HOLD_WAIT -> "觀望"
-                TradeActionStance.REDUCE_ZONE -> "減碼"
-                TradeActionStance.SELL_CAUTION -> "警戒"
-            }
-            "${tradeSignalReport.compositeScore}分·$shortStance"
-        }
+        tradeSignalReport != null ->
+            "${tradeStanceShortLabel(tradeSignalReport.stance)}·${tradeSignalReport.compositeScore}分"
         isSignalLoading -> "計算中"
         else -> "查看區間"
     }
@@ -765,7 +750,7 @@ private fun DetailQuickAnalysisBar(
         DayTradeDirection.LONG_BIAS -> bullColor
         DayTradeDirection.SHORT_BIAS -> bearColor
         DayTradeDirection.NEUTRAL_WAIT -> neutralColor
-        DayTradeDirection.AVOID -> Color(0xFFC62828)
+        DayTradeDirection.AVOID -> tradeStrongBearColor(isTwMarket)
         null -> Color(0xFFE65100)
     }
     val dayTradeSub = when {
@@ -784,9 +769,9 @@ private fun DetailQuickAnalysisBar(
 
     val aiAccent = when {
         aiDiagnosis == null || !aiDiagnosis.hasContent -> Color(0xFF6A1B9A)
-        aiDiagnosis.verdict.contains("買") || aiDiagnosis.verdict.contains("多") || aiDiagnosis.verdict.contains("低") -> Color(0xFF00796B)
-        aiDiagnosis.verdict.contains("減") || aiDiagnosis.verdict.contains("警") || aiDiagnosis.verdict.contains("空") -> Color(0xFFD84315)
-        else -> Color(0xFF6A1B9A)
+        aiDiagnosis.verdict.contains("買") || aiDiagnosis.verdict.contains("多") || aiDiagnosis.verdict.contains("低") -> bullColor
+        aiDiagnosis.verdict.contains("賣") || aiDiagnosis.verdict.contains("減") || aiDiagnosis.verdict.contains("警") || aiDiagnosis.verdict.contains("空") -> bearColor
+        else -> neutralColor
     }
     val aiSub = when {
         aiDiagnosis?.isLoading == true -> "診斷中..."

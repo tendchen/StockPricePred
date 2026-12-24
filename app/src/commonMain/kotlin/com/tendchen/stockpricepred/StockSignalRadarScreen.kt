@@ -407,15 +407,11 @@ private fun RadarStockItemCard(
 ) {
     val isTw = item.isTwMarket
     val fmt: (Double) -> String = { p -> formatPortfolioUnitPrice(p, isTw) }
-    val alertColor = when (item.alertType) {
-        RadarAlertType.STOP_TRIGGERED -> Color(0xFFC62828)
-        RadarAlertType.BUY_TRIGGERED -> Color(0xFF00796B)
-        RadarAlertType.SELL_TRIGGERED -> Color(0xFFE65100)
-        RadarAlertType.NONE -> Color(0xFF546E7A)
-    }
+    val alertColor = radarAlertColor(item.alertType, item.stance, isTw)
+    val stanceColor = tradeStanceColor(item.stance, isTw)
     val priceColor = when {
-        item.changePercent > 0.0 -> if (isTw) Color(0xFFD32F2F) else Color(0xFF00897B)
-        item.changePercent < 0.0 -> if (isTw) Color(0xFF2E7D32) else Color(0xFFD32F2F)
+        item.changePercent > 0.0 -> tradeBullColor(isTw)
+        item.changePercent < 0.0 -> tradeBearColor(isTw)
         else -> MaterialTheme.colorScheme.onSurface
     }
     val sign = if (item.changePercent > 0.0) "+" else ""
@@ -464,7 +460,7 @@ private fun RadarStockItemCard(
                         if (RadarSource.HOT in item.sources) {
                             RadarSmallBadge(item.hotReason ?: "熱門股", Color(0xFFD84315))
                         }
-                        RadarSmallBadge("${item.compositeScore}分 · ${item.stance.label}", alertColor)
+                        RadarSmallBadge("${item.stance.label} · ${item.compositeScore}分", stanceColor)
                     }
                 }
                 Column(horizontalAlignment = Alignment.End) {
@@ -544,13 +540,13 @@ private fun RadarStockItemCard(
                     .padding(horizontal = 9.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                RadarMiniLevel("買區上緣", fmt(item.buyZoneHigh), Color(0xFF00897B), Modifier.weight(1f))
-                RadarMiniLevel("目標1", fmt(item.target1), Color(0xFFD84315), Modifier.weight(1f))
-                RadarMiniLevel("停損參考", fmt(item.stopLoss), Color(0xFFC62828), Modifier.weight(1f))
+                RadarMiniLevel("買區上緣", fmt(item.buyZoneHigh), tradeBullColor(isTw), Modifier.weight(1f))
+                RadarMiniLevel("目標1", fmt(item.target1), tradeBearColor(isTw), Modifier.weight(1f))
+                RadarMiniLevel("停損參考", fmt(item.stopLoss), tradeStrongBearColor(isTw), Modifier.weight(1f))
                 RadarMiniLevel(
                     "風報比",
                     item.riskReward?.let { "${formatOneDecimal(it)}x" } ?: "--",
-                    if ((item.riskReward ?: 0.0) >= 1.5) Color(0xFF00796B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    if ((item.riskReward ?: 0.0) >= 1.5) tradeBullColor(isTw) else MaterialTheme.colorScheme.onSurfaceVariant,
                     Modifier.weight(0.85f)
                 )
             }
@@ -668,16 +664,17 @@ internal fun HomeSignalRadarSection(
     onOpenStock: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isTw = snapshot.market.equals("TW", ignoreCase = true)
     val triggered = snapshot.triggeredAlerts
     val stopCount = triggered.count { it.alertType == RadarAlertType.STOP_TRIGGERED }
     val buyCount = triggered.count { it.alertType == RadarAlertType.BUY_TRIGGERED }
     val sellCount = triggered.count { it.alertType == RadarAlertType.SELL_TRIGGERED }
 
     val accent = when {
-        stopCount > 0 -> Color(0xFFC62828)
-        buyCount > 0 -> Color(0xFF00796B)
-        sellCount > 0 -> Color(0xFFE65100)
-        else -> MaterialTheme.colorScheme.primary
+        stopCount > 0 -> tradeStrongBearColor(isTw)
+        buyCount > 0 -> tradeBullColor(isTw)
+        sellCount > 0 -> tradeBearColor(isTw)
+        else -> tradeNeutralColor
     }
 
     Column(
@@ -776,7 +773,7 @@ internal fun HomeSignalRadarSection(
                     } else {
                         topHot.symbol.removeSuffix(".TW").removeSuffix(".TWO")
                     }
-                    "熱門精選：$hotName ${topHot.compositeScore}分（${topHot.stance.label}）· 共 ${snapshot.hotRecommendations.size} 檔"
+                    "熱門精選：$hotName ${topHot.stance.label}·${topHot.compositeScore}分 · 共 ${snapshot.hotRecommendations.size} 檔"
                 }
                 else -> "點此查看熱門股與名片買賣點雷達"
             }
@@ -903,12 +900,7 @@ internal fun HomeSignalRadarSection(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         triggered.take(3).forEach { item ->
-                            val chipColor = when (item.alertType) {
-                                RadarAlertType.STOP_TRIGGERED -> Color(0xFFC62828)
-                                RadarAlertType.BUY_TRIGGERED -> Color(0xFF00796B)
-                                RadarAlertType.SELL_TRIGGERED -> Color(0xFFE65100)
-                                RadarAlertType.NONE -> Color.Gray
-                            }
+                            val chipColor = radarAlertColor(item.alertType, item.stance, item.isTwMarket)
                             val shortLabel = if (item.displayName != item.symbol && item.isTwMarket) {
                                 item.displayName.take(4)
                             } else {
@@ -948,7 +940,7 @@ internal fun HomeSignalRadarSection(
                     val topHot = snapshot.hotRecommendations.firstOrNull()
                     val subtitle = when {
                         snapshot.isLoading && snapshot.progressText.isNotBlank() -> snapshot.progressText
-                        topHot != null -> "熱門精選：${if (topHot.displayName != topHot.symbol) "${topHot.displayName} (${topHot.symbol})" else topHot.symbol} ${topHot.compositeScore}分（${topHot.stance.label}）· 共 ${snapshot.hotRecommendations.size} 檔推薦"
+                        topHot != null -> "熱門精選：${if (topHot.displayName != topHot.symbol) "${topHot.displayName} (${topHot.symbol})" else topHot.symbol} ${topHot.stance.label}·${topHot.compositeScore}分 · 共 ${snapshot.hotRecommendations.size} 檔推薦"
                         else -> "掃描熱門股與名片清單，自動偵測買賣點並發送到價通知"
                     }
                     Text(
