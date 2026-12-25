@@ -443,6 +443,7 @@ private fun StockScreenContent(
                 costMethod = portfolioCostMethod,
                 onSelectCostMethod = { viewModel.setPortfolioCostMethod(it) },
                 valueHistory = portfolioValueHistory,
+                onSelectChartRange = { viewModel.setPortfolioChartRange(it) },
                 onRefreshValueHistory = { viewModel.loadPortfolioValueHistory(forceRefresh = true) },
                 getDisplayName = { viewModel.getDisplayName(it, 12) },
                 onRefresh = {
@@ -791,7 +792,8 @@ private fun StockScreenContent(
                             quickTradeType = TradeType.BUY
                             showQuickTradeDialog = true
                         },
-                        valueHistory = portfolioValueHistory
+                        valueHistory = portfolioValueHistory,
+                        onSelectChartRange = { viewModel.setPortfolioChartRange(it) }
                     )
                 }
 

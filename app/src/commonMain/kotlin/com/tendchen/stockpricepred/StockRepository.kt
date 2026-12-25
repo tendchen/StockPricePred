@@ -3920,6 +3920,70 @@ internal data class TwRealtimeQuote(
         }
     }
 
+    suspend fun fetchPortfolioIntradaySeries(
+        symbol: String,
+        isTwMarket: Boolean,
+        isFiveDay: Boolean
+    ): PortfolioIntradaySeries {
+        val isTw = isTwMarket || symbol.uppercase().endsWith(".TW") || symbol.uppercase().endsWith(".TWO")
+        val range = if (isFiveDay) "5d" else "1d"
+        val interval = if (isFiveDay) "15m" else "5m"
+        return try {
+            val primaryJson = api.getChart(symbol, range = range, interval = interval, includePrePost = false)
+            var result = safeParseJson(primaryJson)?.jsonObject
+                ?.get("chart")?.jsonObject
+                ?.get("result")?.jsonArray
+                ?.firstOrNull()?.jsonObject
+
+            if (!isFiveDay && isTw && (result?.get("timestamp")?.jsonArray?.isEmpty() != false)) {
+                val twFallback = try {
+                    parseTwRealtimeChartPayload(api.getTwRealtimeChart(symbol))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (twFallback != null) {
+                    result = twFallback
+                }
+            }
+
+            if (result == null) return PortfolioIntradaySeries()
+            val meta = result["meta"]?.jsonObject
+            val tzOffset = meta?.get("gmtoffset")?.jsonPrimitive?.longOrNull
+                ?: if (isTw) 28800L else -18000L
+            val prevClose = meta?.get("chartPreviousClose")?.jsonPrimitive?.doubleOrNull
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?: meta?.get("previousClose")?.jsonPrimitive?.doubleOrNull
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+
+            val timestampsArr = result["timestamp"]?.jsonArray ?: emptyList()
+            val closeArr = result["indicators"]?.jsonObject
+                ?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("close")?.jsonArray ?: emptyList()
+            val count = minOf(timestampsArr.size, closeArr.size)
+            val bars = ArrayList<PortfolioIntradayBar>(count)
+            for (i in 0 until count) {
+                val ts = timestampsArr[i].jsonPrimitive.longOrNull ?: continue
+                val close = closeArr[i].jsonPrimitive.doubleOrNull ?: continue
+                if (!close.isFinite() || close <= 0.0) continue
+                bars.add(
+                    PortfolioIntradayBar(
+                        epochSec = ts,
+                        date = formatEpochSecToDate(ts, tzOffsetSec = tzOffset),
+                        timeHHmm = formatEpochSecToHHmm(ts, tzOffsetSec = tzOffset),
+                        price = close
+                    )
+                )
+            }
+            PortfolioIntradaySeries(bars = bars, previousClose = prevClose)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            PortfolioIntradaySeries()
+        }
+    }
+
     internal fun formatQuarterLabel(dateStr: String): String {
         val parts = dateStr.split("-")
         if (parts.size < 2) return dateStr

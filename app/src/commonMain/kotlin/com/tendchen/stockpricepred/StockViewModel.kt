@@ -283,7 +283,16 @@ class StockViewModel {
     )
     val portfolioCostMethod: StateFlow<PortfolioCostMethod> = _portfolioCostMethod.asStateFlow()
 
-    private val _portfolioValueHistory = MutableStateFlow(PortfolioValueHistoryState(market = _market.value))
+    private val _portfolioChartRange = MutableStateFlow(
+        PortfolioChartRange.fromCode(storage.getString("portfolio_chart_range", PortfolioChartRange.ONE_MONTH.code))
+    )
+
+    private val _portfolioValueHistory = MutableStateFlow(
+        PortfolioValueHistoryState(
+            market = _market.value,
+            selectedRange = _portfolioChartRange.value
+        )
+    )
     val portfolioValueHistory: StateFlow<PortfolioValueHistoryState> = _portfolioValueHistory.asStateFlow()
 
     private val _geminiApiKey = MutableStateFlow(storage.getString("gemini_api_key", ""))
@@ -368,6 +377,8 @@ class StockViewModel {
     private val aiDiagnosisCache = mutableMapOf<String, Pair<Long, AiDiagnosisResult>>()
     private val signalRadarCache = mutableMapOf<String, SignalRadarSnapshot>()
     private val portfolioDailyCloseCache = mutableMapOf<String, List<Pair<String, Double>>>()
+    private val portfolioIntraday1dCache = mutableMapOf<String, Pair<Long, PortfolioIntradaySeries>>()
+    private val portfolioIntraday5dCache = mutableMapOf<String, Pair<Long, PortfolioIntradaySeries>>()
 
     init {
         viewModelScope.launch {
@@ -1020,12 +1031,69 @@ class StockViewModel {
         }
     }
 
+    fun setPortfolioChartRange(range: PortfolioChartRange) {
+        if (_portfolioChartRange.value != range) {
+            _portfolioChartRange.value = range
+            storage.putString("portfolio_chart_range", range.code)
+        }
+        loadPortfolioValueHistory(forceRefresh = false)
+    }
+
     private fun portfolioSymbolsForMarket(marketCode: String): List<String> {
         return _tradeTransactions.value
             .filter { it.market.equals(marketCode, ignoreCase = true) }
             .map { normalizePortfolioSymbol(it.symbol, marketCode) }
             .filter { it.isNotEmpty() }
             .distinct()
+    }
+
+    private fun computePortfolioPointsForRange(
+        targetMarket: String,
+        range: PortfolioChartRange
+    ): List<PortfolioValuePoint> {
+        val txs = _tradeTransactions.value
+        val quotes = _uiState.value
+        val today = todayPortfolioDate()
+        val costMethod = _portfolioCostMethod.value
+        return when (range) {
+            PortfolioChartRange.ONE_DAY -> {
+                val map = portfolioIntraday1dCache.mapValues { it.value.second }
+                computePortfolioIntradayValueHistory(
+                    market = targetMarket,
+                    transactions = txs,
+                    intradayBySymbol = map,
+                    quotes = quotes,
+                    todayDate = today,
+                    costMethod = costMethod,
+                    isOneDay = true
+                )
+            }
+
+            PortfolioChartRange.FIVE_DAYS -> {
+                val map = portfolioIntraday5dCache.mapValues { it.value.second }
+                computePortfolioIntradayValueHistory(
+                    market = targetMarket,
+                    transactions = txs,
+                    intradayBySymbol = map,
+                    quotes = quotes,
+                    todayDate = today,
+                    costMethod = costMethod,
+                    isOneDay = false
+                )
+            }
+
+            else -> {
+                val allDaily = computePortfolioValueHistory(
+                    market = targetMarket,
+                    transactions = txs,
+                    priceHistoryBySymbol = portfolioDailyCloseCache,
+                    quotes = quotes,
+                    todayDate = today,
+                    costMethod = costMethod
+                )
+                filterPortfolioValuePointsByRange(allDaily, range)
+            }
+        }
     }
 
     private fun recomputePortfolioValueHistoryIfRelevant(symbol: String) {
@@ -1038,48 +1106,86 @@ class StockViewModel {
     }
 
     private fun recomputePortfolioValueHistoryFromCache(targetMarket: String = _market.value) {
+        val range = _portfolioChartRange.value
         val symbols = portfolioSymbolsForMarket(targetMarket)
         if (symbols.isEmpty()) {
-            _portfolioValueHistory.value = PortfolioValueHistoryState(market = targetMarket)
+            _portfolioValueHistory.value = PortfolioValueHistoryState(
+                market = targetMarket,
+                selectedRange = range
+            )
             return
         }
-        val points = computePortfolioValueHistory(
-            market = targetMarket,
-            transactions = _tradeTransactions.value,
-            priceHistoryBySymbol = portfolioDailyCloseCache,
-            quotes = _uiState.value,
-            todayDate = todayPortfolioDate(),
-            costMethod = _portfolioCostMethod.value
-        )
+        val points = computePortfolioPointsForRange(targetMarket, range)
         val prev = _portfolioValueHistory.value
+        val sameContext = prev.market == targetMarket && prev.selectedRange == range
         _portfolioValueHistory.value = PortfolioValueHistoryState(
             market = targetMarket,
+            selectedRange = range,
             points = points,
-            isLoading = if (prev.market == targetMarket) prev.isLoading else false,
-            errorMessage = if (prev.market == targetMarket) prev.errorMessage else null
+            isLoading = if (sameContext) prev.isLoading else false,
+            errorMessage = if (sameContext) prev.errorMessage else null
         )
     }
 
     fun loadPortfolioValueHistory(forceRefresh: Boolean = false) {
         val targetMarket = _market.value
+        val range = _portfolioChartRange.value
         val symbols = portfolioSymbolsForMarket(targetMarket)
         if (symbols.isEmpty()) {
             portfolioHistoryJob?.cancel()
-            _portfolioValueHistory.value = PortfolioValueHistoryState(market = targetMarket)
+            _portfolioValueHistory.value = PortfolioValueHistoryState(
+                market = targetMarket,
+                selectedRange = range
+            )
             return
         }
 
-        // Recompute immediately from whatever is already cached
-        recomputePortfolioValueHistoryFromCache(targetMarket)
+        val nowSec = currentEpochSeconds()
+        val missingSymbols = when {
+            range == PortfolioChartRange.ONE_DAY -> {
+                if (forceRefresh) symbols
+                else symbols.filter { sym ->
+                    val cached = portfolioIntraday1dCache[sym]
+                    cached == null || cached.second.bars.isEmpty() || (nowSec - cached.first) > 60L
+                }
+            }
 
-        val missingSymbols = if (forceRefresh) {
-            symbols
-        } else {
-            symbols.filter { portfolioDailyCloseCache[it].isNullOrEmpty() }
+            range == PortfolioChartRange.FIVE_DAYS -> {
+                if (forceRefresh) symbols
+                else symbols.filter { sym ->
+                    val cached = portfolioIntraday5dCache[sym]
+                    cached == null || cached.second.bars.isEmpty() || (nowSec - cached.first) > 300L
+                }
+            }
+
+            else -> {
+                if (forceRefresh) symbols
+                else symbols.filter { portfolioDailyCloseCache[it].isNullOrEmpty() }
+            }
         }
+
+        // Only pre-populate immediately when we already have relevant cached data for this range
+        val hasCachedForRange = when (range) {
+            PortfolioChartRange.ONE_DAY -> symbols.any { !portfolioIntraday1dCache[it]?.second?.bars.isNullOrEmpty() }
+            PortfolioChartRange.FIVE_DAYS -> symbols.any { !portfolioIntraday5dCache[it]?.second?.bars.isNullOrEmpty() }
+            else -> symbols.any { !portfolioDailyCloseCache[it].isNullOrEmpty() }
+        }
+        if (hasCachedForRange) {
+            recomputePortfolioValueHistoryFromCache(targetMarket)
+        } else {
+            _portfolioValueHistory.value = PortfolioValueHistoryState(
+                market = targetMarket,
+                selectedRange = range,
+                points = emptyList(),
+                isLoading = missingSymbols.isNotEmpty()
+            )
+        }
+
         if (missingSymbols.isEmpty()) {
             _portfolioValueHistory.update { cur ->
-                if (cur.market == targetMarket) cur.copy(isLoading = false, errorMessage = null) else cur
+                if (cur.market == targetMarket && cur.selectedRange == range) {
+                    cur.copy(isLoading = false, errorMessage = null)
+                } else cur
             }
             return
         }
@@ -1087,51 +1193,82 @@ class StockViewModel {
         portfolioHistoryJob?.cancel()
         val isTw = targetMarket == "TW"
         _portfolioValueHistory.update { cur ->
-            if (cur.market == targetMarket) {
+            if (cur.market == targetMarket && cur.selectedRange == range) {
                 cur.copy(isLoading = true, errorMessage = null)
             } else {
-                PortfolioValueHistoryState(market = targetMarket, isLoading = true)
+                PortfolioValueHistoryState(
+                    market = targetMarket,
+                    selectedRange = range,
+                    isLoading = true
+                )
             }
         }
         portfolioHistoryJob = viewModelScope.launch {
             var anyFetchError = false
-            val fetched = missingSymbols.map { sym ->
-                async {
-                    val td = try {
-                        repository.fetchTechnicalData(sym, isTw)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        anyFetchError = true
-                        null
+            val fetchedAt = currentEpochSeconds()
+            if (range.isIntraday) {
+                val isFiveDay = range == PortfolioChartRange.FIVE_DAYS
+                val fetched = missingSymbols.map { sym ->
+                    async {
+                        val series = try {
+                            repository.fetchPortfolioIntradaySeries(sym, isTw, isFiveDay = isFiveDay)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            anyFetchError = true
+                            PortfolioIntradaySeries()
+                        }
+                        sym to series
                     }
-                    sym to td?.points?.map { it.date to it.close }.orEmpty()
-                }
-            }.awaitAll()
+                }.awaitAll()
 
-            fetched.forEach { (sym, series) ->
-                if (series.isNotEmpty()) {
-                    portfolioDailyCloseCache[sym] = series
-                } else {
-                    anyFetchError = true
+                val targetCache = if (isFiveDay) portfolioIntraday5dCache else portfolioIntraday1dCache
+                fetched.forEach { (sym, series) ->
+                    if (series.bars.isNotEmpty()) {
+                        targetCache[sym] = fetchedAt to series
+                    } else {
+                        anyFetchError = true
+                    }
+                }
+            } else {
+                val fetched = missingSymbols.map { sym ->
+                    async {
+                        val td = try {
+                            repository.fetchTechnicalData(sym, isTw)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            anyFetchError = true
+                            null
+                        }
+                        sym to td?.points?.map { it.date to it.close }.orEmpty()
+                    }
+                }.awaitAll()
+
+                fetched.forEach { (sym, series) ->
+                    if (series.isNotEmpty()) {
+                        portfolioDailyCloseCache[sym] = series
+                    } else {
+                        anyFetchError = true
+                    }
                 }
             }
 
-            if (_market.value == targetMarket) {
-                val points = computePortfolioValueHistory(
-                    market = targetMarket,
-                    transactions = _tradeTransactions.value,
-                    priceHistoryBySymbol = portfolioDailyCloseCache,
-                    quotes = _uiState.value,
-                    todayDate = todayPortfolioDate(),
-                    costMethod = _portfolioCostMethod.value
-                )
-                val hasAnySeries = symbols.any { !portfolioDailyCloseCache[it].isNullOrEmpty() }
+            if (_market.value == targetMarket && _portfolioChartRange.value == range) {
+                val points = computePortfolioPointsForRange(targetMarket, range)
+                val hasAnySeries = when (range) {
+                    PortfolioChartRange.ONE_DAY -> symbols.any { !portfolioIntraday1dCache[it]?.second?.bars.isNullOrEmpty() }
+                    PortfolioChartRange.FIVE_DAYS -> symbols.any { !portfolioIntraday5dCache[it]?.second?.bars.isNullOrEmpty() }
+                    else -> symbols.any { !portfolioDailyCloseCache[it].isNullOrEmpty() }
+                }
                 _portfolioValueHistory.value = PortfolioValueHistoryState(
                     market = targetMarket,
+                    selectedRange = range,
                     points = points,
                     isLoading = false,
-                    errorMessage = if (!hasAnySeries && anyFetchError) "目前無法載入歷史股價，僅顯示交易成本估值" else null
+                    errorMessage = if (!hasAnySeries && anyFetchError) {
+                        if (range.isIntraday) "目前無法載入分時走勢資料" else "目前無法載入歷史股價，僅顯示交易成本估值"
+                    } else null
                 )
             }
         }

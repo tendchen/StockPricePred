@@ -536,18 +536,36 @@ internal fun formatPortfolioSignedPercent(pct: Double): String {
     return "$sign${formatWithCommas(abs(pct), 2)}%"
 }
 
-enum class PortfolioChartRange(val code: String, val label: String, val maxPoints: Int?) {
-    ONE_MONTH("1M", "1月", 22),
-    THREE_MONTHS("3M", "3月", 65),
-    SIX_MONTHS("6M", "6月", 130),
-    ONE_YEAR("1Y", "1年", 252),
-    ALL("ALL", "全部", null);
+enum class PortfolioChartRange(
+    val code: String,
+    val label: String,
+    val maxPoints: Int?,
+    val isIntraday: Boolean = false
+) {
+    ONE_DAY("1D", "當天", null, isIntraday = true),
+    FIVE_DAYS("5D", "當周", null, isIntraday = true),
+    ONE_MONTH("1M", "當月", 22, isIntraday = false),
+    SIX_MONTHS("6M", "半年", 130, isIntraday = false),
+    ONE_YEAR("1Y", "一年", 252, isIntraday = false),
+    ALL("ALL", "全部", null, isIntraday = false);
 
     companion object {
         fun fromCode(code: String?): PortfolioChartRange =
-            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: ALL
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: ONE_MONTH
     }
 }
+
+data class PortfolioIntradayBar(
+    val epochSec: Long,
+    val date: String,
+    val timeHHmm: String,
+    val price: Double
+)
+
+data class PortfolioIntradaySeries(
+    val bars: List<PortfolioIntradayBar> = emptyList(),
+    val previousClose: Double? = null
+)
 
 data class PortfolioValuePoint(
     val date: String,
@@ -556,11 +574,14 @@ data class PortfolioValuePoint(
     val unrealizedPnl: Double,
     val realizedPnl: Double,
     val cumulativePnl: Double,
-    val returnPct: Double
+    val returnPct: Double,
+    val displayTime: String = date,
+    val axisLabel: String = ""
 )
 
 data class PortfolioValueHistoryState(
     val market: String = "TW",
+    val selectedRange: PortfolioChartRange = PortfolioChartRange.ONE_MONTH,
     val points: List<PortfolioValuePoint> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null
@@ -573,6 +594,108 @@ private class ReplaySymbolLedger {
     var totalBoughtCost: Double = 0.0
     var realizedPnl: Double = 0.0
     var lastKnownPrice: Double = 0.0
+}
+
+private fun applyTradeTransactionToLedger(ledger: ReplaySymbolLedger, tx: TradeTransaction) {
+    val qty = tx.shares
+    val price = tx.price
+    val fee = tx.fee.coerceAtLeast(0.0)
+    when (tx.type) {
+        TradeType.BUY -> {
+            val txCost = qty * price + fee
+            ledger.holdingShares += qty
+            ledger.bookCostBasis += txCost
+            ledger.cycleNetCost += txCost
+            ledger.totalBoughtCost += txCost
+            if (ledger.lastKnownPrice <= 0.0) {
+                ledger.lastKnownPrice = price
+            }
+        }
+
+        TradeType.SELL -> {
+            val sellQty = minOf(qty, ledger.holdingShares)
+            if (sellQty > PORTFOLIO_EPSILON) {
+                val avgBeforeSell = if (ledger.holdingShares > PORTFOLIO_EPSILON) {
+                    ledger.bookCostBasis / ledger.holdingShares
+                } else 0.0
+                val costRemoved = avgBeforeSell * sellQty
+                val proceeds = sellQty * price - fee
+                ledger.realizedPnl += (proceeds - costRemoved)
+                ledger.holdingShares -= sellQty
+                if (ledger.holdingShares <= PORTFOLIO_EPSILON) {
+                    ledger.holdingShares = 0.0
+                    ledger.bookCostBasis = 0.0
+                    ledger.cycleNetCost = 0.0
+                } else {
+                    ledger.bookCostBasis = (ledger.bookCostBasis - costRemoved).coerceAtLeast(0.0)
+                    ledger.cycleNetCost -= proceeds
+                }
+                if (ledger.lastKnownPrice <= 0.0) {
+                    ledger.lastKnownPrice = price
+                }
+            }
+        }
+    }
+}
+
+private fun snapshotLedgersValuePoint(
+    date: String,
+    displayTime: String,
+    axisLabel: String,
+    symbols: List<String>,
+    ledgers: Map<String, ReplaySymbolLedger>,
+    useLiveQuote: Boolean,
+    quotes: Map<String, StockQuote?>,
+    costMethod: PortfolioCostMethod
+): PortfolioValuePoint {
+    var totalMarketValue = 0.0
+    var totalInvestedCost = 0.0
+    var totalBookCost = 0.0
+    var totalRealizedPnl = 0.0
+    var totalBoughtCost = 0.0
+
+    for (sym in symbols) {
+        val ledger = ledgers[sym] ?: continue
+        val isOpen = ledger.holdingShares > PORTFOLIO_EPSILON
+        val effectivePrice = if (useLiveQuote) {
+            val live = quotes[sym]?.currentPrice?.takeIf { it.isFinite() && it > 0.0 }
+            live ?: ledger.lastKnownPrice.takeIf { it > 0.0 }
+                ?: (if (isOpen) ledger.bookCostBasis / ledger.holdingShares else 0.0)
+        } else {
+            ledger.lastKnownPrice.takeIf { it > 0.0 }
+                ?: (if (isOpen) ledger.bookCostBasis / ledger.holdingShares else 0.0)
+        }
+
+        if (isOpen) {
+            totalMarketValue += ledger.holdingShares * effectivePrice
+            totalBookCost += ledger.bookCostBasis
+            totalInvestedCost += when (costMethod) {
+                PortfolioCostMethod.NET_BREAKEVEN -> ledger.cycleNetCost
+                PortfolioCostMethod.WEIGHTED_AVERAGE -> ledger.bookCostBasis
+            }
+        }
+        totalRealizedPnl += ledger.realizedPnl
+        totalBoughtCost += ledger.totalBoughtCost
+    }
+
+    val totalBookUnrealized = totalMarketValue - totalBookCost
+    val totalUnrealized = totalMarketValue - totalInvestedCost
+    val totalCumulativePnl = totalBookUnrealized + totalRealizedPnl
+    val returnPct = if (totalBoughtCost > PORTFOLIO_EPSILON) {
+        (totalCumulativePnl / totalBoughtCost) * 100.0
+    } else 0.0
+
+    return PortfolioValuePoint(
+        date = date,
+        marketValue = totalMarketValue,
+        investedCost = totalInvestedCost,
+        unrealizedPnl = totalUnrealized,
+        realizedPnl = totalRealizedPnl,
+        cumulativePnl = totalCumulativePnl,
+        returnPct = returnPct,
+        displayTime = displayTime,
+        axisLabel = axisLabel
+    )
 }
 
 internal fun computePortfolioValueHistory(
@@ -647,106 +770,204 @@ internal fun computePortfolioValueHistory(
 
     for (date in sortedDates) {
         // 1. Apply all transactions occurring on this date
-        val dayTxs = txByDate[date]
-        if (dayTxs != null) {
-            for (tx in dayTxs) {
-                val ledger = ledgers[tx.symbol] ?: continue
-                val qty = tx.shares
-                val price = tx.price
-                val fee = tx.fee.coerceAtLeast(0.0)
-                when (tx.type) {
-                    TradeType.BUY -> {
-                        val txCost = qty * price + fee
-                        ledger.holdingShares += qty
-                        ledger.bookCostBasis += txCost
-                        ledger.cycleNetCost += txCost
-                        ledger.totalBoughtCost += txCost
-                        if (ledger.lastKnownPrice <= 0.0) {
-                            ledger.lastKnownPrice = price
-                        }
-                    }
-
-                    TradeType.SELL -> {
-                        val sellQty = minOf(qty, ledger.holdingShares)
-                        if (sellQty > PORTFOLIO_EPSILON) {
-                            val avgBeforeSell = if (ledger.holdingShares > PORTFOLIO_EPSILON) {
-                                ledger.bookCostBasis / ledger.holdingShares
-                            } else 0.0
-                            val costRemoved = avgBeforeSell * sellQty
-                            val proceeds = sellQty * price - fee
-                            ledger.realizedPnl += (proceeds - costRemoved)
-                            ledger.holdingShares -= sellQty
-                            if (ledger.holdingShares <= PORTFOLIO_EPSILON) {
-                                ledger.holdingShares = 0.0
-                                ledger.bookCostBasis = 0.0
-                                ledger.cycleNetCost = 0.0
-                            } else {
-                                ledger.bookCostBasis = (ledger.bookCostBasis - costRemoved).coerceAtLeast(0.0)
-                                ledger.cycleNetCost -= proceeds
-                            }
-                            if (ledger.lastKnownPrice <= 0.0) {
-                                ledger.lastKnownPrice = price
-                            }
-                        }
-                    }
-                }
-            }
+        txByDate[date]?.forEach { tx ->
+            val ledger = ledgers[tx.symbol] ?: return@forEach
+            applyTradeTransactionToLedger(ledger, tx)
         }
 
-        // 2. Update prices from historical close or today's live quote
-        var totalMarketValue = 0.0
-        var totalInvestedCost = 0.0
-        var totalBookCost = 0.0
-        var totalRealizedPnl = 0.0
-        var totalBoughtCost = 0.0
-
+        // 2. Update prices from historical close
         for (sym in symbols) {
             val ledger = ledgers[sym] ?: continue
             val histClose = closeBySymbol[sym]?.get(date)
             if (histClose != null && histClose > 0.0) {
                 ledger.lastKnownPrice = histClose
             }
-
-            val isOpen = ledger.holdingShares > PORTFOLIO_EPSILON
-            val effectivePrice = if (date == todayDate) {
-                val live = quotes[sym]?.currentPrice?.takeIf { it.isFinite() && it > 0.0 }
-                live ?: ledger.lastKnownPrice.takeIf { it > 0.0 }
-                    ?: (if (isOpen) ledger.bookCostBasis / ledger.holdingShares else 0.0)
-            } else {
-                ledger.lastKnownPrice.takeIf { it > 0.0 }
-                    ?: (if (isOpen) ledger.bookCostBasis / ledger.holdingShares else 0.0)
-            }
-
-            if (isOpen) {
-                totalMarketValue += ledger.holdingShares * effectivePrice
-                totalBookCost += ledger.bookCostBasis
-                totalInvestedCost += when (costMethod) {
-                    PortfolioCostMethod.NET_BREAKEVEN -> ledger.cycleNetCost
-                    PortfolioCostMethod.WEIGHTED_AVERAGE -> ledger.bookCostBasis
-                }
-            }
-            totalRealizedPnl += ledger.realizedPnl
-            totalBoughtCost += ledger.totalBoughtCost
         }
 
-        val totalBookUnrealized = totalMarketValue - totalBookCost
-        val totalUnrealized = totalMarketValue - totalInvestedCost
-        val totalCumulativePnl = totalBookUnrealized + totalRealizedPnl
-        val returnPct = if (totalBoughtCost > PORTFOLIO_EPSILON) {
-            (totalCumulativePnl / totalBoughtCost) * 100.0
-        } else 0.0
-
         result.add(
-            PortfolioValuePoint(
+            snapshotLedgersValuePoint(
                 date = date,
-                marketValue = totalMarketValue,
-                investedCost = totalInvestedCost,
-                unrealizedPnl = totalUnrealized,
-                realizedPnl = totalRealizedPnl,
-                cumulativePnl = totalCumulativePnl,
-                returnPct = returnPct
+                displayTime = date,
+                axisLabel = "",
+                symbols = symbols,
+                ledgers = ledgers,
+                useLiveQuote = (date == todayDate),
+                quotes = quotes,
+                costMethod = costMethod
             )
         )
+    }
+
+    return result
+}
+
+internal fun computePortfolioIntradayValueHistory(
+    market: String,
+    transactions: List<TradeTransaction>,
+    intradayBySymbol: Map<String, PortfolioIntradaySeries>,
+    quotes: Map<String, StockQuote?>,
+    todayDate: String,
+    costMethod: PortfolioCostMethod = PortfolioCostMethod.NET_BREAKEVEN,
+    isOneDay: Boolean
+): List<PortfolioValuePoint> {
+    val marketTx = transactions
+        .filter { it.market.equals(market, ignoreCase = true) }
+        .mapNotNull { tx ->
+            val sym = normalizePortfolioSymbol(tx.symbol, market)
+            if (sym.isEmpty() || tx.shares <= PORTFOLIO_EPSILON || tx.price <= 0.0) null
+            else tx.copy(symbol = sym)
+        }
+        .sortedWith(
+            compareBy<TradeTransaction> { it.date }
+                .thenBy { it.createdAtEpochSec }
+                .thenBy { it.id }
+        )
+
+    if (marketTx.isEmpty()) return emptyList()
+
+    val symbols = marketTx.map { it.symbol }.distinct()
+    val ledgers = HashMap<String, ReplaySymbolLedger>(symbols.size)
+    val barsBySymbol = HashMap<String, List<PortfolioIntradayBar>>(symbols.size)
+
+    var latestBarDate = ""
+    for (sym in symbols) {
+        val ledger = ReplaySymbolLedger()
+        ledgers[sym] = ledger
+        val series = intradayBySymbol[sym]
+        val validBars = series?.bars
+            ?.filter { it.price.isFinite() && it.price > 0.0 && it.date.isNotBlank() }
+            ?.sortedBy { it.epochSec }
+            .orEmpty()
+        barsBySymbol[sym] = validBars
+        val lastDateForSym = validBars.lastOrNull()?.date
+        if (lastDateForSym != null && lastDateForSym > latestBarDate) {
+            latestBarDate = lastDateForSym
+        }
+        val seedPrice: Double = series?.previousClose?.takeIf { it.isFinite() && it > 0.0 }
+            ?: quotes[sym]?.previousClose?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
+            ?: validBars.firstOrNull()?.price
+            ?: quotes[sym]?.currentPrice?.takeIf { it.isFinite() && it > 0.0 }
+            ?: 0.0
+        if (seedPrice > 0.0) {
+            ledger.lastKnownPrice = seedPrice
+        }
+    }
+
+    if (latestBarDate.isBlank()) {
+        // Fallback when no intraday bars were returned: emit a single live snapshot
+        for (tx in marketTx) {
+            ledgers[tx.symbol]?.let { applyTradeTransactionToLedger(it, tx) }
+        }
+        return listOf(
+            snapshotLedgersValuePoint(
+                date = todayDate,
+                displayTime = "$todayDate 即時",
+                axisLabel = "即時",
+                symbols = symbols,
+                ledgers = ledgers,
+                useLiveQuote = true,
+                quotes = quotes,
+                costMethod = costMethod
+            )
+        )
+    }
+
+    // Collect merged timeline of (epochSec -> (date, timeHHmm, map[symbol -> price]))
+    val barTimeMeta = HashMap<Long, Pair<String, String>>()
+    val priceAtEpoch = HashMap<Long, MutableMap<String, Double>>()
+
+    for (sym in symbols) {
+        val symBars = barsBySymbol[sym].orEmpty()
+        val filteredBars = if (isOneDay) {
+            symBars.filter { it.date == latestBarDate }
+        } else {
+            symBars
+        }
+        for (bar in filteredBars) {
+            if (bar.epochSec !in barTimeMeta) {
+                barTimeMeta[bar.epochSec] = bar.date to bar.timeHHmm
+            }
+            priceAtEpoch.getOrPut(bar.epochSec) { HashMap() }[sym] = bar.price
+        }
+    }
+
+    val sortedEpochs = barTimeMeta.keys.sorted()
+    if (sortedEpochs.isEmpty()) return emptyList()
+
+    val result = ArrayList<PortfolioValuePoint>(sortedEpochs.size + 1)
+    var txCursor = 0
+
+    // For 1D, apply all transactions up through max(latestBarDate, todayDate) so even trades logged
+    // on a holiday/weekend still reflect current holdings across the latest trading session.
+    val oneDayCutoffDate = if (todayDate > latestBarDate) todayDate else latestBarDate
+    if (isOneDay) {
+        while (txCursor < marketTx.size && marketTx[txCursor].date <= oneDayCutoffDate) {
+            val tx = marketTx[txCursor++]
+            ledgers[tx.symbol]?.let { applyTradeTransactionToLedger(it, tx) }
+        }
+    }
+
+    for (epoch in sortedEpochs) {
+        val (barDate, timeHHmm) = barTimeMeta[epoch] ?: continue
+
+        if (!isOneDay) {
+            while (txCursor < marketTx.size && marketTx[txCursor].date <= barDate) {
+                val tx = marketTx[txCursor++]
+                ledgers[tx.symbol]?.let { applyTradeTransactionToLedger(it, tx) }
+            }
+        }
+
+        priceAtEpoch[epoch]?.forEach { (sym, px) ->
+            ledgers[sym]?.lastKnownPrice = px
+        }
+
+        val displayTime = if (timeHHmm.isNotBlank()) "$barDate $timeHHmm" else barDate
+        val axisLabel = when {
+            isOneDay -> timeHHmm.ifBlank { barDate.takeLast(5) }
+            barDate.length >= 10 -> "${barDate.substring(5, 7)}/${barDate.substring(8, 10)}"
+            else -> barDate
+        }
+        result.add(
+            snapshotLedgersValuePoint(
+                date = barDate,
+                displayTime = displayTime,
+                axisLabel = axisLabel,
+                symbols = symbols,
+                ledgers = ledgers,
+                useLiveQuote = false,
+                quotes = quotes,
+                costMethod = costMethod
+            )
+        )
+    }
+
+    // Apply any remaining transactions (e.g. entered on todayDate after latestBarDate)
+    while (txCursor < marketTx.size) {
+        val tx = marketTx[txCursor++]
+        ledgers[tx.symbol]?.let { applyTradeTransactionToLedger(it, tx) }
+    }
+
+    // Append/sync final live point if live quotes reflect a newer value
+    val hasAnyLiveQuote = symbols.any { (quotes[it]?.currentPrice ?: 0.0) > 0.0 }
+    if (hasAnyLiveQuote) {
+        val livePoint = snapshotLedgersValuePoint(
+            date = todayDate,
+            displayTime = "$todayDate 即時",
+            axisLabel = if (isOneDay) "即時" else {
+                if (todayDate.length >= 10) "${todayDate.substring(5, 7)}/${todayDate.substring(8, 10)}" else todayDate
+            },
+            symbols = symbols,
+            ledgers = ledgers,
+            useLiveQuote = true,
+            quotes = quotes,
+            costMethod = costMethod
+        )
+        val last = result.lastOrNull()
+        val valueDiff = if (last != null) abs(livePoint.marketValue - last.marketValue) else Double.POSITIVE_INFINITY
+        val costDiff = if (last != null) abs(livePoint.investedCost - last.investedCost) else Double.POSITIVE_INFINITY
+        if (last == null || valueDiff >= 0.01 || costDiff >= 0.01) {
+            result.add(livePoint)
+        }
     }
 
     return result

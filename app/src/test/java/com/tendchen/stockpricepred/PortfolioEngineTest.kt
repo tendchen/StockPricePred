@@ -343,9 +343,78 @@ class PortfolioEngineTest {
             PortfolioValuePoint("2026-01-${i.toString().padStart(2, '0')}", 1000.0 + i, 1000.0, i.toDouble(), 0.0, i.toDouble(), i / 10.0)
         }
         assertEquals(22, filterPortfolioValuePointsByRange(manyPoints, PortfolioChartRange.ONE_MONTH).size)
-        assertEquals(65, filterPortfolioValuePointsByRange(manyPoints, PortfolioChartRange.THREE_MONTHS).size)
+        assertEquals(130, filterPortfolioValuePointsByRange(manyPoints, PortfolioChartRange.SIX_MONTHS).size)
+        assertEquals(252, filterPortfolioValuePointsByRange(manyPoints, PortfolioChartRange.ONE_YEAR).size)
         assertEquals(300, filterPortfolioValuePointsByRange(manyPoints, PortfolioChartRange.ALL).size)
         assertEquals("125萬", formatPortfolioCompactCurrency(1_250_000.0, isTwMarket = true))
         assertEquals("$12.5K", formatPortfolioCompactCurrency(12_500.0, isTwMarket = false))
+    }
+
+    @Test
+    fun computePortfolioIntradayValueHistory_supportsOneDayAndFiveDaysWithTimestamps() {
+        val txs = listOf(
+            TradeTransaction("b1", "US", "NVDA", TradeType.BUY, "2026-12-20", 100.0, 10.0, createdAtEpochSec = 1),
+            TradeTransaction("b2", "US", "AAPL", TradeType.BUY, "2026-12-24", 200.0, 5.0, createdAtEpochSec = 2)
+        )
+        val intradayMap = mapOf(
+            "NVDA" to PortfolioIntradaySeries(
+                previousClose = 108.0,
+                bars = listOf(
+                    PortfolioIntradayBar(1798036200L, "2026-12-23", "09:30", 110.0),
+                    PortfolioIntradayBar(1798059600L, "2026-12-23", "16:00", 112.0),
+                    PortfolioIntradayBar(1798122600L, "2026-12-24", "09:30", 115.0),
+                    PortfolioIntradayBar(1798135200L, "2026-12-24", "13:00", 120.0)
+                )
+            ),
+            "AAPL" to PortfolioIntradaySeries(
+                previousClose = 198.0,
+                bars = listOf(
+                    PortfolioIntradayBar(1798036200L, "2026-12-23", "09:30", 199.0),
+                    PortfolioIntradayBar(1798122600L, "2026-12-24", "09:30", 202.0),
+                    PortfolioIntradayBar(1798135200L, "2026-12-24", "13:00", 210.0)
+                )
+            )
+        )
+        val quotes = mapOf(
+            "NVDA" to fakeQuote(price = 120.0, prevClose = 112.0),
+            "AAPL" to fakeQuote(price = 210.0, prevClose = 199.0)
+        )
+
+        // 1D: restricts to latest trading date (2026-12-24) with HH:mm timestamps
+        val oneDay = computePortfolioIntradayValueHistory(
+            market = "US",
+            transactions = txs,
+            intradayBySymbol = intradayMap,
+            quotes = quotes,
+            todayDate = "2026-12-24",
+            isOneDay = true
+        )
+        assertEquals(2, oneDay.size)
+        assertEquals("2026-12-24 09:30", oneDay[0].displayTime)
+        assertEquals("09:30", oneDay[0].axisLabel)
+        // 10*115 + 5*202 = 2160
+        assertEquals(2160.0, oneDay[0].marketValue, 1e-4)
+        assertEquals("2026-12-24 13:00", oneDay[1].displayTime)
+        // 10*120 + 5*210 = 2250 (matches live quotes so no duplicate live point appended)
+        assertEquals(2250.0, oneDay[1].marketValue, 1e-4)
+
+        // 5D: replays transactions across days — AAPL only counted on 12/24 after buy date!
+        val fiveDays = computePortfolioIntradayValueHistory(
+            market = "US",
+            transactions = txs,
+            intradayBySymbol = intradayMap,
+            quotes = quotes,
+            todayDate = "2026-12-24",
+            isOneDay = false
+        )
+        assertEquals(4, fiveDays.size)
+        // 12/23 09:30: only 10 NVDA @ 110 = 1100
+        assertEquals("2026-12-23 09:30", fiveDays[0].displayTime)
+        assertEquals(1100.0, fiveDays[0].marketValue, 1e-4)
+        assertEquals(1000.0, fiveDays[0].investedCost, 1e-4)
+        // 12/24 13:00: 10 NVDA @ 120 + 5 AAPL @ 210 = 2250, cost = 2000
+        assertEquals("2026-12-24 13:00", fiveDays[3].displayTime)
+        assertEquals(2250.0, fiveDays[3].marketValue, 1e-4)
+        assertEquals(2000.0, fiveDays[3].investedCost, 1e-4)
     }
 }
