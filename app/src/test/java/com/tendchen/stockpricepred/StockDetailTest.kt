@@ -2532,4 +2532,48 @@ class StockDetailTest {
         )
         assertEquals(105.0, historyFallback, 0.0001)
     }
+
+    @Test
+    fun resolveUsRegularEndMin_andHalfDayIntradayXFractions_spanFullWidth() {
+        // 1. Explicit Yahoo tradingPeriods regular end (12/24 Christmas Eve 13:00 = 780 min)
+        assertEquals(780, resolveUsRegularEndMin(regularSessionEndMin = 780, rawPoints = emptyList()))
+
+        // 2. Fallback inference from earliest POST_MARKET bar (13:01 -> snapped to 13:00 = 780 min)
+        val halfDayBars = listOf(
+            IntradayPoint(timestampSec = 1798122600L, timeLabel = "09:30", price = 255.0, volume = 1000.0, vwap = 255.0, session = IntradaySession.REGULAR),
+            IntradayPoint(timestampSec = 1798128900L, timeLabel = "11:15", price = 256.5, volume = 800.0, vwap = 255.7, session = IntradaySession.REGULAR),
+            IntradayPoint(timestampSec = 1798135200L, timeLabel = "13:00", price = 258.0, volume = 1200.0, vwap = 256.6, session = IntradaySession.REGULAR),
+            IntradayPoint(timestampSec = 1798135260L, timeLabel = "13:01", price = 258.1, volume = 200.0, vwap = 256.7, session = IntradaySession.POST_MARKET)
+        )
+        assertEquals(780, resolveUsRegularEndMin(regularSessionEndMin = null, rawPoints = halfDayBars))
+
+        // 3. Normal US day defaults to 16:00 (960 min)
+        val normalBars = listOf(
+            IntradayPoint(timestampSec = 1798122600L, timeLabel = "09:30", price = 255.0, volume = 1000.0, vwap = 255.0, session = IntradaySession.REGULAR),
+            IntradayPoint(timestampSec = 1798146000L, timeLabel = "16:00", price = 258.0, volume = 1200.0, vwap = 256.6, session = IntradaySession.REGULAR),
+            IntradayPoint(timestampSec = 1798146300L, timeLabel = "16:05", price = 258.1, volume = 200.0, vwap = 256.7, session = IntradaySession.POST_MARKET)
+        )
+        assertEquals(960, resolveUsRegularEndMin(regularSessionEndMin = null, rawPoints = normalBars))
+
+        // 4. US_REGULAR mapping on 12/24 half-day maps 09:30 -> 0.0, 11:15 -> 0.5, 13:00 -> 1.0 (full width!)
+        val regOnlyBars = halfDayBars.filter { it.session == IntradaySession.REGULAR }
+        val mapping = computeIntradayXFractions(
+            points = regOnlyBars,
+            isTwMarket = false,
+            usRegularEndMin = 780
+        )
+        assertEquals(IntradayAxisLayout.US_REGULAR, mapping.layout)
+        assertEquals(3, mapping.fractions.size)
+        assertEquals(0.0f, mapping.fractions[0], 0.001f)
+        assertEquals(0.5f, mapping.fractions[1], 0.001f)
+        assertEquals(1.0f, mapping.fractions[2], 0.001f)
+
+        // 5. Same 13:00 bar on a normal 16:00 day maps to 210 / 390 (~0.5385)
+        val normalMapping = computeIntradayXFractions(
+            points = regOnlyBars,
+            isTwMarket = false,
+            usRegularEndMin = 960
+        )
+        assertEquals(210f / 390f, normalMapping.fractions[2], 0.001f)
+    }
 }

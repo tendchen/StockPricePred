@@ -3532,6 +3532,17 @@ internal data class TwRealtimeQuote(
                     val effectiveAvgPrice = intradayPoints.lastOrNull()?.vwap
                     val effectiveAmplitude = computeAmplitudePercent(effectiveHigh, effectiveLow, cachedReferencePrice)
 
+                    val regularSessionEndMin = cachedIntradayChart.usPeriods?.let { periods ->
+                        val regStart = periods.regStart
+                        val regEnd = periods.regEnd
+                        if (regStart != null && regEnd != null && regEnd > regStart) {
+                            val localSec = regEnd + cachedIntradayChart.tzOffsetSec
+                            val secOfDay = ((localSec % 86400L) + 86400L) % 86400L
+                            val minOfDay = (secOfDay / 60L).toInt()
+                            minOfDay.takeIf { it in (10 * 60)..(17 * 60) }
+                        } else null
+                    }
+
                     emit(
                         StockDetail(
                             symbol = symbol,
@@ -3555,6 +3566,7 @@ internal data class TwRealtimeQuote(
                             overnightTrackHigh = overnightTrackHigh,
                             overnightTrackLow = overnightTrackLow,
                             overnightTrackCount = overnightTrackCount,
+                            regularSessionEndMin = regularSessionEndMin,
                             lastUpdated = cachedYahooTrades.firstOrNull()?.time.orEmpty(),
                             isLoading = false,
                             errorMessage = if (cachedYahooTrades.isEmpty()) "目前無法取得成交資料" else null

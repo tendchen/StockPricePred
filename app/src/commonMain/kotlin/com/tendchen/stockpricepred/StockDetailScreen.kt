@@ -572,6 +572,7 @@ fun StockDetailScreen(
                                 showIntradayDayTradeOverlay = enabled
                                 settingsStorage.putString("trading_intraday_day_trade_overlay", enabled.toString())
                             },
+                            regularSessionEndMin = detail?.regularSessionEndMin,
                             isTwMarket = effectiveIsTw,
                             isLoading = detail?.isLoading == true,
                             isExpanded = intradayChartExpanded,

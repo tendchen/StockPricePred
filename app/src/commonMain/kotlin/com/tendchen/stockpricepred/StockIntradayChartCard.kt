@@ -46,7 +46,6 @@ private val PostMarketShadeColor = Color(0xFF5C6BC0).copy(alpha = 0.07f)
 private val OvernightShadeColor = Color(0xFF7E57C2).copy(alpha = 0.11f)
 
 private const val US_EXTENDED_PRE_END_FRAC = 330f / 960f   // 09:30 on 04:00..20:00
-private const val US_EXTENDED_POST_START_FRAC = 720f / 960f // 16:00 on 04:00..20:00
 
 internal enum class UsIntradaySessionMode(val code: String, val label: String) {
     REGULAR("regular", "盤中"),
@@ -152,18 +151,23 @@ internal fun IntradayPriceVwapChartCard(
     dayTradePocPrice: Double? = null,
     showDayTradeOverlay: Boolean = false,
     onToggleDayTradeOverlay: (Boolean) -> Unit = {},
+    regularSessionEndMin: Int? = null,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
     onToggleExpanded: () -> Unit
 ) {
+    val effectiveUsRegularEndMin = remember(regularSessionEndMin, points, isTwMarket) {
+        if (isTwMarket) 16 * 60 else resolveUsRegularEndMin(regularSessionEndMin, points)
+    }
     val preparedPoints = remember(
         points,
         currentPrice,
         officialAvgPrice,
         liveTimeLabel,
         isTwMarket,
-        usSessionMode
+        usSessionMode,
+        effectiveUsRegularEndMin
     ) {
         if (isTwMarket) {
             syncIntradayPointsWithLiveQuote(
@@ -183,7 +187,8 @@ internal fun IntradayPriceVwapChartCard(
                         livePrice = currentPrice,
                         officialAvgPrice = null,
                         liveTimeLabel = liveTimeLabel,
-                        isTwMarket = false
+                        isTwMarket = false,
+                        usRegularEndMin = effectiveUsRegularEndMin
                     )
                 }
                 UsIntradaySessionMode.OVERNIGHT -> {
@@ -200,7 +205,8 @@ internal fun IntradayPriceVwapChartCard(
                             livePrice = currentPrice,
                             officialAvgPrice = officialAvgPrice,
                             liveTimeLabel = liveTimeLabel,
-                            isTwMarket = false
+                            isTwMarket = false,
+                            usRegularEndMin = effectiveUsRegularEndMin
                         )
                     }
                 }
@@ -239,6 +245,7 @@ internal fun IntradayPriceVwapChartCard(
         dayTradePocPrice = dayTradePocPrice,
         showDayTradeOverlay = showDayTradeOverlay,
         onToggleDayTradeOverlay = onToggleDayTradeOverlay,
+        usRegularEndMin = effectiveUsRegularEndMin,
         isTwMarket = isTwMarket,
         isLoading = isLoading,
         isExpanded = isExpanded,
@@ -273,6 +280,7 @@ private fun IntradayPriceVwapChartCardBody(
     dayTradePocPrice: Double?,
     showDayTradeOverlay: Boolean,
     onToggleDayTradeOverlay: (Boolean) -> Unit,
+    usRegularEndMin: Int,
     isTwMarket: Boolean,
     isLoading: Boolean,
     isExpanded: Boolean,
@@ -667,12 +675,13 @@ private fun IntradayPriceVwapChartCardBody(
                             else -> MaterialTheme.colorScheme.onSurface
                         }
 
-                        // Compute X-axis fractions (session-mapped for TW, US Regular, US 16h, US 24h w/ Overnight, or US Overnight 8h)
-                        val xFractions = remember(points, isTwMarket, usSessionMode, hasUsPreOrPostPoints, hasUsOvernightPoints) {
+                        // Compute X-axis fractions (session-mapped for TW, US Regular/Half-Day, US 16h, US 24h w/ Overnight, or US Overnight 8h)
+                        val xFractions = remember(points, isTwMarket, usSessionMode, hasUsPreOrPostPoints, hasUsOvernightPoints, usRegularEndMin) {
                             computeIntradayXFractions(
                                 points = points,
                                 isTwMarket = isTwMarket,
-                                usSessionMode = usSessionMode
+                                usSessionMode = usSessionMode,
+                                usRegularEndMin = usRegularEndMin
                             )
                         }
                         val axisLayout = xFractions.layout
@@ -949,19 +958,20 @@ private fun IntradayPriceVwapChartCardBody(
 
                                     // Shaded session zones and dashed dividers for US extended/overnight layouts
                                     val dividerEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                                    val postStartMin = usRegularEndMin.coerceIn(10 * 60, 16 * 60)
                                     when (axisLayout) {
                                         IntradayAxisLayout.US_EXTENDED_16H -> {
                                             val preEndX = US_EXTENDED_PRE_END_FRAC * w
-                                            val postStartX = US_EXTENDED_POST_START_FRAC * w
+                                            val postStartX = ((postStartMin - 240f) / 960f) * w
                                             drawRect(color = PreMarketShadeColor, topLeft = Offset(0f, 0f), size = Size(preEndX, h))
                                             drawRect(color = PostMarketShadeColor, topLeft = Offset(postStartX, 0f), size = Size((w - postStartX).coerceAtLeast(0f), h))
                                             drawLine(color = gridColor.copy(alpha = 0.75f), start = Offset(preEndX, 0f), end = Offset(preEndX, h), strokeWidth = 1.dp.toPx(), pathEffect = dividerEffect)
                                             drawLine(color = gridColor.copy(alpha = 0.75f), start = Offset(postStartX, 0f), end = Offset(postStartX, h), strokeWidth = 1.dp.toPx(), pathEffect = dividerEffect)
                                         }
                                         IntradayAxisLayout.US_24H_OVERNIGHT_AFTER -> {
-                                            val preEndX = (330f / 1440f) * w       // 09:30
-                                            val postStartX = (720f / 1440f) * w    // 16:00
-                                            val ovStartX = (960f / 1440f) * w      // 20:00
+                                            val preEndX = (330f / 1440f) * w                       // 09:30
+                                            val postStartX = ((postStartMin - 240f) / 1440f) * w   // 16:00 (or 13:00 on half-day)
+                                            val ovStartX = (960f / 1440f) * w                      // 20:00
                                             drawRect(color = PreMarketShadeColor, topLeft = Offset(0f, 0f), size = Size(preEndX, h))
                                             drawRect(color = PostMarketShadeColor, topLeft = Offset(postStartX, 0f), size = Size((ovStartX - postStartX).coerceAtLeast(0f), h))
                                             drawRect(color = OvernightShadeColor, topLeft = Offset(ovStartX, 0f), size = Size((w - ovStartX).coerceAtLeast(0f), h))
@@ -970,9 +980,9 @@ private fun IntradayPriceVwapChartCardBody(
                                             drawLine(color = OvernightLineColor.copy(alpha = 0.65f), start = Offset(ovStartX, 0f), end = Offset(ovStartX, h), strokeWidth = 1.2.dp.toPx(), pathEffect = dividerEffect)
                                         }
                                         IntradayAxisLayout.US_24H_OVERNIGHT_BEFORE -> {
-                                            val ovEndX = (480f / 1440f) * w        // 04:00
-                                            val preEndX = (810f / 1440f) * w       // 09:30
-                                            val postStartX = (1200f / 1440f) * w   // 16:00
+                                            val ovEndX = (480f / 1440f) * w                        // 04:00
+                                            val preEndX = (810f / 1440f) * w                       // 09:30
+                                            val postStartX = ((postStartMin + 240f) / 1440f) * w   // 16:00 (or 13:00 on half-day)
                                             drawRect(color = OvernightShadeColor, topLeft = Offset(0f, 0f), size = Size(ovEndX, h))
                                             drawRect(color = PreMarketShadeColor, topLeft = Offset(ovEndX, 0f), size = Size((preEndX - ovEndX).coerceAtLeast(0f), h))
                                             drawRect(color = PostMarketShadeColor, topLeft = Offset(postStartX, 0f), size = Size((w - postStartX).coerceAtLeast(0f), h))
@@ -1369,16 +1379,17 @@ private fun IntradayPriceVwapChartCardBody(
                                     val topPad = 12.dp.toPx()
                                     val plotH = (h - topPad).coerceAtLeast(1f)
 
+                                    val postStartMin = usRegularEndMin.coerceIn(10 * 60, 16 * 60)
                                     when (axisLayout) {
                                         IntradayAxisLayout.US_EXTENDED_16H -> {
                                             val preEndX = US_EXTENDED_PRE_END_FRAC * w
-                                            val postStartX = US_EXTENDED_POST_START_FRAC * w
+                                            val postStartX = ((postStartMin - 240f) / 960f) * w
                                             drawRect(color = PreMarketShadeColor, topLeft = Offset(0f, 0f), size = Size(preEndX, h))
                                             drawRect(color = PostMarketShadeColor, topLeft = Offset(postStartX, 0f), size = Size((w - postStartX).coerceAtLeast(0f), h))
                                         }
                                         IntradayAxisLayout.US_24H_OVERNIGHT_AFTER -> {
                                             val preEndX = (330f / 1440f) * w
-                                            val postStartX = (720f / 1440f) * w
+                                            val postStartX = ((postStartMin - 240f) / 1440f) * w
                                             val ovStartX = (960f / 1440f) * w
                                             drawRect(color = PreMarketShadeColor, topLeft = Offset(0f, 0f), size = Size(preEndX, h))
                                             drawRect(color = PostMarketShadeColor, topLeft = Offset(postStartX, 0f), size = Size((ovStartX - postStartX).coerceAtLeast(0f), h))
@@ -1387,7 +1398,7 @@ private fun IntradayPriceVwapChartCardBody(
                                         IntradayAxisLayout.US_24H_OVERNIGHT_BEFORE -> {
                                             val ovEndX = (480f / 1440f) * w
                                             val preEndX = (810f / 1440f) * w
-                                            val postStartX = (1200f / 1440f) * w
+                                            val postStartX = ((postStartMin + 240f) / 1440f) * w
                                             drawRect(color = OvernightShadeColor, topLeft = Offset(0f, 0f), size = Size(ovEndX, h))
                                             drawRect(color = PreMarketShadeColor, topLeft = Offset(ovEndX, 0f), size = Size((preEndX - ovEndX).coerceAtLeast(0f), h))
                                             drawRect(color = PostMarketShadeColor, topLeft = Offset(postStartX, 0f), size = Size((w - postStartX).coerceAtLeast(0f), h))
@@ -1402,7 +1413,7 @@ private fun IntradayPriceVwapChartCardBody(
                                     val barSlot = if (isSessionMapped) {
                                         val expectedBars = when (axisLayout) {
                                             IntradayAxisLayout.TW_REGULAR -> 270f
-                                            IntradayAxisLayout.US_REGULAR -> 390f
+                                            IntradayAxisLayout.US_REGULAR -> (postStartMin - 570).coerceAtLeast(30).toFloat()
                                             IntradayAxisLayout.US_EXTENDED_16H -> 960f
                                             IntradayAxisLayout.US_24H_OVERNIGHT_AFTER,
                                             IntradayAxisLayout.US_24H_OVERNIGHT_BEFORE -> 1100f
@@ -1470,16 +1481,20 @@ private fun IntradayPriceVwapChartCardBody(
                             }
 
                             // X-Axis Time Labels
+                            val clampedRegEndMin = usRegularEndMin.coerceIn(10 * 60, 16 * 60)
+                            val regWeight = (clampedRegEndMin - 570).coerceAtLeast(30).toFloat()
+                            val postWeight = (1200 - clampedRegEndMin).coerceAtLeast(30).toFloat()
+                            val regEndLabel = formatMinutesHHmm(clampedRegEndMin)
                             when (axisLayout) {
                                 IntradayAxisLayout.US_EXTENDED_16H -> {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(text = "盤前 04:00", fontSize = 10.sp, color = Color(0xFF5C6BC0), modifier = Modifier.weight(0.344f), maxLines = 1, softWrap = false)
-                                        Text(text = "盤中 09:30", fontSize = 10.sp, color = Color.Gray, modifier = Modifier.weight(0.406f), maxLines = 1, softWrap = false)
-                                        Row(modifier = Modifier.weight(0.25f), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text(text = "16:00", fontSize = 10.sp, color = Color(0xFF5C6BC0), maxLines = 1, softWrap = false)
+                                        Text(text = "盤前 04:00", fontSize = 10.sp, color = Color(0xFF5C6BC0), modifier = Modifier.weight(330f), maxLines = 1, softWrap = false)
+                                        Text(text = "盤中 09:30", fontSize = 10.sp, color = Color.Gray, modifier = Modifier.weight(regWeight), maxLines = 1, softWrap = false)
+                                        Row(modifier = Modifier.weight(postWeight), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(text = regEndLabel, fontSize = 10.sp, color = Color(0xFF5C6BC0), maxLines = 1, softWrap = false)
                                             Text(text = "20:00", fontSize = 10.sp, color = Color(0xFF5C6BC0), maxLines = 1, softWrap = false)
                                         }
                                     }
@@ -1490,8 +1505,8 @@ private fun IntradayPriceVwapChartCardBody(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(text = "盤前 04:00", fontSize = 9.5.sp, color = Color(0xFF5C6BC0), modifier = Modifier.weight(330f), maxLines = 1, softWrap = false)
-                                        Text(text = "09:30", fontSize = 9.5.sp, color = Color.Gray, modifier = Modifier.weight(390f), maxLines = 1, softWrap = false)
-                                        Text(text = "16:00", fontSize = 9.5.sp, color = Color(0xFF5C6BC0), modifier = Modifier.weight(240f), maxLines = 1, softWrap = false)
+                                        Text(text = "09:30", fontSize = 9.5.sp, color = Color.Gray, modifier = Modifier.weight(regWeight), maxLines = 1, softWrap = false)
+                                        Text(text = regEndLabel, fontSize = 9.5.sp, color = Color(0xFF5C6BC0), modifier = Modifier.weight(postWeight), maxLines = 1, softWrap = false)
                                         Row(modifier = Modifier.weight(480f), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Text(text = "夜盤 20:00", fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = OvernightLineColor, maxLines = 1, softWrap = false)
                                             Text(text = "04:00", fontSize = 9.5.sp, color = OvernightLineColor, maxLines = 1, softWrap = false)
@@ -1505,9 +1520,9 @@ private fun IntradayPriceVwapChartCardBody(
                                     ) {
                                         Text(text = "夜盤 20:00", fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = OvernightLineColor, modifier = Modifier.weight(480f), maxLines = 1, softWrap = false)
                                         Text(text = "04:00", fontSize = 9.5.sp, color = Color(0xFF5C6BC0), modifier = Modifier.weight(330f), maxLines = 1, softWrap = false)
-                                        Text(text = "09:30", fontSize = 9.5.sp, color = Color.Gray, modifier = Modifier.weight(390f), maxLines = 1, softWrap = false)
-                                        Row(modifier = Modifier.weight(240f), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text(text = "16:00", fontSize = 9.5.sp, color = Color(0xFF5C6BC0), maxLines = 1, softWrap = false)
+                                        Text(text = "09:30", fontSize = 9.5.sp, color = Color.Gray, modifier = Modifier.weight(regWeight), maxLines = 1, softWrap = false)
+                                        Row(modifier = Modifier.weight(postWeight), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(text = regEndLabel, fontSize = 9.5.sp, color = Color(0xFF5C6BC0), maxLines = 1, softWrap = false)
                                             Text(text = "20:00", fontSize = 9.5.sp, color = Color(0xFF5C6BC0), maxLines = 1, softWrap = false)
                                         }
                                     }
@@ -1527,7 +1542,11 @@ private fun IntradayPriceVwapChartCardBody(
                                 else -> {
                                     val (leftTime, midTime, rightTime) = when (axisLayout) {
                                         IntradayAxisLayout.TW_REGULAR -> Triple("09:00", "11:15", "13:30")
-                                        IntradayAxisLayout.US_REGULAR -> Triple("09:30", "12:45", "16:00")
+                                        IntradayAxisLayout.US_REGULAR -> Triple(
+                                            "09:30",
+                                            formatMinutesHHmm((570 + clampedRegEndMin) / 2),
+                                            regEndLabel
+                                        )
                                         else -> Triple(
                                             points.first().timeLabel,
                                             if (points.size >= 3) points[points.size / 2].timeLabel else "",
@@ -1548,15 +1567,32 @@ private fun IntradayPriceVwapChartCardBody(
                             }
                         }
 
+                        val hintRegEndMin = usRegularEndMin.coerceIn(10 * 60, 16 * 60)
+                        val hintRegEndLabel = formatMinutesHHmm(hintRegEndMin)
+                        val hintIsUsEarlyClose = !isTwMarket && hintRegEndMin < 16 * 60
                         Text(
                             text = when (axisLayout) {
                                 IntradayAxisLayout.US_24H_OVERNIGHT_AFTER,
                                 IntradayAxisLayout.US_24H_OVERNIGHT_BEFORE ->
-                                    "提示：美東時間（ET）24 小時全時段（紫色段為夜盤 20:00～04:00）；點擊或滑動可查價量"
+                                    if (hintIsUsEarlyClose) {
+                                        "提示：美東時間（ET）半日盤（盤中至 $hintRegEndLabel 提早收盤）24 小時全時段；點擊或滑動可查價量"
+                                    } else {
+                                        "提示：美東時間（ET）24 小時全時段（紫色段為夜盤 20:00～04:00）；點擊或滑動可查價量"
+                                    }
                                 IntradayAxisLayout.US_OVERNIGHT_8H ->
                                     "提示：美東時間（ET）夜盤 20:00～04:00 專屬走勢（平盤線為正式盤收盤價）；點擊或滑動可查價量"
                                 IntradayAxisLayout.US_EXTENDED_16H ->
-                                    "提示：美東時間（ET）顯示盤前 04:00～盤後 20:00；點擊或滑動可查看各分鐘價量"
+                                    if (hintIsUsEarlyClose) {
+                                        "提示：美東時間（ET）半日盤（盤中 09:30～$hintRegEndLabel 提早收盤，盤後自 $hintRegEndLabel 開始）；點擊或滑動可查價量"
+                                    } else {
+                                        "提示：美東時間（ET）顯示盤前 04:00～盤後 20:00；點擊或滑動可查看各分鐘價量"
+                                    }
+                                IntradayAxisLayout.US_REGULAR ->
+                                    if (hintIsUsEarlyClose) {
+                                        "提示：美東時間（ET）半日盤 09:30～$hintRegEndLabel（提早收盤）；點擊或左右滑動可查各分鐘價量"
+                                    } else {
+                                        "提示：點擊或左右滑動圖表可查看各分鐘股價、均價與成交量"
+                                    }
                                 else ->
                                     "提示：點擊或左右滑動圖表可查看各分鐘股價、均價與成交量"
                             },
@@ -1592,7 +1628,7 @@ private fun IntradayLegendItem(color: Color, label: String) {
     }
 }
 
-private enum class IntradayAxisLayout {
+internal enum class IntradayAxisLayout {
     TW_REGULAR,
     US_REGULAR,
     US_EXTENDED_16H,
@@ -1602,10 +1638,38 @@ private enum class IntradayAxisLayout {
     INDEX_EVEN
 }
 
-private data class IntradayXMapping(
+internal data class IntradayXMapping(
     val fractions: List<Float>,
     val layout: IntradayAxisLayout
 )
+
+internal fun resolveUsRegularEndMin(
+    regularSessionEndMin: Int?,
+    rawPoints: List<IntradayPoint>
+): Int {
+    if (regularSessionEndMin != null && regularSessionEndMin in (10 * 60)..(16 * 60)) {
+        return regularSessionEndMin
+    }
+    val earliestPostMin = rawPoints
+        .asSequence()
+        .filter { it.session == IntradaySession.POST_MARKET }
+        .mapNotNull { parseHHmmToMinutes(it.timeLabel) }
+        .minOrNull()
+    if (earliestPostMin != null && earliestPostMin in (11 * 60 + 30)..(15 * 60 + 45)) {
+        val snapped = ((earliestPostMin + 7) / 15) * 15
+        return snapped.coerceIn(11 * 60 + 30, 16 * 60)
+    }
+    return 16 * 60
+}
+
+private fun formatMinutesHHmm(minOfDay: Int): String {
+    val clamped = minOfDay.coerceIn(0, 23 * 60 + 59)
+    val h = clamped / 60
+    val m = clamped % 60
+    val hStr = if (h < 10) "0$h" else "$h"
+    val mStr = if (m < 10) "0$m" else "$m"
+    return "$hStr:$mStr"
+}
 
 private fun recomputeIntradayVwap(points: List<IntradayPoint>): List<IntradayPoint> {
     if (points.isEmpty()) return points
@@ -1680,7 +1744,8 @@ internal fun syncIntradayPointsWithLiveQuote(
     livePrice: Double?,
     officialAvgPrice: Double?,
     liveTimeLabel: String? = null,
-    isTwMarket: Boolean = true
+    isTwMarket: Boolean = true,
+    usRegularEndMin: Int = 16 * 60
 ): List<IntradayPoint> {
     if (points.isEmpty()) return points
     val mutable = points.toMutableList()
@@ -1692,7 +1757,7 @@ internal fun syncIntradayPointsWithLiveQuote(
         val liveMin = liveHHmm?.let { parseHHmmToMinutes(it) }
         val lastMin = parseHHmmToMinutes(last.timeLabel)
         val sessionStartMin = if (isTwMarket) 9 * 60 else 9 * 60 + 30
-        val sessionEndMin = if (isTwMarket) 13 * 60 + 30 else 16 * 60
+        val sessionEndMin = if (isTwMarket) 13 * 60 + 30 else usRegularEndMin.coerceIn(10 * 60, 16 * 60)
 
         val isStrictlyOlderQuote = liveMin != null && lastMin != null && liveMin < lastMin
         val canAppendNewMinute = liveMin != null &&
@@ -1732,10 +1797,11 @@ internal fun syncIntradayPointsWithLiveQuote(
     return mutable
 }
 
-private fun computeIntradayXFractions(
+internal fun computeIntradayXFractions(
     points: List<IntradayPoint>,
     isTwMarket: Boolean,
-    usSessionMode: UsIntradaySessionMode = UsIntradaySessionMode.ALL
+    usSessionMode: UsIntradaySessionMode = UsIntradaySessionMode.ALL,
+    usRegularEndMin: Int = 16 * 60
 ): IntradayXMapping {
     if (points.isEmpty()) return IntradayXMapping(emptyList(), IntradayAxisLayout.INDEX_EVEN)
 
@@ -1803,8 +1869,8 @@ private fun computeIntradayXFractions(
     }
 
     val sessionStartMin = if (isTwMarket) 9 * 60 else 9 * 60 + 30
-    val sessionEndMin = if (isTwMarket) 13 * 60 + 30 else 16 * 60
-    val sessionSpanMin = (sessionEndMin - sessionStartMin).toFloat()
+    val sessionEndMin = if (isTwMarket) 13 * 60 + 30 else usRegularEndMin.coerceIn(10 * 60, 16 * 60)
+    val sessionSpanMin = (sessionEndMin - sessionStartMin).coerceAtLeast(30).toFloat()
 
     val allWithinSession = parsedMins.all { minOfDay ->
         minOfDay != null && minOfDay in (sessionStartMin - 5)..(sessionEndMin + 5)

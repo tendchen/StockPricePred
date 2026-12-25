@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -282,6 +283,9 @@ class StockViewModel {
     )
     val portfolioCostMethod: StateFlow<PortfolioCostMethod> = _portfolioCostMethod.asStateFlow()
 
+    private val _portfolioValueHistory = MutableStateFlow(PortfolioValueHistoryState(market = _market.value))
+    val portfolioValueHistory: StateFlow<PortfolioValueHistoryState> = _portfolioValueHistory.asStateFlow()
+
     private val _geminiApiKey = MutableStateFlow(storage.getString("gemini_api_key", ""))
     val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
 
@@ -355,6 +359,7 @@ class StockViewModel {
     private var visitJob: Job? = null
     private var visitHeartbeatJob: Job? = null
     private var quoteSchedulerJob: Job? = null
+    private var portfolioHistoryJob: Job? = null
     private var radarJob: Job? = null
     private var radarAutoLoopJob: Job? = null
     private val schedulerWakeChannel = Channel<Unit>(Channel.CONFLATED)
@@ -362,6 +367,7 @@ class StockViewModel {
     private val newsArticleCache = mutableMapOf<String, NewsArticleContent>()
     private val aiDiagnosisCache = mutableMapOf<String, Pair<Long, AiDiagnosisResult>>()
     private val signalRadarCache = mutableMapOf<String, SignalRadarSnapshot>()
+    private val portfolioDailyCloseCache = mutableMapOf<String, List<Pair<String, Double>>>()
 
     init {
         viewModelScope.launch {
@@ -497,6 +503,7 @@ class StockViewModel {
                                             currentMap
                                         }
                                     }
+                                    recomputePortfolioValueHistoryIfRelevant(sym)
                                 }
                             }
                         }
@@ -567,6 +574,7 @@ class StockViewModel {
                                 currentMap
                             }
                         }
+                        recomputePortfolioValueHistoryIfRelevant(nextSymbol)
                     }
                 }
             }
@@ -812,6 +820,7 @@ class StockViewModel {
             syncUsIndicesPolling()
             refreshHomeMarketSectors(forceRefresh = false)
             restartQuoteScheduler()
+            recomputePortfolioValueHistoryFromCache(newMarket)
             val cachedRadar = signalRadarCache[newMarket]
             if (cachedRadar != null && (currentEpochSeconds() - cachedRadar.scannedAtEpochSec) <= 600L) {
                 _signalRadar.value = cachedRadar
@@ -1007,12 +1016,131 @@ class StockViewModel {
         if (_portfolioCostMethod.value != method) {
             _portfolioCostMethod.value = method
             storage.putString("portfolio_cost_method", method.name)
+            recomputePortfolioValueHistoryFromCache()
+        }
+    }
+
+    private fun portfolioSymbolsForMarket(marketCode: String): List<String> {
+        return _tradeTransactions.value
+            .filter { it.market.equals(marketCode, ignoreCase = true) }
+            .map { normalizePortfolioSymbol(it.symbol, marketCode) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    private fun recomputePortfolioValueHistoryIfRelevant(symbol: String) {
+        val currentMarket = _market.value
+        val norm = normalizePortfolioSymbol(symbol, currentMarket)
+        if (_portfolioValueHistory.value.points.isEmpty()) return
+        if (norm in portfolioSymbolsForMarket(currentMarket)) {
+            recomputePortfolioValueHistoryFromCache(currentMarket)
+        }
+    }
+
+    private fun recomputePortfolioValueHistoryFromCache(targetMarket: String = _market.value) {
+        val symbols = portfolioSymbolsForMarket(targetMarket)
+        if (symbols.isEmpty()) {
+            _portfolioValueHistory.value = PortfolioValueHistoryState(market = targetMarket)
+            return
+        }
+        val points = computePortfolioValueHistory(
+            market = targetMarket,
+            transactions = _tradeTransactions.value,
+            priceHistoryBySymbol = portfolioDailyCloseCache,
+            quotes = _uiState.value,
+            todayDate = todayPortfolioDate(),
+            costMethod = _portfolioCostMethod.value
+        )
+        val prev = _portfolioValueHistory.value
+        _portfolioValueHistory.value = PortfolioValueHistoryState(
+            market = targetMarket,
+            points = points,
+            isLoading = if (prev.market == targetMarket) prev.isLoading else false,
+            errorMessage = if (prev.market == targetMarket) prev.errorMessage else null
+        )
+    }
+
+    fun loadPortfolioValueHistory(forceRefresh: Boolean = false) {
+        val targetMarket = _market.value
+        val symbols = portfolioSymbolsForMarket(targetMarket)
+        if (symbols.isEmpty()) {
+            portfolioHistoryJob?.cancel()
+            _portfolioValueHistory.value = PortfolioValueHistoryState(market = targetMarket)
+            return
+        }
+
+        // Recompute immediately from whatever is already cached
+        recomputePortfolioValueHistoryFromCache(targetMarket)
+
+        val missingSymbols = if (forceRefresh) {
+            symbols
+        } else {
+            symbols.filter { portfolioDailyCloseCache[it].isNullOrEmpty() }
+        }
+        if (missingSymbols.isEmpty()) {
+            _portfolioValueHistory.update { cur ->
+                if (cur.market == targetMarket) cur.copy(isLoading = false, errorMessage = null) else cur
+            }
+            return
+        }
+
+        portfolioHistoryJob?.cancel()
+        val isTw = targetMarket == "TW"
+        _portfolioValueHistory.update { cur ->
+            if (cur.market == targetMarket) {
+                cur.copy(isLoading = true, errorMessage = null)
+            } else {
+                PortfolioValueHistoryState(market = targetMarket, isLoading = true)
+            }
+        }
+        portfolioHistoryJob = viewModelScope.launch {
+            var anyFetchError = false
+            val fetched = missingSymbols.map { sym ->
+                async {
+                    val td = try {
+                        repository.fetchTechnicalData(sym, isTw)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        anyFetchError = true
+                        null
+                    }
+                    sym to td?.points?.map { it.date to it.close }.orEmpty()
+                }
+            }.awaitAll()
+
+            fetched.forEach { (sym, series) ->
+                if (series.isNotEmpty()) {
+                    portfolioDailyCloseCache[sym] = series
+                } else {
+                    anyFetchError = true
+                }
+            }
+
+            if (_market.value == targetMarket) {
+                val points = computePortfolioValueHistory(
+                    market = targetMarket,
+                    transactions = _tradeTransactions.value,
+                    priceHistoryBySymbol = portfolioDailyCloseCache,
+                    quotes = _uiState.value,
+                    todayDate = todayPortfolioDate(),
+                    costMethod = _portfolioCostMethod.value
+                )
+                val hasAnySeries = symbols.any { !portfolioDailyCloseCache[it].isNullOrEmpty() }
+                _portfolioValueHistory.value = PortfolioValueHistoryState(
+                    market = targetMarket,
+                    points = points,
+                    isLoading = false,
+                    errorMessage = if (!hasAnySeries && anyFetchError) "目前無法載入歷史股價，僅顯示交易成本估值" else null
+                )
+            }
         }
     }
 
     private fun saveTradeTransactions(list: List<TradeTransaction>) {
         _tradeTransactions.value = list
         storage.putString("portfolio_transactions_v1", serializeTradeTransactions(list))
+        recomputePortfolioValueHistoryFromCache()
     }
 
     private fun ensureSymbolTrackedForMarket(symbol: String, marketCode: String) {
@@ -1768,6 +1896,7 @@ class StockViewModel {
         visitJob?.cancel()
         visitHeartbeatJob?.cancel()
         quoteSchedulerJob?.cancel()
+        portfolioHistoryJob?.cancel()
         radarJob?.cancel()
         radarAutoLoopJob?.cancel()
         schedulerWakeChannel.close()

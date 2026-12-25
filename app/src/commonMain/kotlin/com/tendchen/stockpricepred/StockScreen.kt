@@ -155,6 +155,7 @@ private fun StockScreenContent(
     val tradeTransactions by viewModel.tradeTransactions.collectAsState()
     val portfolioCardMode by viewModel.portfolioCardMode.collectAsState()
     val portfolioCostMethod by viewModel.portfolioCostMethod.collectAsState()
+    val portfolioValueHistory by viewModel.portfolioValueHistory.collectAsState()
     val geminiApiKey by viewModel.geminiApiKey.collectAsState()
     val geminiModel by viewModel.geminiModel.collectAsState()
     val aiDiagnosisNewsCount by viewModel.aiDiagnosisNewsCount.collectAsState()
@@ -190,6 +191,12 @@ private fun StockScreenContent(
     LaunchedEffect(selectedSymbol) {
         if (selectedSymbol != null) {
             showInfoScreen = false
+        }
+    }
+    LaunchedEffect(market, tradeTransactions, showPortfolioScreen, portfolioCardMode) {
+        val hasMarketTx = tradeTransactions.any { it.market.equals(market, ignoreCase = true) }
+        if (hasMarketTx && (showPortfolioScreen || portfolioCardMode == TaiexDisplayMode.CARD)) {
+            viewModel.loadPortfolioValueHistory(forceRefresh = false)
         }
     }
     var quickTradeSymbol by remember { mutableStateOf("") }
@@ -435,8 +442,13 @@ private fun StockScreenContent(
                 isRefreshing = isRefreshing,
                 costMethod = portfolioCostMethod,
                 onSelectCostMethod = { viewModel.setPortfolioCostMethod(it) },
+                valueHistory = portfolioValueHistory,
+                onRefreshValueHistory = { viewModel.loadPortfolioValueHistory(forceRefresh = true) },
                 getDisplayName = { viewModel.getDisplayName(it, 12) },
-                onRefresh = { viewModel.refreshNow() },
+                onRefresh = {
+                    viewModel.refreshNow()
+                    viewModel.loadPortfolioValueHistory(forceRefresh = true)
+                },
                 onOpenStockDetail = { sym -> viewModel.openStockDetail(sym) },
                 onAddTrade = { sym, type, date, price, shares, fee, note ->
                     viewModel.addTradeTransaction(market, sym, type, date, price, shares, fee, note)
@@ -778,7 +790,8 @@ private fun StockScreenContent(
                             quickTradeSymbol = symbols.firstOrNull().orEmpty()
                             quickTradeType = TradeType.BUY
                             showQuickTradeDialog = true
-                        }
+                        },
+                        valueHistory = portfolioValueHistory
                     )
                 }
 

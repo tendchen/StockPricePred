@@ -674,6 +674,7 @@ internal fun DayTradeDetailTabContent(
                 showDayTradeOverlay = enabled
                 settingsStorage.putString("day_trade_tab_overlay", enabled.toString())
             },
+            regularSessionEndMin = detail?.regularSessionEndMin,
             isTwMarket = isTwMarket,
             isLoading = detail?.isLoading == true,
             isExpanded = intradayChartExpanded,

@@ -1,9 +1,12 @@
 package com.tendchen.stockpricepred
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,13 +23,23 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -34,6 +47,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+private val PortfolioCostLineColor = Color(0xFF78909C)
+private val PortfolioNeutralLineColor = Color(0xFF1976D2)
 
 private val PortfolioAllocationPalette = listOf(
     Color(0xFF3949AB),
@@ -68,7 +87,8 @@ internal fun HomePortfolioSection(
     mode: TaiexDisplayMode,
     onSelectMode: (TaiexDisplayMode) -> Unit,
     onOpenPortfolio: () -> Unit,
-    onAddTrade: () -> Unit
+    onAddTrade: () -> Unit,
+    valueHistory: PortfolioValueHistoryState = PortfolioValueHistoryState()
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -243,6 +263,8 @@ internal fun HomePortfolioSection(
                     summary = summary,
                     isTwMarket = isTwMarket,
                     showManageAction = true,
+                    valueHistory = valueHistory,
+                    showMiniChart = true,
                     onOpenPortfolio = onOpenPortfolio,
                     onAddTrade = onAddTrade
                 )
@@ -258,6 +280,8 @@ internal fun PortfolioOverviewCard(
     summary: PortfolioSummary,
     isTwMarket: Boolean,
     showManageAction: Boolean = false,
+    valueHistory: PortfolioValueHistoryState = PortfolioValueHistoryState(),
+    showMiniChart: Boolean = false,
     onOpenPortfolio: (() -> Unit)? = null,
     onAddTrade: (() -> Unit)? = null
 ) {
@@ -423,6 +447,14 @@ internal fun PortfolioOverviewCard(
                 )
             }
 
+            // Compact portfolio value trend sparkline (shown in Home CARD mode)
+            if (showMiniChart && (valueHistory.points.size >= 2 || valueHistory.isLoading)) {
+                PortfolioMiniValueChart(
+                    historyState = valueHistory,
+                    isTwMarket = isTwMarket
+                )
+            }
+
             // Allocation bar for open holdings
             if (summary.openPositions.isNotEmpty() && summary.totalMarketValue > PORTFOLIO_EPSILON) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -492,6 +524,813 @@ internal fun PortfolioOverviewCard(
                             modifier = Modifier.height(28.dp)
                         ) {
                             Text("查看個股持股與交易明細 →", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatPortfolioAxisDate(date: String, includeYear: Boolean): String {
+    if (date.length < 10) return date
+    return if (includeYear) {
+        "${date.substring(2, 4)}/${date.substring(5, 7)}/${date.substring(8, 10)}"
+    } else {
+        "${date.substring(5, 7)}/${date.substring(8, 10)}"
+    }
+}
+
+@Composable
+private fun PortfolioMiniValueChart(
+    historyState: PortfolioValueHistoryState,
+    isTwMarket: Boolean
+) {
+    val points = historyState.points
+    val latest = points.lastOrNull()
+    val lineColor = if (latest != null && abs(latest.cumulativePnl) >= 1e-6) {
+        portfolioPnlColor(latest.cumulativePnl, isTwMarket)
+    } else {
+        PortfolioNeutralLineColor
+    }
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "總價值走勢",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (points.size >= 2) {
+                    val spansYears = points.first().date.take(4) != points.last().date.take(4)
+                    Text(
+                        text = "${formatPortfolioAxisDate(points.first().date, spansYears)} ~ ${formatPortfolioAxisDate(points.last().date, spansYears)}",
+                        fontSize = 10.sp,
+                        color = Color.Gray
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(10.dp)
+                            .height(2.dp)
+                            .background(lineColor, RoundedCornerShape(1.dp))
+                    )
+                    Text("總值", fontSize = 9.sp, color = Color.Gray)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(10.dp)
+                            .height(1.5.dp)
+                            .background(PortfolioCostLineColor.copy(alpha = 0.8f), RoundedCornerShape(1.dp))
+                    )
+                    Text("成本", fontSize = 9.sp, color = Color.Gray)
+                }
+            }
+        }
+
+        if (points.size < 2) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("載入歷史總價值曲線…", fontSize = 11.sp, color = Color.Gray)
+            }
+        } else {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                if (w <= 1f || h <= 1f) return@Canvas
+
+                var rawMin = Double.POSITIVE_INFINITY
+                var rawMax = Double.NEGATIVE_INFINITY
+                for (pt in points) {
+                    rawMin = min(rawMin, min(pt.marketValue, pt.investedCost))
+                    rawMax = max(rawMax, max(pt.marketValue, pt.investedCost))
+                }
+                val pad = if (rawMax - rawMin < 1e-6) max(abs(rawMax) * 0.05, 1.0) else (rawMax - rawMin) * 0.1
+                val minY = rawMin - pad
+                val maxY = rawMax + pad
+                val spanY = (maxY - minY).coerceAtLeast(1e-6)
+
+                val padTop = 4.dp.toPx()
+                val padBottom = 4.dp.toPx()
+                val plotH = (h - padTop - padBottom).coerceAtLeast(1f)
+                val stepX = w / (points.size - 1).coerceAtLeast(1)
+
+                fun yFor(v: Double): Float {
+                    val frac = ((v - minY) / spanY).toFloat().coerceIn(0f, 1f)
+                    return padTop + (1f - frac) * plotH
+                }
+
+                // Subtle middle grid line
+                val midY = padTop + plotH * 0.5f
+                drawLine(
+                    color = gridColor,
+                    start = Offset(0f, midY),
+                    end = Offset(w, midY),
+                    strokeWidth = 1f
+                )
+
+                val costPath = Path()
+                val valuePath = Path()
+                val fillPath = Path()
+
+                points.forEachIndexed { idx, pt ->
+                    val x = idx * stepX
+                    val vy = yFor(pt.marketValue)
+                    val cy = yFor(pt.investedCost)
+                    if (idx == 0) {
+                        valuePath.moveTo(x, vy)
+                        costPath.moveTo(x, cy)
+                        fillPath.moveTo(x, padTop + plotH)
+                        fillPath.lineTo(x, vy)
+                    } else {
+                        valuePath.lineTo(x, vy)
+                        costPath.lineTo(x, cy)
+                        fillPath.lineTo(x, vy)
+                    }
+                }
+                fillPath.lineTo((points.size - 1) * stepX, padTop + plotH)
+                fillPath.close()
+
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(lineColor.copy(alpha = 0.2f), Color.Transparent),
+                        startY = padTop,
+                        endY = padTop + plotH
+                    )
+                )
+                drawPath(
+                    path = costPath,
+                    color = PortfolioCostLineColor.copy(alpha = 0.8f),
+                    style = Stroke(
+                        width = 1.2.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                    )
+                )
+                drawPath(
+                    path = valuePath,
+                    color = lineColor,
+                    style = Stroke(
+                        width = 1.8.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+
+                val lastX = (points.size - 1) * stepX
+                val lastY = yFor(points.last().marketValue)
+                drawCircle(color = Color.White, radius = 3.5.dp.toPx(), center = Offset(lastX, lastY))
+                drawCircle(color = lineColor, radius = 2.3.dp.toPx(), center = Offset(lastX, lastY))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PortfolioValueChartCard(
+    historyState: PortfolioValueHistoryState,
+    isTwMarket: Boolean,
+    costMethod: PortfolioCostMethod,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isExpanded by remember { mutableStateOf(true) }
+    var selectedRange by remember { mutableStateOf(PortfolioChartRange.ALL) }
+    var selectedIndex by remember(historyState.market, selectedRange, historyState.points.size) {
+        mutableStateOf<Int?>(null)
+    }
+    var chartWidthPx by remember { mutableStateOf(0f) }
+
+    val filteredPoints = remember(historyState.points, selectedRange) {
+        filterPortfolioValuePointsByRange(historyState.points, selectedRange)
+    }
+    val activeIdx = if (filteredPoints.isEmpty()) -1 else {
+        (selectedIndex ?: filteredPoints.lastIndex).coerceIn(0, filteredPoints.lastIndex)
+    }
+    val activePoint = filteredPoints.getOrNull(activeIdx)
+    val firstPoint = filteredPoints.firstOrNull()
+    val latestPoint = filteredPoints.lastOrNull()
+    val isLockedHistorical = selectedIndex != null && activeIdx != filteredPoints.lastIndex
+
+    val lineColor = if (latestPoint != null && abs(latestPoint.cumulativePnl) >= 1e-6) {
+        portfolioPnlColor(latestPoint.cumulativePnl, isTwMarket)
+    } else {
+        PortfolioNeutralLineColor
+    }
+    val activePnlColor = if (activePoint != null) {
+        portfolioPnlColor(activePoint.cumulativePnl, isTwMarket)
+    } else {
+        Color.Gray
+    }
+    val isNetCost = costMethod == PortfolioCostMethod.NET_BREAKEVEN
+    val costLabel = if (isNetCost) "淨投入成本" else "投入成本"
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Header row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { isExpanded = !isExpanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "持股總價值走勢",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                    ) {
+                        Text(
+                            text = when {
+                                historyState.isLoading -> "載入中…"
+                                filteredPoints.isEmpty() -> "無資料"
+                                else -> "${filteredPoints.size} 日"
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (!isExpanded && latestPoint != null) {
+                        Text(
+                            text = formatPortfolioCurrency(latestPoint.marketValue, isTwMarket),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = lineColor
+                        )
+                    }
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "重新載入走勢",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isExpanded) "收折" else "展開",
+                        tint = Color.Gray,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Range selector chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PortfolioChartRange.entries.forEach { range ->
+                            val isSelected = range == selectedRange
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        selectedRange = range
+                                        selectedIndex = null
+                                    }
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = range.label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (historyState.isLoading && filteredPoints.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(26.dp),
+                                    strokeWidth = 2.5.dp
+                                )
+                                Text(
+                                    text = "正在載入歷史股價並重建每日總價值…",
+                                    fontSize = 12.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                        }
+                    } else if (filteredPoints.isEmpty() || activePoint == null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(120.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "尚無可繪製的持股價值資料",
+                                fontSize = 12.sp,
+                                color = Color.Gray
+                            )
+                        }
+                    } else {
+                        // Selected / Latest readout header
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = activePoint.date,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (isLockedHistorical) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier.clickable { selectedIndex = null }
+                                        ) {
+                                            Text(
+                                                text = "回到最新",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "最新",
+                                            fontSize = 10.sp,
+                                            color = Color.Gray
+                                        )
+                                    }
+                                }
+
+                                if (firstPoint != null && filteredPoints.size >= 2) {
+                                    val deltaVal = activePoint.marketValue - firstPoint.marketValue
+                                    val deltaPct = if (firstPoint.marketValue > PORTFOLIO_EPSILON) {
+                                        (deltaVal / firstPoint.marketValue) * 100.0
+                                    } else null
+                                    val deltaColor = portfolioPnlColor(deltaVal, isTwMarket)
+                                    Text(
+                                        text = buildString {
+                                            append("區間 ")
+                                            append(formatPortfolioCurrency(deltaVal, isTwMarket, signed = true))
+                                            if (deltaPct != null) {
+                                                append(" (${formatPortfolioSignedPercent(deltaPct)})")
+                                            }
+                                        },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = deltaColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("持股總價值", fontSize = 10.sp, color = Color.Gray)
+                                    Text(
+                                        text = formatPortfolioCurrency(activePoint.marketValue, isTwMarket),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(costLabel, fontSize = 10.sp, color = Color.Gray)
+                                    Text(
+                                        text = formatPortfolioCurrency(activePoint.investedCost, isTwMarket),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PortfolioCostLineColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.End
+                                ) {
+                                    Text("累積損益", fontSize = 10.sp, color = Color.Gray)
+                                    Text(
+                                        text = formatPortfolioCurrency(activePoint.cumulativePnl, isTwMarket, signed = true),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = activePnlColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = formatPortfolioSignedPercent(activePoint.returnPct),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = activePnlColor
+                                    )
+                                }
+                            }
+                        }
+
+                        // Legend row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(14.dp)
+                                            .height(2.5.dp)
+                                            .background(lineColor, RoundedCornerShape(2.dp))
+                                    )
+                                    Text("持股總價值", fontSize = 10.sp, color = Color.Gray)
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(14.dp)
+                                            .height(2.dp)
+                                            .background(PortfolioCostLineColor, RoundedCornerShape(2.dp))
+                                    )
+                                    Text("$costLabel（虛線）", fontSize = 10.sp, color = Color.Gray)
+                                }
+                            }
+                            if (filteredPoints.size >= 2) {
+                                Text(
+                                    text = "點選／拖曳查看",
+                                    fontSize = 10.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                        }
+
+                        // Compute Y bounds for labels & canvas
+                        val yBounds = remember(filteredPoints) {
+                            var rawMin = Double.POSITIVE_INFINITY
+                            var rawMax = Double.NEGATIVE_INFINITY
+                            for (pt in filteredPoints) {
+                                rawMin = min(rawMin, min(pt.marketValue, pt.investedCost))
+                                rawMax = max(rawMax, max(pt.marketValue, pt.investedCost))
+                            }
+                            val pad = if (rawMax - rawMin < 1e-6) {
+                                max(abs(rawMax) * 0.08, 100.0)
+                            } else {
+                                (rawMax - rawMin) * 0.12
+                            }
+                            (rawMin - pad) to (rawMax + pad)
+                        }
+                        val minY = yBounds.first
+                        val maxY = yBounds.second
+                        val midY = (minY + maxY) * 0.5
+                        val spanY = (maxY - minY).coerceAtLeast(1e-6)
+
+                        val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        val crosshairColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                        val latestPointsState = rememberUpdatedState(filteredPoints)
+
+                        fun pickIndexForX(xPx: Float) {
+                            val pts = latestPointsState.value
+                            if (pts.isEmpty() || chartWidthPx <= 0f) return
+                            if (pts.size == 1) {
+                                selectedIndex = 0
+                                return
+                            }
+                            val frac = (xPx / chartWidthPx).coerceIn(0f, 1f)
+                            selectedIndex = (frac * (pts.size - 1)).roundToInt().coerceIn(0, pts.lastIndex)
+                        }
+
+                        // Interactive Canvas with overlaid Y-axis labels
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(185.dp)
+                                .onSizeChanged { sz ->
+                                    if (sz.width > 0) chartWidthPx = sz.width.toFloat()
+                                }
+                                .pointerInput(historyState.market, selectedRange) {
+                                    detectTapGestures { offset ->
+                                        pickIndexForX(offset.x)
+                                    }
+                                }
+                                .pointerInput(historyState.market, selectedRange) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { offset -> pickIndexForX(offset.x) },
+                                        onHorizontalDrag = { change, _ ->
+                                            change.consume()
+                                            pickIndexForX(change.position.x)
+                                        }
+                                    )
+                                }
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val w = size.width
+                                val h = size.height
+                                if (w <= 1f || h <= 1f) return@Canvas
+
+                                val padTop = 10.dp.toPx()
+                                val padBottom = 10.dp.toPx()
+                                val plotH = (h - padTop - padBottom).coerceAtLeast(1f)
+
+                                fun yFor(v: Double): Float {
+                                    val frac = ((v - minY) / spanY).toFloat().coerceIn(0f, 1f)
+                                    return padTop + (1f - frac) * plotH
+                                }
+
+                                // 3 horizontal grid lines (top / mid / bottom)
+                                listOf(0f, 0.5f, 1f).forEach { frac ->
+                                    val gy = padTop + frac * plotH
+                                    drawLine(
+                                        color = gridColor,
+                                        start = Offset(0f, gy),
+                                        end = Offset(w, gy),
+                                        strokeWidth = 1f,
+                                        pathEffect = if (frac == 0.5f) {
+                                            PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                                        } else null
+                                    )
+                                }
+
+                                if (filteredPoints.size == 1) {
+                                    val pt = filteredPoints.first()
+                                    val vy = yFor(pt.marketValue)
+                                    val cy = yFor(pt.investedCost)
+                                    val cx = w * 0.5f
+                                    drawLine(
+                                        color = PortfolioCostLineColor.copy(alpha = 0.8f),
+                                        start = Offset(0f, cy),
+                                        end = Offset(w, cy),
+                                        strokeWidth = 1.6.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                                    )
+                                    drawLine(
+                                        color = lineColor,
+                                        start = Offset(0f, vy),
+                                        end = Offset(w, vy),
+                                        strokeWidth = 2.2.dp.toPx()
+                                    )
+                                    drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(cx, vy))
+                                    drawCircle(color = lineColor, radius = 4.dp.toPx(), center = Offset(cx, vy))
+                                    drawCircle(color = Color.White, radius = 4.dp.toPx(), center = Offset(cx, cy))
+                                    drawCircle(color = PortfolioCostLineColor, radius = 2.8.dp.toPx(), center = Offset(cx, cy))
+                                } else {
+                                    val stepX = w / (filteredPoints.size - 1).coerceAtLeast(1)
+                                    val costPath = Path()
+                                    val valuePath = Path()
+                                    val fillPath = Path()
+
+                                    filteredPoints.forEachIndexed { idx, pt ->
+                                        val x = idx * stepX
+                                        val vy = yFor(pt.marketValue)
+                                        val cy = yFor(pt.investedCost)
+                                        if (idx == 0) {
+                                            valuePath.moveTo(x, vy)
+                                            costPath.moveTo(x, cy)
+                                            fillPath.moveTo(x, padTop + plotH)
+                                            fillPath.lineTo(x, vy)
+                                        } else {
+                                            valuePath.lineTo(x, vy)
+                                            costPath.lineTo(x, cy)
+                                            fillPath.lineTo(x, vy)
+                                        }
+                                    }
+                                    fillPath.lineTo((filteredPoints.size - 1) * stepX, padTop + plotH)
+                                    fillPath.close()
+
+                                    drawPath(
+                                        path = fillPath,
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(lineColor.copy(alpha = 0.22f), Color.Transparent),
+                                            startY = padTop,
+                                            endY = padTop + plotH
+                                        )
+                                    )
+                                    drawPath(
+                                        path = costPath,
+                                        color = PortfolioCostLineColor.copy(alpha = 0.85f),
+                                        style = Stroke(
+                                            width = 1.6.dp.toPx(),
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                                        )
+                                    )
+                                    drawPath(
+                                        path = valuePath,
+                                        color = lineColor,
+                                        style = Stroke(
+                                            width = 2.2.dp.toPx(),
+                                            cap = StrokeCap.Round,
+                                            join = StrokeJoin.Round
+                                        )
+                                    )
+
+                                    // Crosshair & active dots
+                                    if (activeIdx in filteredPoints.indices) {
+                                        val ax = activeIdx * stepX
+                                        val pt = filteredPoints[activeIdx]
+                                        val avy = yFor(pt.marketValue)
+                                        val acy = yFor(pt.investedCost)
+
+                                        drawLine(
+                                            color = crosshairColor,
+                                            start = Offset(ax, padTop),
+                                            end = Offset(ax, padTop + plotH),
+                                            strokeWidth = 1.dp.toPx(),
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                                        )
+                                        drawCircle(color = Color.White, radius = 4.dp.toPx(), center = Offset(ax, acy))
+                                        drawCircle(color = PortfolioCostLineColor, radius = 2.6.dp.toPx(), center = Offset(ax, acy))
+                                        drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(ax, avy))
+                                        drawCircle(color = lineColor, radius = 3.8.dp.toPx(), center = Offset(ax, avy))
+                                    }
+                                }
+                            }
+
+                            // Y-axis compact currency labels
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .padding(vertical = 2.dp, horizontal = 2.dp),
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                listOf(maxY, midY, minY).forEach { yVal ->
+                                    Text(
+                                        text = formatPortfolioCompactCurrency(yVal, isTwMarket),
+                                        fontSize = 9.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                        modifier = Modifier
+                                            .background(
+                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                                RoundedCornerShape(3.dp)
+                                            )
+                                            .padding(horizontal = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // X-axis dates
+                        val spansYears = filteredPoints.first().date.take(4) != filteredPoints.last().date.take(4)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = formatPortfolioAxisDate(filteredPoints.first().date, spansYears),
+                                fontSize = 10.sp,
+                                color = Color.Gray
+                            )
+                            if (filteredPoints.size >= 3) {
+                                val midPt = filteredPoints[filteredPoints.size / 2]
+                                Text(
+                                    text = formatPortfolioAxisDate(midPt.date, spansYears),
+                                    fontSize = 10.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                            if (filteredPoints.size >= 2) {
+                                Text(
+                                    text = formatPortfolioAxisDate(filteredPoints.last().date, spansYears),
+                                    fontSize = 10.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                        }
+
+                        if (filteredPoints.size == 1) {
+                            Text(
+                                text = "累積 2 個交易日以上即可繪製連續總價值走勢曲線",
+                                fontSize = 10.sp,
+                                color = Color.Gray
+                            )
+                        }
+                        if (historyState.errorMessage != null) {
+                            Text(
+                                text = historyState.errorMessage,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.error
+                            )
                         }
                     }
                 }
@@ -920,6 +1759,8 @@ internal fun StockPortfolioScreen(
     isRefreshing: Boolean,
     costMethod: PortfolioCostMethod = PortfolioCostMethod.NET_BREAKEVEN,
     onSelectCostMethod: (PortfolioCostMethod) -> Unit = {},
+    valueHistory: PortfolioValueHistoryState = PortfolioValueHistoryState(),
+    onRefreshValueHistory: () -> Unit = {},
     getDisplayName: (String) -> String,
     onRefresh: () -> Unit,
     onOpenStockDetail: (String) -> Unit,
@@ -1142,6 +1983,17 @@ internal fun StockPortfolioScreen(
                                             dialogInitialType = TradeType.BUY
                                             showTradeDialog = true
                                         }
+                                    )
+                                }
+                            }
+
+                            if (summary.hasAnyTransactions) {
+                                item(key = "__portfolio_value_chart__") {
+                                    PortfolioValueChartCard(
+                                        historyState = valueHistory,
+                                        isTwMarket = isTwMarket,
+                                        costMethod = costMethod,
+                                        onRefresh = onRefreshValueHistory
                                     )
                                 }
                             }

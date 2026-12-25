@@ -271,4 +271,81 @@ class PortfolioEngineTest {
         assertTrue(msft.unrealizedReturnPct > 0.0)
         assertEquals("-$50.00", formatPortfolioCostPrice(msft.averageCost, isTwMarket = false))
     }
+
+    @Test
+    fun computePortfolioValueHistory_replaysMultiSymbolTradesAndMatchesLiveSummary() {
+        val txs = listOf(
+            // Day 1: Buy 10 NVDA @ 100
+            TradeTransaction("t1", "US", "NVDA", TradeType.BUY, "2026-12-01", 100.0, 10.0, createdAtEpochSec = 1),
+            // Day 3: Buy 5 AAPL @ 200 & Sell 4 NVDA @ 120 (realized +80)
+            TradeTransaction("t2", "US", "AAPL", TradeType.BUY, "2026-12-03", 200.0, 5.0, createdAtEpochSec = 2),
+            TradeTransaction("t3", "US", "NVDA", TradeType.SELL, "2026-12-03", 120.0, 4.0, createdAtEpochSec = 3)
+        )
+        val priceHistory = mapOf(
+            "NVDA" to listOf(
+                "2026-12-01" to 105.0,
+                "2026-12-02" to 110.0,
+                "2026-12-03" to 120.0,
+                "2026-12-04" to 125.0
+            ),
+            "AAPL" to listOf(
+                "2026-12-01" to 198.0,
+                // Intentionally omit 2026-12-02 to verify carry-forward
+                "2026-12-03" to 204.0,
+                "2026-12-04" to 210.0
+            )
+        )
+        val liveQuotes = mapOf(
+            "NVDA" to fakeQuote(price = 130.0, prevClose = 125.0),
+            "AAPL" to fakeQuote(price = 220.0, prevClose = 210.0)
+        )
+
+        val netSeries = computePortfolioValueHistory(
+            market = "US",
+            transactions = txs,
+            priceHistoryBySymbol = priceHistory,
+            quotes = liveQuotes,
+            todayDate = "2026-12-05",
+            costMethod = PortfolioCostMethod.NET_BREAKEVEN
+        )
+        val waSeries = computePortfolioValueHistory(
+            market = "US",
+            transactions = txs,
+            priceHistoryBySymbol = priceHistory,
+            quotes = liveQuotes,
+            todayDate = "2026-12-05",
+            costMethod = PortfolioCostMethod.WEIGHTED_AVERAGE
+        )
+
+        assertEquals(listOf("2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"), netSeries.map { it.date })
+        // Day 1: 10 NVDA @ close 105 = 1050, cost 1000
+        assertEquals(1050.0, netSeries[0].marketValue, 1e-4)
+        assertEquals(1000.0, netSeries[0].investedCost, 1e-4)
+        // Day 3: 6 NVDA @ 120 (720) + 5 AAPL @ 204 (1020) = 1740; net cost = (1000-480) + 1000 = 1520; WA cost = 600 + 1000 = 1600
+        assertEquals(1740.0, netSeries[2].marketValue, 1e-4)
+        assertEquals(1520.0, netSeries[2].investedCost, 1e-4)
+        assertEquals(1600.0, waSeries[2].investedCost, 1e-4)
+        // Today (2026-12-05): uses live quotes 6*130 + 5*220 = 1880, matching calculatePortfolioSummary!
+        val summary = calculatePortfolioSummary(
+            market = "US",
+            transactions = txs,
+            quotes = liveQuotes,
+            todayDate = "2026-12-05",
+            costMethod = PortfolioCostMethod.NET_BREAKEVEN
+        )
+        val last = netSeries.last()
+        assertEquals(summary.totalMarketValue, last.marketValue, 1e-4)
+        assertEquals(summary.totalInvestedCost, last.investedCost, 1e-4)
+        assertEquals(summary.totalCumulativePnl, last.cumulativePnl, 1e-4)
+
+        // Range filtering & compact currency formatting
+        val manyPoints = (1..300).map { i ->
+            PortfolioValuePoint("2026-01-${i.toString().padStart(2, '0')}", 1000.0 + i, 1000.0, i.toDouble(), 0.0, i.toDouble(), i / 10.0)
+        }
+        assertEquals(22, filterPortfolioValuePointsByRange(manyPoints, PortfolioChartRange.ONE_MONTH).size)
+        assertEquals(65, filterPortfolioValuePointsByRange(manyPoints, PortfolioChartRange.THREE_MONTHS).size)
+        assertEquals(300, filterPortfolioValuePointsByRange(manyPoints, PortfolioChartRange.ALL).size)
+        assertEquals("125萬", formatPortfolioCompactCurrency(1_250_000.0, isTwMarket = true))
+        assertEquals("$12.5K", formatPortfolioCompactCurrency(12_500.0, isTwMarket = false))
+    }
 }
