@@ -81,6 +81,7 @@ internal fun radarAlertColor(
     isTwMarket: Boolean
 ): Color = when (alertType) {
     RadarAlertType.BUY_TRIGGERED -> tradeBullColor(isTwMarket)
+    RadarAlertType.DAY_TRADE_BUY -> tradeBullColor(isTwMarket)
     RadarAlertType.SELL_TRIGGERED -> tradeBearColor(isTwMarket)
     RadarAlertType.STOP_TRIGGERED -> tradeStrongBearColor(isTwMarket)
     RadarAlertType.NONE -> tradeStanceColor(stance, isTwMarket)

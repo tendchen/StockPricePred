@@ -182,4 +182,124 @@ class SignalRadarEngineTest {
         assertTrue(restored.containsKey(key))
         assertFalse(restored.containsKey("OLD|SELL_TRIGGERED"))
     }
+
+    @Test
+    fun unlistedHotStock_neverTriggersSellAlert_andOnlyHighlightsBuyOrDayTradeBuy() {
+        // 1. Weak bounce right into overhead resistance in a downtrend:
+        //    Watchlist gets SELL_TRIGGERED, while Unlisted HOT gets NONE (no sell alert when not in watchlist/holding)
+        val downtrendBounce = (0 until 40).map { 160.0 - it * 1.1 } +
+            listOf(115.0, 114.0, 116.0, 118.0, 121.0, 124.0, 127.0, 128.0, 129.0, 129.5)
+        val overboughtPoints = buildSyntheticTechnicalPoints(downtrendBounce, isTw = false)
+        val overboughtQuote = StockQuote(
+            currentPrice = 130.0,
+            change = 0.5,
+            percentChange = 0.39,
+            dayHigh = 131.0,
+            dayLow = 128.5,
+            afterHoursPrice = null,
+            afterHoursChange = null,
+            afterHoursPercentChange = null,
+            lastUpdated = "15:00",
+            chartPoints = emptyList(),
+            chartTimestamps = emptyList(),
+            chartVolumes = emptyList(),
+            previousClose = 129.5f,
+            backtestProbability = 0.42f,
+            backtestReturn = -1.5f
+        )
+
+        val hotOnlyOverbought = evaluateRadarScanItem(
+            symbol = "HOTSELL",
+            displayName = "Hot Sell Test",
+            isTwMarket = false,
+            quote = overboughtQuote,
+            technicalPoints = overboughtPoints,
+            sources = setOf(RadarSource.HOT),
+            hotReason = "成交熱門"
+        )
+        assertNotNull(hotOnlyOverbought)
+        assertFalse(hotOnlyOverbought!!.isInWatchlist)
+        assertTrue(hotOnlyOverbought.alertType != RadarAlertType.SELL_TRIGGERED)
+        assertTrue(hotOnlyOverbought.alertType != RadarAlertType.STOP_TRIGGERED)
+        assertEquals(RadarAlertType.NONE, hotOnlyOverbought.alertType)
+        assertFalse(hotOnlyOverbought.hasBuyOrDayTradeOpportunity)
+
+        // Same stock when user tracks it in Watchlist SHOULD still allow SELL_TRIGGERED
+        val watchlistOverbought = evaluateRadarScanItem(
+            symbol = "HOTSELL",
+            displayName = "Hot Sell Test",
+            isTwMarket = false,
+            quote = overboughtQuote,
+            technicalPoints = overboughtPoints,
+            sources = setOf(RadarSource.WATCHLIST, RadarSource.HOT),
+            hotReason = "成交熱門"
+        )
+        assertNotNull(watchlistOverbought)
+        assertTrue(watchlistOverbought!!.isInWatchlist)
+        assertEquals(
+            "Expected SELL_TRIGGERED for watchlist stock at weak resistance bounce (score=${watchlistOverbought.compositeScore}, stance=${watchlistOverbought.stance}, sellLow=${watchlistOverbought.sellZoneLow})",
+            RadarAlertType.SELL_TRIGGERED,
+            watchlistOverbought.alertType
+        )
+
+        // 2. Unlisted HOT stock with active volatility + bullish intraday momentum (above buy zone, room to resistance)
+        // builds a DAY_TRADE_BUY opportunity
+        val repo = StockRepository()
+        val startTs = 1_780_000_000L
+        val dtCloses = (0 until 55).map { idx ->
+            when {
+                idx < 35 -> 100.0 + idx * 0.6
+                idx < 48 -> 121.0 + (idx - 35) * 1.1
+                idx < 53 -> 135.0 - (idx - 48) * 1.2
+                else -> 129.0 + (idx - 53) * 2.5
+            }
+        }
+        val dtTimestamps = dtCloses.indices.map { startTs + it * 86400L }
+        val dtOpens = dtCloses.mapIndexed { idx, c -> if (idx == 0) c else dtCloses[idx - 1] }
+        val dtHighs = dtCloses.map { it * 1.035 }
+        val dtLows = dtCloses.map { it * 0.965 }
+        val dtVolumes = dtCloses.indices.map { idx -> if (idx == dtCloses.lastIndex) 2_500_000.0 else 1_200_000.0 }
+        val dtPoints = repo.computeTechnicalPoints(
+            timestamps = dtTimestamps,
+            closes = dtCloses,
+            volumes = dtVolumes,
+            isTwMarket = false,
+            opens = dtOpens,
+            highs = dtHighs,
+            lows = dtLows
+        )
+        val dtQuote = StockQuote(
+            currentPrice = 132.5,
+            change = 3.5,
+            percentChange = 2.71,
+            dayHigh = 134.0,
+            dayLow = 129.0,
+            afterHoursPrice = null,
+            afterHoursChange = null,
+            afterHoursPercentChange = null,
+            lastUpdated = "11:00",
+            chartPoints = emptyList(),
+            chartTimestamps = emptyList(),
+            chartVolumes = emptyList(),
+            previousClose = 129f,
+            backtestProbability = 0.6f,
+            backtestReturn = 1.8f
+        )
+        val hotMomentum = evaluateRadarScanItem(
+            symbol = "HOTDT",
+            displayName = "Hot DayTrade Test",
+            isTwMarket = false,
+            quote = dtQuote,
+            technicalPoints = dtPoints,
+            sources = setOf(RadarSource.HOT),
+            hotReason = "成交熱門"
+        )
+        assertNotNull(hotMomentum)
+        assertTrue(
+            "Expected BUY_TRIGGERED or DAY_TRADE_BUY for bullish unlisted hot stock, got ${hotMomentum!!.alertType} (tags=${hotMomentum.opportunityTags}, score=${hotMomentum.compositeScore}, stance=${hotMomentum.stance})",
+            hotMomentum.alertType == RadarAlertType.BUY_TRIGGERED || hotMomentum.alertType == RadarAlertType.DAY_TRADE_BUY
+        )
+        assertTrue(hotMomentum.hasBuyOrDayTradeOpportunity)
+        assertTrue(hotMomentum.opportunityTags.isNotEmpty())
+    }
 }

@@ -7482,7 +7482,7 @@ internal data class TwRealtimeQuote(
         return try {
             val needFreshQuote = existingQuote == null || existingQuote.currentPrice <= 0.0
             val (jsonStr, oneDayJsonStr) = coroutineScope {
-                val histDeferred = async { api.getChart(symbol, range = "6mo", interval = "1d") }
+                val histDeferred = async { api.getChart(symbol, range = "2y", interval = "1d") }
                 val oneDayDeferred = if (needFreshQuote) {
                     async { runCatching { api.getChart(symbol, range = "1d", interval = "1d") }.getOrNull() }
                 } else {
@@ -7725,7 +7725,15 @@ internal data class TwRealtimeQuote(
         val timeLabel = formatEpochSecToHHmm(nowSec, tzOffsetSec = 28800L)
 
         val triggered = results
-            .filter { it.alertType != RadarAlertType.NONE }
+            .filter { item ->
+                if (item.alertType == RadarAlertType.NONE) return@filter false
+                // Unlisted hot stocks (not in Watchlist / Holdings) only alert on buy / day-trade-buy opportunities
+                if (!item.isInWatchlist) {
+                    item.alertType == RadarAlertType.BUY_TRIGGERED || item.alertType == RadarAlertType.DAY_TRADE_BUY
+                } else {
+                    true
+                }
+            }
             .sortedWith(
                 compareByDescending<RadarScanItem> { it.alertType.priority }
                     .thenByDescending { if (it.isHolding) 2 else if (it.isInWatchlist) 1 else 0 }
@@ -7733,8 +7741,12 @@ internal data class TwRealtimeQuote(
             )
 
         val hotRecs = results
-            .filter { RadarSource.HOT in it.sources }
-            .sortedByDescending { it.recommendScore }
+            .filter { RadarSource.HOT in it.sources && it.hasBuyOrDayTradeOpportunity }
+            .sortedWith(
+                compareByDescending<RadarScanItem> { it.alertType.priority }
+                    .thenByDescending { it.opportunityTags.size }
+                    .thenByDescending { it.recommendScore }
+            )
 
         val watchlistScan = results
             .filter { it.isInWatchlist }

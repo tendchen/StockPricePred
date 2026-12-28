@@ -3,9 +3,11 @@ package com.tendchen.stockpricepred
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -179,9 +181,9 @@ internal fun StockSignalRadarScreen(
                                     )
                                     Text(
                                         text = if (notificationsEnabled && hasPermission) {
-                                            "開啟中 · 前景與背景每 15 分鐘自動檢查（同標的 4 小時不重複）"
+                                            "開啟中 · 每 15 分鐘檢查（名片追蹤買賣點／停損；非名片熱門股僅推播買點與當沖買入）"
                                         } else {
-                                            "開啟後於到買點／到賣點／破停損時發送手機通知"
+                                            "開啟後名片到買賣點／停損、非名片熱門股出現買點或可當沖買入時發送通知"
                                         },
                                         fontSize = 11.sp,
                                         color = Color.Gray,
@@ -338,8 +340,12 @@ internal fun StockSignalRadarScreen(
                         ) {
                             Text(
                                 text = when (activeTab) {
-                                    SignalRadarTab.ALERTS -> "目前尚未有標的觸及買賣點或停損線"
-                                    SignalRadarTab.HOT -> if (includeHotStocks) "暫無熱門股掃描結果" else "目前已切換為「僅掃描名片」，可點上方開啟熱門股推薦"
+                                    SignalRadarTab.ALERTS -> "目前尚未有標的觸及買賣點、當沖買入或停損線"
+                                    SignalRadarTab.HOT -> if (includeHotStocks) {
+                                        "目前熱門股尚無符合短／中／長線買點或可當沖買入的標的"
+                                    } else {
+                                        "目前已切換為「僅掃描名片」，可點上方開啟熱門股推薦"
+                                    }
                                     SignalRadarTab.WATCHLIST -> "名片清單尚無掃描資料"
                                 },
                                 fontSize = 13.5.sp,
@@ -450,7 +456,10 @@ private fun RadarStockItemCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         if (item.isHolding) {
                             RadarSmallBadge("持股", Color(0xFF6A1B9A))
                         }
@@ -459,6 +468,14 @@ private fun RadarStockItemCard(
                         }
                         if (RadarSource.HOT in item.sources) {
                             RadarSmallBadge(item.hotReason ?: "熱門股", Color(0xFFD84315))
+                        }
+                        item.opportunityTags.forEach { tag ->
+                            val tagColor = if (tag == RadarOpportunityTag.DAY_TRADE_BUY) {
+                                Color(0xFFE65100)
+                            } else {
+                                tradeBullColor(isTw)
+                            }
+                            RadarSmallBadge(tag.label, tagColor)
                         }
                         RadarSmallBadge("${item.stance.label} · ${item.compositeScore}分", stanceColor)
                     }
@@ -668,11 +685,12 @@ internal fun HomeSignalRadarSection(
     val triggered = snapshot.triggeredAlerts
     val stopCount = triggered.count { it.alertType == RadarAlertType.STOP_TRIGGERED }
     val buyCount = triggered.count { it.alertType == RadarAlertType.BUY_TRIGGERED }
+    val dayTradeBuyCount = triggered.count { it.alertType == RadarAlertType.DAY_TRADE_BUY }
     val sellCount = triggered.count { it.alertType == RadarAlertType.SELL_TRIGGERED }
 
     val accent = when {
         stopCount > 0 -> tradeStrongBearColor(isTw)
-        buyCount > 0 -> tradeBullColor(isTw)
+        buyCount > 0 || dayTradeBuyCount > 0 -> tradeBullColor(isTw)
         sellCount > 0 -> tradeBearColor(isTw)
         else -> tradeNeutralColor
     }
@@ -749,6 +767,7 @@ internal fun HomeSignalRadarSection(
         val summaryParts = buildList {
             if (stopCount > 0) add("破防守 $stopCount")
             if (buyCount > 0) add("到買點 $buyCount")
+            if (dayTradeBuyCount > 0) add("當沖買 $dayTradeBuyCount")
             if (sellCount > 0) add("到賣點 $sellCount")
         }.joinToString(" · ")
 
@@ -773,9 +792,10 @@ internal fun HomeSignalRadarSection(
                     } else {
                         topHot.symbol.removeSuffix(".TW").removeSuffix(".TWO")
                     }
-                    "熱門精選：$hotName ${topHot.stance.label}·${topHot.compositeScore}分 · 共 ${snapshot.hotRecommendations.size} 檔"
+                    val tagText = topHot.opportunityTags.firstOrNull()?.label ?: topHot.stance.label
+                    "熱門買點：$hotName $tagText·${topHot.compositeScore}分 · 共 ${snapshot.hotRecommendations.size} 檔"
                 }
-                else -> "點此查看熱門股與名片買賣點雷達"
+                else -> "點此查看熱門股買點與名片買賣點雷達"
             }
 
             Card(

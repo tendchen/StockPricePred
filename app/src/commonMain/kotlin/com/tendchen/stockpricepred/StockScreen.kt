@@ -668,7 +668,9 @@ private fun StockScreenContent(
 
                 val triggeredAlertCount = signalRadar.triggeredAlerts.size
                 val hasStopAlert = signalRadar.triggeredAlerts.any { it.alertType == RadarAlertType.STOP_TRIGGERED }
-                val hasBuyAlert = signalRadar.triggeredAlerts.any { it.alertType == RadarAlertType.BUY_TRIGGERED }
+                val hasBuyAlert = signalRadar.triggeredAlerts.any {
+                    it.alertType == RadarAlertType.BUY_TRIGGERED || it.alertType == RadarAlertType.DAY_TRADE_BUY
+                }
                 val bellAccent = when {
                     hasStopAlert -> tradeStrongBearColor(isTwMarket)
                     hasBuyAlert -> tradeBullColor(isTwMarket)
