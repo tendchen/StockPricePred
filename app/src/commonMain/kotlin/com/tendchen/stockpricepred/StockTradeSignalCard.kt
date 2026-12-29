@@ -746,6 +746,16 @@ internal fun TradeSignalDetailTabContent(
             nearestResistance = nearestResistance,
             isTwMarket = isTwMarket
         )
+
+        // 7. 5-Year Same-Month Stock Price & Return Seasonality Chart (近五年同月漲跌幅輔助買賣點判斷)
+        if (technicalPoints.size >= 20) {
+            FiveYearMonthlyPriceCard(
+                pricePoints = technicalPoints,
+                isTwMarket = isTwMarket,
+                initiallyExpanded = true,
+                collapsible = true
+            )
+        }
     }
 }
 

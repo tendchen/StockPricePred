@@ -34,13 +34,15 @@ fun TwAfterHoursCard(
 ) {
     var instExpanded by remember { mutableStateOf(true) }
     var mainForceExpanded by remember { mutableStateOf(true) }
+    var marginShortExpanded by remember { mutableStateOf(true) }
     var brokersExpanded by remember { mutableStateOf(true) }
     var calendarExpanded by remember { mutableStateOf(true) }
 
     val latestDateLabel = afterHoursData?.institutionalDays?.firstOrNull()?.displayDate
+        ?: afterHoursData?.marginShortDays?.firstOrNull()?.displayDate
         ?: afterHoursData?.brokerDate?.takeIf { it.isNotBlank() }
         ?: ""
-    val subtitle = if (latestDateLabel.isNotBlank()) "最新資料：$latestDateLabel" else "三大法人／主力／券商／行事曆"
+    val subtitle = if (latestDateLabel.isNotBlank()) "最新資料：$latestDateLabel" else "三大法人／主力／資券／券商／行事曆"
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -78,6 +80,7 @@ fun TwAfterHoursCard(
                     } else if (afterHoursData.errorMessage != null &&
                         afterHoursData.institutionalDays.isEmpty() &&
                         afterHoursData.mainForceDays.isEmpty() &&
+                        afterHoursData.marginShortDays.isEmpty() &&
                         afterHoursData.topBrokers.isEmpty() &&
                         afterHoursData.calendarEvents.isEmpty()
                     ) {
@@ -122,7 +125,22 @@ fun TwAfterHoursCard(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
-                        // 3. 券商進出
+                        // 3. 融資／融券（增減與餘額）
+                        AfterHoursSubSection(
+                            title = "融資／融券（增減與餘額）",
+                            badge = "近5日 · 單位：張",
+                            isExpanded = marginShortExpanded,
+                            onToggle = { marginShortExpanded = !marginShortExpanded },
+                            onMoreClick = if (afterHoursData.marginShortDays.isNotEmpty()) {
+                                { onOpenDetail(AfterHoursDetailType.MARGIN_SHORT) }
+                            } else null
+                        ) {
+                            MarginShortInlineContent(days = afterHoursData.marginShortDays.take(5))
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                        // 4. 券商進出
                         AfterHoursSubSection(
                             title = "券商進出（前 5 大）",
                             badge = if (afterHoursData.brokerDate.isNotBlank()) {
@@ -472,6 +490,188 @@ private fun MainForceInlineContent(
                 maxLines = 1,
                 softWrap = false,
                 modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MarginShortInlineContent(days: List<MarginShortDayRecord>) {
+    if (days.isEmpty()) {
+        Text(
+            text = "目前無融資融券資料（可能為不開放信用交易或暫無更新）",
+            fontSize = 12.sp,
+            color = Color.Gray,
+            modifier = Modifier.padding(vertical = 6.dp)
+        )
+        return
+    }
+
+    val latest = days.first()
+    val marginSum5 = days.sumOf { it.marginChangeLots }
+    val shortSum5 = days.sumOf { it.shortChangeLots }
+
+    // Latest balance & 5-day change highlight strip
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "最新 (${formatShortDate(latest.date)}) 資券餘額",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val ratioParts = buildList {
+                latest.shortMarginRatioPercent?.let { add("券資比 ${formatAfterHoursDecimal1(it)}%") }
+                latest.marginUsagePercent?.let { add("使用率 ${formatAfterHoursDecimal1(it)}%") }
+            }
+            if (ratioParts.isNotEmpty()) {
+                Text(
+                    text = ratioParts.joinToString(" · "),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "融資餘額 / 增減",
+                    fontSize = 10.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "${formatWithCommas(latest.marginBalanceLots)}張",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = "(${formatSignedLots(latest.marginChangeLots)})",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = signedTwColor(latest.marginChangeLots),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Text(
+                    text = "近${days.size}日 ${formatSignedLots(marginSum5)}張",
+                    fontSize = 10.sp,
+                    color = signedTwColor(marginSum5),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "融券餘額 / 增減",
+                    fontSize = 10.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "${formatWithCommas(latest.shortBalanceLots)}張",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = "(${formatSignedLots(latest.shortChangeLots)})",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = signedTwColor(latest.shortChangeLots),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Text(
+                    text = "近${days.size}日 ${formatSignedLots(shortSum5)}張",
+                    fontSize = 10.sp,
+                    color = signedTwColor(shortSum5),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+
+    // Compact 5-day table header
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TableHeaderCell("日期", Modifier.weight(0.85f), TextAlign.Start)
+        TableHeaderCell("融資增減", Modifier.weight(0.95f), TextAlign.End)
+        TableHeaderCell("融資餘額", Modifier.weight(1.05f), TextAlign.End)
+        TableHeaderCell("融券增減", Modifier.weight(0.9f), TextAlign.End)
+        TableHeaderCell("融券餘額", Modifier.weight(0.95f), TextAlign.End)
+    }
+
+    days.forEach { rec ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = formatShortDate(rec.date),
+                fontSize = 11.sp,
+                color = Color.Gray,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.weight(0.85f)
+            )
+            SignedLotsCell(rec.marginChangeLots, Modifier.weight(0.95f), bold = true)
+            Text(
+                text = formatWithCommas(rec.marginBalanceLots),
+                fontSize = 11.sp,
+                textAlign = TextAlign.End,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.weight(1.05f)
+            )
+            SignedLotsCell(rec.shortChangeLots, Modifier.weight(0.9f), bold = true)
+            Text(
+                text = formatWithCommas(rec.shortBalanceLots),
+                fontSize = 11.sp,
+                textAlign = TextAlign.End,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.weight(0.95f)
             )
         }
     }

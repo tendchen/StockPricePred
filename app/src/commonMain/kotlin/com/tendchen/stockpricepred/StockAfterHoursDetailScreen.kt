@@ -48,6 +48,11 @@ private enum class InstitutionalSeriesFilter(val label: String) {
     DEALER("自營商")
 }
 
+private enum class MarginShortSeriesFilter(val label: String) {
+    MARGIN("融資（增減／餘額）"),
+    SHORT("融券（增減／餘額）")
+}
+
 @Composable
 fun StockAfterHoursDetailScreen(
     symbol: String,
@@ -62,6 +67,7 @@ fun StockAfterHoursDetailScreen(
     val title = when (detailType) {
         AfterHoursDetailType.INSTITUTIONAL -> "三大法人進出圖表"
         AfterHoursDetailType.MAIN_FORCE -> "主力進出圖表"
+        AfterHoursDetailType.MARGIN_SHORT -> "融資／融券進出圖表"
         AfterHoursDetailType.BROKERS -> "券商進出（前 20 大）"
         AfterHoursDetailType.CALENDAR -> "個股行事曆"
     }
@@ -139,6 +145,9 @@ fun StockAfterHoursDetailScreen(
                                 days = afterHoursData.mainForceDays.take(20),
                                 sum20Days = afterHoursData.mainForce20DaySum
                             )
+                        }
+                        AfterHoursDetailType.MARGIN_SHORT -> {
+                            MarginShortDetailContent(days = afterHoursData.marginShortDays.take(20))
                         }
                         AfterHoursDetailType.BROKERS -> {
                             BrokersTop20Content(
@@ -715,6 +724,366 @@ private fun MainForceDetailContent(
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarginShortDetailContent(days: List<MarginShortDayRecord>) {
+    if (days.isEmpty()) {
+        Text(
+            text = "目前無融資融券歷史資料",
+            fontSize = 14.sp,
+            color = Color.Gray
+        )
+        return
+    }
+
+    val chartDays = remember(days) { days.reversed() }
+    var activeFilter by remember { mutableStateOf(MarginShortSeriesFilter.MARGIN) }
+    var selectedChartIdx by remember(chartDays) { mutableStateOf(chartDays.lastIndex) }
+    val selectedRec = chartDays.getOrNull(selectedChartIdx.coerceIn(0, chartDays.lastIndex)) ?: chartDays.last()
+
+    val latest = days.first()
+    val marginSum5 = days.take(5).sumOf { it.marginChangeLots }
+    val shortSum5 = days.take(5).sumOf { it.shortChangeLots }
+    val marginSumAll = days.sumOf { it.marginChangeLots }
+    val shortSumAll = days.sumOf { it.shortChangeLots }
+
+    // Series selector chips
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        MarginShortSeriesFilter.entries.forEach { filter ->
+            val selected = activeFilter == filter
+            FilterChip(
+                selected = selected,
+                onClick = { activeFilter = filter },
+                label = {
+                    Text(
+                        text = filter.label,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            )
+        }
+    }
+
+    // Summary KPI card
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SummaryStatColumn(
+                    label = "融資餘額",
+                    value = "${formatWithCommas(latest.marginBalanceLots)} 張",
+                    valueColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryStatColumn(
+                    label = "融券餘額",
+                    value = "${formatWithCommas(latest.shortBalanceLots)} 張",
+                    valueColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryStatColumn(
+                    label = "券資比",
+                    value = latest.shortMarginRatioPercent?.let { "${formatAfterHoursDecimal1(it)}%" } ?: "-",
+                    valueColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SummaryStatColumn(
+                    label = "近 5 / ${days.size} 日融資",
+                    value = "${formatSignedLots(marginSum5)} / ${formatSignedLots(marginSumAll)}",
+                    valueColor = signedTwColor(marginSum5),
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryStatColumn(
+                    label = "近 5 / ${days.size} 日融券",
+                    value = "${formatSignedLots(shortSum5)} / ${formatSignedLots(shortSumAll)}",
+                    valueColor = signedTwColor(shortSum5),
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryStatColumn(
+                    label = "融資使用率",
+                    value = latest.marginUsagePercent?.let { "${formatAfterHoursDecimal1(it)}%" } ?: "-",
+                    valueColor = Color.Gray,
+                    modifier = Modifier.weight(0.85f)
+                )
+            }
+        }
+    }
+
+    // Dual-axis Bar (單日增減) + Line (餘額) Chart Card
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = selectedRec.displayDate,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        selectedRec.closePrice?.let { price ->
+                            Text(
+                                text = "收盤 ${formatPriceText(price)}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = ChartPriceAmber,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        selectedRec.shortMarginRatioPercent?.let { ratio ->
+                            Text(
+                                text = "券資比 ${formatAfterHoursDecimal1(ratio)}%",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "融資 ${formatSignedLots(selectedRec.marginChangeLots)}張 · 餘額 ${formatWithCommas(selectedRec.marginBalanceLots)}張",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = signedTwColor(selectedRec.marginChangeLots),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "融券 ${formatSignedLots(selectedRec.shortChangeLots)}張 · 餘額 ${formatWithCommas(selectedRec.shortBalanceLots)}張",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = signedTwColor(selectedRec.shortChangeLots),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (selectedRec.offsetLots > 0L) {
+                        Text(
+                            text = "資券互抵 ${formatWithCommas(selectedRec.offsetLots)}張",
+                            fontSize = 10.sp,
+                            color = Color.Gray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                val breakdownText = if (activeFilter == MarginShortSeriesFilter.MARGIN) {
+                    "融資買進 ${formatWithCommas(selectedRec.marginBuyLots)} / 賣出 ${formatWithCommas(selectedRec.marginSellLots)} / 現償 ${formatWithCommas(selectedRec.marginCashRepaymentLots)} 張"
+                } else {
+                    "融券賣出 ${formatWithCommas(selectedRec.shortSellLots)} / 買回 ${formatWithCommas(selectedRec.shortBuyLots)} / 現償 ${formatWithCommas(selectedRec.shortCashRepaymentLots)} 張"
+                }
+                Text(
+                    text = breakdownText,
+                    fontSize = 11.sp,
+                    color = Color.Gray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            val lineColor = if (activeFilter == MarginShortSeriesFilter.MARGIN) ChartPriceAmber else ChartChangeCyan
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChartLegendDot(ChartRed, if (activeFilter == MarginShortSeriesFilter.MARGIN) "融資增加" else "融券增加")
+                    ChartLegendDot(ChartGreen, if (activeFilter == MarginShortSeriesFilter.MARGIN) "融資減少" else "融券減少")
+                    ChartLegendDot(lineColor, if (activeFilter == MarginShortSeriesFilter.MARGIN) "融資餘額" else "融券餘額")
+                }
+                Text(
+                    text = "左軸：增減張 / 右軸：餘額張",
+                    fontSize = 10.sp,
+                    color = Color.Gray
+                )
+            }
+
+            val barValues = remember(chartDays, activeFilter) {
+                chartDays.map { rec ->
+                    if (activeFilter == MarginShortSeriesFilter.MARGIN) rec.marginChangeLots.toDouble()
+                    else rec.shortChangeLots.toDouble()
+                }
+            }
+            val lineValues = remember(chartDays, activeFilter) {
+                chartDays.map { rec ->
+                    if (activeFilter == MarginShortSeriesFilter.MARGIN) rec.marginBalanceLots.toDouble()
+                    else rec.shortBalanceLots.toDouble()
+                }
+            }
+            val dateLabels = remember(chartDays) { chartDays.map { formatShortDate(it.date) } }
+
+            DualAxisBarAndLineChart(
+                barValues = barValues,
+                lineValues = lineValues,
+                dateLabels = dateLabels,
+                selectedIndex = selectedChartIdx,
+                onSelectIndex = { selectedChartIdx = it },
+                lineColor = lineColor,
+                formatBarAxis = { formatAxisLots(it) },
+                formatLineAxis = { formatAxisLots(it) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(230.dp)
+            )
+        }
+    }
+
+    // Complete 20-day table (newest first)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "近 ${days.size} 日融資／融券明細（單位：張）",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DetailHeaderCell("日期", Modifier.weight(0.85f), TextAlign.Start)
+                DetailHeaderCell("融資增減", Modifier.weight(0.95f), TextAlign.End)
+                DetailHeaderCell("融資餘額", Modifier.weight(1.05f), TextAlign.End)
+                DetailHeaderCell("融券增減", Modifier.weight(0.85f), TextAlign.End)
+                DetailHeaderCell("融券餘額", Modifier.weight(0.9f), TextAlign.End)
+                DetailHeaderCell("券資比", Modifier.weight(0.85f), TextAlign.End)
+            }
+
+            days.forEachIndexed { idx, rec ->
+                val correspondingChartIdx = (chartDays.lastIndex - idx).coerceAtLeast(0)
+                val isSelected = correspondingChartIdx == selectedChartIdx
+                val rowBg = if (isSelected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                } else Color.Transparent
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(rowBg)
+                        .clickable { selectedChartIdx = correspondingChartIdx }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = formatShortDate(rec.date),
+                        fontSize = 11.sp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(0.85f)
+                    )
+                    DetailSignedCell(rec.marginChangeLots, Modifier.weight(0.95f), bold = true)
+                    Text(
+                        text = formatWithCommas(rec.marginBalanceLots),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1.05f)
+                    )
+                    DetailSignedCell(rec.shortChangeLots, Modifier.weight(0.85f), bold = true)
+                    Text(
+                        text = formatWithCommas(rec.shortBalanceLots),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(0.9f)
+                    )
+                    Text(
+                        text = rec.shortMarginRatioPercent?.let { "${formatAfterHoursDecimal1(it)}%" } ?: "-",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(0.85f)
                     )
                 }
             }

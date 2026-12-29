@@ -5875,6 +5875,67 @@ internal data class TwRealtimeQuote(
         return byDate.values.sortedByDescending { it.date }.take(25)
     }
 
+    internal fun parseTwMarginShortFinMind(
+        jsonStr: String,
+        institutionalByDate: Map<String, InstitutionalDayRecord> = emptyMap()
+    ): List<MarginShortDayRecord> {
+        val root = safeParseJson(jsonStr)?.jsonObject ?: return emptyList()
+        val data = root["data"]?.jsonArray ?: return emptyList()
+        val byDate = LinkedHashMap<String, MarginShortDayRecord>()
+        for (el in data) {
+            val obj = el as? JsonObject ?: continue
+            val isoDate = extractIsoDatePrefix(obj["date"]?.jsonPrimitive?.contentOrNull) ?: continue
+            val marginToday = jsonDoubleOrNull(obj, "MarginPurchaseTodayBalance")?.roundToLong()
+            val marginYesterday = jsonDoubleOrNull(obj, "MarginPurchaseYesterdayBalance")?.roundToLong()
+            val shortToday = jsonDoubleOrNull(obj, "ShortSaleTodayBalance")?.roundToLong()
+            val shortYesterday = jsonDoubleOrNull(obj, "ShortSaleYesterdayBalance")?.roundToLong()
+            if (marginToday == null && shortToday == null) continue
+
+            val marginBuy = jsonDoubleOrNull(obj, "MarginPurchaseBuy")?.roundToLong() ?: 0L
+            val marginSell = jsonDoubleOrNull(obj, "MarginPurchaseSell")?.roundToLong() ?: 0L
+            val marginCashRepay = jsonDoubleOrNull(obj, "MarginPurchaseCashRepayment")?.roundToLong() ?: 0L
+            val marginLimit = jsonDoubleOrNull(obj, "MarginPurchaseLimit")?.roundToLong() ?: 0L
+
+            val shortBuy = jsonDoubleOrNull(obj, "ShortSaleBuy")?.roundToLong() ?: 0L
+            val shortSell = jsonDoubleOrNull(obj, "ShortSaleSell")?.roundToLong() ?: 0L
+            val shortCashRepay = jsonDoubleOrNull(obj, "ShortSaleCashRepayment")?.roundToLong() ?: 0L
+            val offsetLots = jsonDoubleOrNull(obj, "OffsetLoanAndShort")?.roundToLong() ?: 0L
+
+            val resolvedMarginBal = (marginToday ?: 0L).coerceAtLeast(0L)
+            val resolvedMarginChange = if (marginToday != null && marginYesterday != null) {
+                marginToday - marginYesterday
+            } else {
+                marginBuy - marginSell - marginCashRepay
+            }
+            val resolvedShortBal = (shortToday ?: 0L).coerceAtLeast(0L)
+            val resolvedShortChange = if (shortToday != null && shortYesterday != null) {
+                shortToday - shortYesterday
+            } else {
+                shortSell - shortBuy - shortCashRepay
+            }
+            val instRec = institutionalByDate[isoDate]
+            byDate[isoDate] = MarginShortDayRecord(
+                date = isoDate,
+                displayDate = isoDate.replace("-", "/"),
+                marginBuyLots = marginBuy,
+                marginSellLots = marginSell,
+                marginCashRepaymentLots = marginCashRepay,
+                marginChangeLots = resolvedMarginChange,
+                marginBalanceLots = resolvedMarginBal,
+                marginLimitLots = marginLimit,
+                shortBuyLots = shortBuy,
+                shortSellLots = shortSell,
+                shortCashRepaymentLots = shortCashRepay,
+                shortChangeLots = resolvedShortChange,
+                shortBalanceLots = resolvedShortBal,
+                offsetLots = offsetLots,
+                closePrice = instRec?.closePrice,
+                changePercent = instRec?.changePercent
+            )
+        }
+        return byDate.values.sortedByDescending { it.date }.take(25)
+    }
+
     internal fun parseTwCalendarEvents(
         yahooCalendarJson: String?,
         finMindDividendJson: String? = null
@@ -6167,22 +6228,36 @@ internal data class TwRealtimeQuote(
                 null
             }
         }
+        val finMindMarginShortDeferred = async {
+            try {
+                if (stockId.isNotBlank()) {
+                    api.getFinMindData("TaiwanStockMarginPurchaseShortSale", stockId, dayTradeStartDate)
+                } else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
 
         val instJson = instDeferred.await()
         val brokerJson = brokerDeferred.await()
         val calendarJson = calendarDeferred.await()
         val finMindDivJson = finMindDivDeferred.await()
         val finMindDayTradeJson = finMindDayTradeDeferred.await()
+        val finMindMarginShortJson = finMindMarginShortDeferred.await()
 
         val institutionalDays = instJson?.let { parseTwInstitutionalTrades(it) } ?: emptyList()
         val instByDate = institutionalDays.associateBy { it.date }
         val brokerParsed = brokerJson?.let { parseTwBrokerTrades(it, instByDate) }
             ?: ParsedBrokerTrades(emptyList(), 0L, "", 0L, emptyList(), null)
         val dayTradeDays = finMindDayTradeJson?.let { parseTwDayTradingFinMind(it, instByDate) } ?: emptyList()
+        val marginShortDays = finMindMarginShortJson?.let { parseTwMarginShortFinMind(it, instByDate) } ?: emptyList()
         val calendarEvents = parseTwCalendarEvents(calendarJson, finMindDivJson)
 
         val hasAny = institutionalDays.isNotEmpty() ||
             brokerParsed.mainForceDays.isNotEmpty() ||
+            marginShortDays.isNotEmpty() ||
             brokerParsed.topBrokers.isNotEmpty() ||
             dayTradeDays.isNotEmpty() ||
             calendarEvents.isNotEmpty()
@@ -6192,6 +6267,7 @@ internal data class TwRealtimeQuote(
             institutionalDays = institutionalDays,
             mainForceDays = brokerParsed.mainForceDays,
             mainForce20DaySum = brokerParsed.mainForce20DaySum,
+            marginShortDays = marginShortDays,
             brokerDate = brokerParsed.latestBrokerDate,
             brokerTotalVolumeLots = brokerParsed.latestTotalVolumeLots,
             topBrokers = brokerParsed.topBrokers,

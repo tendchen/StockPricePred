@@ -298,6 +298,14 @@ fun TechnicalTabContent(
                 isTwMarket = effectiveIsTw
             )
         }
+
+        // 5-Year Same-Month Stock Price & Monthly Return Seasonality Chart (近五年股價與同月漲跌幅)
+        FiveYearMonthlyPriceCard(
+            pricePoints = allPoints,
+            isTwMarket = effectiveIsTw,
+            initiallyExpanded = true,
+            collapsible = true
+        )
     }
 }
 

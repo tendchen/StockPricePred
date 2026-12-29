@@ -235,6 +235,14 @@ internal fun buildAiDiagnosisPrompt(
         if (afterHoursData.mainForceDays.isNotEmpty()) {
             chipLines += "近20日主力累計：${formatSignedLots(afterHoursData.mainForce20DaySum)}張"
         }
+        val latestMargin = afterHoursData.marginShortDays.firstOrNull()
+        if (latestMargin != null) {
+            val recentMargin5 = afterHoursData.marginShortDays.take(5)
+            val marginSum5 = recentMargin5.sumOf { it.marginChangeLots }
+            val shortSum5 = recentMargin5.sumOf { it.shortChangeLots }
+            val ratioPart = latestMargin.shortMarginRatioPercent?.let { "，券資比 ${formatOneDecimal(it)}%" }.orEmpty()
+            chipLines += "資券(${latestMargin.displayDate})：融資餘額 ${formatWithCommas(latestMargin.marginBalanceLots)}張(單日 ${formatSignedLots(latestMargin.marginChangeLots)} / 近${recentMargin5.size}日 ${formatSignedLots(marginSum5)})、融券餘額 ${formatWithCommas(latestMargin.shortBalanceLots)}張(單日 ${formatSignedLots(latestMargin.shortChangeLots)} / 近${recentMargin5.size}日 ${formatSignedLots(shortSum5)})$ratioPart"
+        }
         val latestDayTrade = afterHoursData.dayTradeDays.firstOrNull()
         if (latestDayTrade != null) {
             val techVolByDate = technicalData?.points.orEmpty().associate { it.date to it.volume }

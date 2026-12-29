@@ -2576,4 +2576,156 @@ class StockDetailTest {
         )
         assertEquals(210f / 390f, normalMapping.fractions[2], 0.001f)
     }
+
+    @Test
+    fun parseTwMarginShortFinMind_parsesChangesBalancesAndRatios() {
+        val sampleJson = """
+            {
+              "msg": "success",
+              "status": 200,
+              "data": [
+                {
+                  "date": "2026-12-24",
+                  "stock_id": "2330",
+                  "MarginPurchaseBuy": 191,
+                  "MarginPurchaseSell": 603,
+                  "MarginPurchaseCashRepayment": 6,
+                  "MarginPurchaseLimit": 6483091,
+                  "MarginPurchaseYesterdayBalance": 27988,
+                  "MarginPurchaseTodayBalance": 27570,
+                  "ShortSaleBuy": 1,
+                  "ShortSaleSell": 4,
+                  "ShortSaleCashRepayment": 0,
+                  "ShortSaleYesterdayBalance": 16,
+                  "ShortSaleTodayBalance": 19,
+                  "OffsetLoanAndShort": 0
+                },
+                {
+                  "date": "2026-12-28",
+                  "stock_id": "2330",
+                  "MarginPurchaseBuy": 153,
+                  "MarginPurchaseSell": 628,
+                  "MarginPurchaseCashRepayment": 10,
+                  "MarginPurchaseLimit": 6483091,
+                  "MarginPurchaseYesterdayBalance": 27570,
+                  "MarginPurchaseTodayBalance": 27085,
+                  "ShortSaleBuy": 3,
+                  "ShortSaleSell": 12,
+                  "ShortSaleCashRepayment": 0,
+                  "ShortSaleYesterdayBalance": 19,
+                  "ShortSaleTodayBalance": 28,
+                  "OffsetLoanAndShort": 1
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val instByDate = mapOf(
+            "2026-12-28" to InstitutionalDayRecord(
+                date = "2026-12-28",
+                displayDate = "2026/12/28",
+                foreignBuyLots = 1000,
+                foreignSellLots = 500,
+                foreignNetLots = 500,
+                trustBuyLots = 100,
+                trustSellLots = 50,
+                trustNetLots = 50,
+                dealerBuyLots = 20,
+                dealerSellLots = 10,
+                dealerNetLots = 10,
+                totalBuyLots = 1120,
+                totalSellLots = 560,
+                totalNetLots = 560,
+                closePrice = 1085.0,
+                changePercent = 1.4
+            )
+        )
+
+        val records = repository.parseTwMarginShortFinMind(sampleJson, instByDate)
+        assertEquals(2, records.size)
+
+        // Sorted newest first
+        val latest = records[0]
+        assertEquals("2026-12-28", latest.date)
+        assertEquals("2026/12/28", latest.displayDate)
+        assertEquals(-485L, latest.marginChangeLots)
+        assertEquals(27085L, latest.marginBalanceLots)
+        assertEquals(9L, latest.shortChangeLots)
+        assertEquals(28L, latest.shortBalanceLots)
+        assertEquals(1L, latest.offsetLots)
+        assertEquals(1085.0, latest.closePrice ?: 0.0, 0.001)
+        assertEquals(1.4, latest.changePercent ?: 0.0, 0.001)
+        assertEquals((28.0 / 27085.0) * 100.0, latest.shortMarginRatioPercent ?: 0.0, 0.0001)
+        assertEquals((27085.0 / 6483091.0) * 100.0, latest.marginUsagePercent ?: 0.0, 0.0001)
+
+        val prev = records[1]
+        assertEquals("2026-12-24", prev.date)
+        assertEquals(-418L, prev.marginChangeLots)
+        assertEquals(27570L, prev.marginBalanceLots)
+        assertEquals(3L, prev.shortChangeLots)
+        assertEquals(19L, prev.shortBalanceLots)
+    }
+
+    @Test
+    fun computeFiveYearMonthlyPriceSeasonality_computesSameMonthReturnsAndWinRates() {
+        // Span 6 calendar years (2021-12 .. 2026-02) so 2022-01 uses 2021-12 close as baseline
+        fun pt(date: String, open: Double, high: Double, low: Double, close: Double) = TechnicalPoint(
+            date = date,
+            open = open,
+            high = high,
+            low = low,
+            close = close,
+            volume = 1000.0,
+            ma5 = null,
+            ma20 = null,
+            rsi14 = null,
+            isUp = close >= open
+        )
+        val dailyPoints = listOf(
+            pt("2021-12-30", 98.0, 101.0, 97.0, 100.0),
+            pt("2022-01-03", 101.0, 104.0, 100.0, 103.0),
+            pt("2022-01-28", 108.0, 112.0, 107.0, 110.0), // Jan 2022: +10% vs Dec 2021 (100)
+            pt("2022-02-25", 109.0, 110.0, 98.0, 99.0),   // Feb 2022: -10% vs Jan 2022 (110)
+            pt("2022-12-30", 118.0, 121.0, 117.0, 120.0),
+            pt("2023-01-31", 121.0, 127.0, 120.0, 126.0), // Jan 2023: +5% vs Dec 2022 (120)
+            pt("2023-12-29", 138.0, 141.0, 137.0, 140.0),
+            pt("2024-01-31", 141.0, 145.0, 132.0, 133.0), // Jan 2024: -5% vs Dec 2023 (140)
+            pt("2024-12-31", 198.0, 202.0, 197.0, 200.0),
+            pt("2025-01-31", 202.0, 225.0, 200.0, 220.0), // Jan 2025: +10% vs Dec 2024 (200)
+            pt("2025-12-31", 248.0, 252.0, 246.0, 250.0),
+            pt("2026-01-30", 252.0, 280.0, 251.0, 275.0), // Jan 2026: +10% vs Dec 2025 (250)
+            pt("2026-02-26", 274.0, 276.0, 260.0, 261.25) // Feb 2026: -5% vs Jan 2026 (275)
+        )
+
+        val seasonality = computeFiveYearMonthlyPriceSeasonality(dailyPoints, maxYears = 5)
+        assertNotNull(seasonality)
+        seasonality!!
+
+        // Latest 5 years: 2022..2026
+        assertEquals(listOf(2022, 2023, 2024, 2025, 2026), seasonality.years)
+        assertEquals(2026, seasonality.latestYear)
+        assertEquals(2, seasonality.latestMonth)
+
+        // Jan 2022 uses Dec 2021 close (100.0) -> +10%
+        val jan2022 = seasonality.pointsByYearMonth[2022 to 1]!!
+        assertEquals(100.0, jan2022.baselinePrice, 0.001)
+        assertEquals(110.0, jan2022.closePrice, 0.001)
+        assertEquals(10.0, jan2022.monthlyReturnPercent, 0.001)
+
+        // January stats across 5 years: +10, +5, -5, +10, +10 -> 4/5 up (80%), avg = +6.0%
+        val janStat = seasonality.monthStats[1]!!
+        assertEquals(5, janStat.sampleCount)
+        assertEquals(4, janStat.upCount)
+        assertEquals(1, janStat.downCount)
+        assertEquals(80.0, janStat.winRatePercent, 0.001)
+        assertEquals(6.0, janStat.avgReturnPercent, 0.001)
+
+        // February stats across 2 years: -10%, -5% -> 0/2 up (0%), avg = -7.5%
+        val febStat = seasonality.monthStats[2]!!
+        assertEquals(2, febStat.sampleCount)
+        assertEquals(0, febStat.upCount)
+        assertEquals(2, febStat.downCount)
+        assertEquals(0.0, febStat.winRatePercent, 0.001)
+        assertEquals(-7.5, febStat.avgReturnPercent, 0.001)
+    }
 }

@@ -785,18 +785,7 @@ internal fun DayTradeDetailTabContent(
             isTwMarket = isTwMarket
         )
 
-        // 6. TW 5-Level Order Book (上下五檔) - quick execution view without switching back
-        if (isTwMarket) {
-            TwOrderBookCard(
-                orderBook = detail?.orderBook,
-                referencePrice = referencePrice,
-                isLoading = detail?.isLoading == true,
-                isExpanded = orderBookExpanded,
-                onToggleExpanded = { orderBookExpanded = !orderBookExpanded }
-            )
-        }
-
-        // 7. Recent Trades (即時成交明細: 前五筆／前十筆)
+        // 6. Recent Trades (即時成交明細: 前五筆／前十筆)
         RecentTradesCard(
             trades = detail?.recentTrades.orEmpty(),
             referencePrice = referencePrice,
@@ -808,6 +797,17 @@ internal fun DayTradeDetailTabContent(
             tradeLimit = recentTradesLimit,
             onSelectTradeLimit = onSelectRecentTradesLimit
         )
+
+        // 7. TW 5-Level Order Book (上下五檔) - quick execution view without switching back
+        if (isTwMarket) {
+            TwOrderBookCard(
+                orderBook = detail?.orderBook,
+                referencePrice = referencePrice,
+                isLoading = detail?.isLoading == true,
+                isExpanded = orderBookExpanded,
+                onToggleExpanded = { orderBookExpanded = !orderBookExpanded }
+            )
+        }
 
         // 8. TW Intraday Price-Volume Distribution (分價量表 - 預設收合，一點即展開確認堆量區)
         if (isTwMarket) {

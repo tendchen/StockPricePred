@@ -197,6 +197,7 @@ data class VisitStats(
 enum class AfterHoursDetailType {
     INSTITUTIONAL,
     MAIN_FORCE,
+    MARGIN_SHORT,
     BROKERS,
     CALENDAR
 }
@@ -301,11 +302,37 @@ data class StockCalendarEvent(
     val detail: String = ""
 )
 
+data class MarginShortDayRecord(
+    val date: String,
+    val displayDate: String,
+    val marginBuyLots: Long = 0L,
+    val marginSellLots: Long = 0L,
+    val marginCashRepaymentLots: Long = 0L,
+    val marginChangeLots: Long,
+    val marginBalanceLots: Long,
+    val marginLimitLots: Long = 0L,
+    val shortBuyLots: Long = 0L,
+    val shortSellLots: Long = 0L,
+    val shortCashRepaymentLots: Long = 0L,
+    val shortChangeLots: Long,
+    val shortBalanceLots: Long,
+    val offsetLots: Long = 0L,
+    val closePrice: Double? = null,
+    val changePercent: Double? = null
+) {
+    val marginUsagePercent: Double?
+        get() = if (marginLimitLots > 0L) (marginBalanceLots.toDouble() / marginLimitLots.toDouble()) * 100.0 else null
+
+    val shortMarginRatioPercent: Double?
+        get() = if (marginBalanceLots > 0L) (shortBalanceLots.toDouble() / marginBalanceLots.toDouble()) * 100.0 else null
+}
+
 data class AfterHoursData(
     val symbol: String,
     val institutionalDays: List<InstitutionalDayRecord> = emptyList(),
     val mainForceDays: List<MainForceDayRecord> = emptyList(),
     val mainForce20DaySum: Long = 0L,
+    val marginShortDays: List<MarginShortDayRecord> = emptyList(),
     val brokerDate: String = "",
     val brokerTotalVolumeLots: Long = 0L,
     val topBrokers: List<BrokerTradeRecord> = emptyList(),

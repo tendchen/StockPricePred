@@ -604,18 +604,7 @@ fun StockDetailScreen(
                                 onSelectTwBoard = onSelectTwSectorBoard
                             )
                         } else {
-                            // 4. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
-                            if (effectiveIsTw) {
-                                TwOrderBookCard(
-                                    orderBook = detail?.orderBook,
-                                    referencePrice = referencePrice,
-                                    isLoading = detail?.isLoading == true,
-                                    isExpanded = orderBookExpanded,
-                                    onToggleExpanded = { orderBookExpanded = !orderBookExpanded }
-                                )
-                            }
-
-                            // 5. Recent Trades (前五筆 / 前十筆成交明細)
+                            // 4. Recent Trades (前五筆 / 前十筆成交明細)
                             RecentTradesCard(
                                 trades = detail?.recentTrades.orEmpty(),
                                 referencePrice = referencePrice,
@@ -630,6 +619,17 @@ fun StockDetailScreen(
                                     settingsStorage.putString("trading_recent_trades_limit", limit.toString())
                                 }
                             )
+
+                            // 5. TW 5-Level Order Book (上下五檔委買委賣) - Only for TW Market
+                            if (effectiveIsTw) {
+                                TwOrderBookCard(
+                                    orderBook = detail?.orderBook,
+                                    referencePrice = referencePrice,
+                                    isLoading = detail?.isLoading == true,
+                                    isExpanded = orderBookExpanded,
+                                    onToggleExpanded = { orderBookExpanded = !orderBookExpanded }
+                                )
+                            }
 
                             // 6. TW Intraday Price-Volume Distribution (分價量表) - Only for TW Market
                             if (effectiveIsTw) {
